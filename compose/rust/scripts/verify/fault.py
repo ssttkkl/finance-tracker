@@ -59,6 +59,9 @@ def check(name, actual, expected):
 def main():
     for action in ("login", "register"):
         path = "/api/v1/auth/" + action
+        oversized = b" " * (2 * 1024 * 1024) + b"{}"
+        status, payload = call("POST", path, oversized, {"content-type": "application/json"})
+        check(action + " 限制 JSON 大小", (status, code(payload)), (413, "payload_too_large"))
         for field in ("email", "password"):
             for value in (None, 123456789012, True, [], {}):
                 body = {"email":"types@example.invalid","password":"password-123456"}
@@ -92,6 +95,15 @@ def main():
         status, batch = call("POST", "/api/v1/cash-import/batches", None, auth)
         assert status == 200, batch
         return batch["batch_id"]
+
+    meta = dict(session_id=new_batch(), expected_session_revision=1, client_file_ref="large", extension="csv")
+    content = WECHAT.encode() + b"\n" * (2 * 1024 * 1024)
+    multipart = (b'--ftBoundary\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n' + json.dumps(meta).encode()
+                 + b'\r\n--ftBoundary\r\nContent-Disposition: form-data; name="file"; filename="statement.csv"\r\n'
+                   b'Content-Type: text/csv\r\n\r\n' + content + b'\r\n--ftBoundary--\r\n')
+    status, result = call("POST", "/api/v1/cash-import/files", multipart, dict(auth, **{
+        "x-ft-workspace-id": str(workspace["id"]), "content-type": "multipart/form-data; boundary=ftBoundary"}))
+    check("大于 2 MiB 的账单按文件上限读取", (status, code(result)), (200, None))
 
     def upload(batch_id):
         return call(

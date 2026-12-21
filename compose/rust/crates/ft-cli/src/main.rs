@@ -2,6 +2,8 @@
 
 mod maintenance;
 mod currency;
+mod import_confirmation;
+use import_confirmation::confirm_import;
 mod accounts;
 mod cash;
 mod edits;
@@ -189,7 +191,7 @@ fn currency_code(input: &str) -> Result<String, String> {
 }
 
 fn parse_preparation_id(input: &str) -> Result<String, String> {
-    if input.len() == 36 && input.bytes().all(|v| v.is_ascii_hexdigit() || v == b'-') {
+    if input.len() == 36 && uuid::Uuid::parse_str(input).is_ok() {
         Ok(input.into())
     } else {
         Err("导入 ID 无效".into())
@@ -246,6 +248,7 @@ enum ImportCommand {
     },
     /// 按预览 ID 确认导入
     Confirm {
+        #[arg(value_parser = parse_preparation_id)]
         batch_id: String,
         #[arg(long)]
         idempotency_key: Option<String>,
@@ -278,16 +281,7 @@ fn load_state() -> State {
 }
 
 fn new_idempotency_key() -> String {
-    // 两个 v4 UUID 拼接，避免为 CLI 引入 RNG 依赖。
-    format!("{}{}", uuid_like(), uuid_like())
-}
-
-fn uuid_like() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let pid = std::process::id() as u128;
-    let mix = nanos ^ (pid << 64);
-    format!("{:032x}", mix)
+    uuid::Uuid::new_v4().to_string()
 }
 
 #[tokio::main]
@@ -672,17 +666,6 @@ async fn preview_import(
     Ok((uploaded, page))
 }
 
-async fn confirm_import(
-    client: &reqwest::Client, base: &str, token: &str, batch_id: &str, key: Option<String>,
-) -> Result<Value, String> {
-    send(
-        client.post(format!("{base}/api/v1/cash-import/batches/{batch_id}/confirm"))
-            .header("idempotency-key", key.unwrap_or_else(new_idempotency_key))
-            .json(&ft_contracts::ImportConfirm {}),
-        Some(token),
-    ).await
-}
-
 fn require_token(state: &State) -> Result<String, String> {
     state
         .token
@@ -757,11 +740,12 @@ async fn send_with_status(request: reqwest::RequestBuilder, token: Option<&str>)
         None => request,
     };
     let response = request.send().await.map_err(|_| "network_unavailable 网络异常")?;
-    let batch = response.url().path().strip_prefix("/api/v1/cash-import/batches/")
-        .and_then(|path| path.strip_suffix("/confirm")).map(str::to_owned);
     let status = response.status();
-    let text = response.text().await.map_err(|_| "network_unavailable 网络异常")?;
-    let value: Value = serde_json::from_str(&text).unwrap_or_else(|_| Value::String(text.clone()));
+    let value = match response.json::<Value>().await {
+        Ok(value) => value,
+        Err(_) if status.is_success() => return Err("protocol_error".into()),
+        Err(_) => Value::Null,
+    };
     if !status.is_success() {
         let code = value
             .get("error")
@@ -778,12 +762,6 @@ async fn send_with_status(request: reqwest::RequestBuilder, token: Option<&str>)
         if code == "import_account_required" {
             print_value(&value["error"]["details"])?;
             return Err(format!("请用 --map 指定缺失的账户，单来源也可用 --account-id（{code}）"));
-        }
-        if batch.is_some() && code == "plan_changed" {
-            return Err(format!("账单内容已发生变化，请重新预览后再导入（{code}，HTTP 409）\nft import prepare FILE...\nft import preview --preparation-id ID --map s1=12 --map s2=34"));
-        }
-        if batch.is_some() && code == "ledger_version_mismatch" {
-            return Err(format!("账本已发生变化，请重新预览后再导入（{code}，HTTP 409）\nft import prepare FILE...\nft import preview --preparation-id ID --map s1=12 --map s2=34"));
         }
         return Err(format!("{code} (HTTP {})", status.as_u16()));
     }

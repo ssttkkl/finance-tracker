@@ -224,7 +224,7 @@ def check_identity():
     record("auth.stdin-atomic-workspace", True)
 
 
-def interrupted_commit(plan, mode):
+def interrupted_write(args, mode):
     import http.client
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from pathlib import Path
@@ -240,7 +240,9 @@ def interrupted_commit(plan, mode):
         def forward(self):
             key = self.headers.get("Idempotency-Key")
             calls.append((self.command, self.path, key))
-            if self.command == "GET" and mode=="missing":
+            lookup = self.path.startswith("/api/v1/cash-mutations/receipts/")
+            submit = self.path.endswith(("/confirm", "/commit"))
+            if lookup and mode == "missing":
                 self.send_error(404)
                 return
             conn = http.client.HTTPConnection(server.hostname,server.port,timeout=10)
@@ -250,17 +252,49 @@ def interrupted_commit(plan, mode):
             data = response.read()
             conn.close()
             assert response.status == 200
-            if self.command=="POST" and mode in ("disconnect","missing"):
+            if submit and mode in ("disconnect", "missing", "wrong_batch"):
                 self.close_connection = True
                 return
             status = 200
-            if self.command=="POST" and mode=="unknown":
+            if submit and mode=="unknown":
                 status = 409
                 data = b'{"error":{"code":"result_unknown"},"commit_state":"unknown"}'
-            elif self.command=="POST" or mode=="both_incomplete":
-                body=json.loads(data)
-                body.pop("retained_transaction_id")
-                data=json.dumps(body).encode()
+            elif submit and mode in ("array", "array_replay", "array_lookup"):
+                receipt = json.loads(data)
+                counts = [receipt[field] for field in ("batch_id", "inserted", "drafts", "ledger_seq")]
+                if mode == "array":
+                    data = json.dumps([receipt["receipt_id"], *counts]).encode()
+                else:
+                    counts.insert(1, receipt["inserted"])
+                    data = json.dumps(dict(receipt_id=receipt["receipt_id"], replayed=True,
+                                           result_summary=counts)).encode()
+            elif lookup and mode == "array_lookup":
+                receipt = json.loads(data)
+                receipt["result_summary"] = [receipt["result_summary"][field] for field in
+                                             ("batch_id", "entries", "inserted", "drafts", "ledger_seq")]
+                data = json.dumps(receipt).encode()
+            elif submit and mode == "nested_unknown":
+                status = 409
+                data = b'{"error":{"code":"proxy_error","details":{"commit_state":"unknown"}}}'
+            elif submit and mode in ("blank", "conflicting", "false_replay"):
+                body = json.loads(data)
+                if mode == "blank":
+                    body["receipt_id"] = "  "
+                elif mode == "conflicting":
+                    body["commit_state"] = "unknown"
+                else:
+                    body = dict(receipt_id=body.pop("receipt_id"), result_summary=dict(body, entries=99))
+                data = json.dumps(body).encode()
+            elif submit and mode == "malformed":
+                data = b"bad gateway"
+            elif lookup and mode == "wrong_batch":
+                body = json.loads(data)
+                body["result_summary"]["batch_id"] = "other"
+                data = json.dumps(body).encode()
+            elif (submit and mode == "incomplete") or mode == "both_incomplete":
+                body = json.loads(data)
+                body.pop("retained_transaction_id" if "retained_transaction_id" in body else "receipt_id")
+                data = json.dumps(body).encode()
             self.send_response(status)
             self.end_headers()
             self.wfile.write(data)
@@ -274,11 +308,16 @@ def interrupted_commit(plan, mode):
         thread = Thread(target=proxy.serve_forever)
         thread.start()
         try:
-            result = subprocess.run([CLI,"--json","cash","commit",plan["plan_id"],"--review",plan["plan_revision"]],
+            result = subprocess.run([CLI, "--json", *args],
                 capture_output=True,text=True,timeout=12,env=dict(ENV,FT_CLI_STATE=str(state),FT_SERVER_URL=url))
         finally:
             proxy.shutdown()
             thread.join()
+    return calls, result
+
+
+def interrupted_commit(plan, mode):
+    calls, result = interrupted_write(["cash", "commit", plan["plan_id"], "--review", plan["plan_revision"]], mode)
     key = calls[0][2]
     assert key and calls == [("POST","/api/v1/cash-mutations/plans/"+plan["plan_id"]+"/commit",key),
                             ("GET","/api/v1/cash-mutations/receipts/by-key/"+key,None)]
@@ -627,6 +666,27 @@ def main():
     record("import.run[alipay-01.csv].rows", imported.get("alipay-01.csv") == 75, str(imported))
     record("import.run[wechat-01.xlsx].rows", imported.get("wechat-01.xlsx") == 102, str(imported))
     record("import.run[ccb-debit-01.xls].rows", imported.get("ccb-debit-01.xls") == 11, str(imported))
+
+    for mode in ("disconnect", "incomplete", "wrong_batch", "missing", "unknown", "malformed",
+                 "blank", "conflicting", "false_replay", "nested_unknown", "array", "array_replay", "array_lookup"):
+        args = mapped_inputs("wechat-02.xlsx", accounts["微信"])
+        calls, result = interrupted_write(["import", "run", *args], mode)
+        posted = [call for call in calls if call[1].endswith("/confirm")]
+        assert len(posted) == 1 and posted[0][2], calls
+        batch = posted[0][1].split("/")[-2]
+        assert calls[-1][1].startswith("/api/v1/cash-mutations/receipts/by-key"), calls
+        payload = json.loads(result.stdout)
+        replay = cli_json("import", "confirm", batch)
+        assert replay["replayed"] and replay["result_summary"]["batch_id"] == batch
+        if mode in ("wrong_batch", "missing", "array_lookup"):
+            assert result.returncode != 0
+            assert payload["error"] == dict(code="result_unknown", batch_id=batch, operation_id=posted[0][2],
+                                            commit_state="unknown")
+        else:
+            assert result.returncode == 0 and payload["confirm"]["batch_id"] == batch
+            assert payload["confirm"]["receipt_id"] == replay["receipt_id"]
+            assert payload["confirm"]["inserted"] == 0
+        record("import.recover." + mode, True)
 
     # 5. 导入的分步命令面（同一文件重复导入应全部去重）
     staged = cli_json("import", "run", *mapped_inputs("wechat-02.xlsx", accounts["微信"]), "--idempotency-key", "e2e-step")

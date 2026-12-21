@@ -41,7 +41,19 @@ pub fn check_password(value: &str) -> FtResult<()> {
     Ok(())
 }
 
-pub fn hash_password(password: &str) -> FtResult<String> {
+// 限制同时驻留的 Argon2 工作内存。请求取消后，许可仍由正在运行的任务持有。
+async fn password_task<T: Send + 'static>(
+    work: impl FnOnce() -> FtResult<T> + Send + 'static,
+) -> FtResult<T> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let permit = SLOTS.acquire().await.map_err(|_| FtError::internal("auth_hash_failed"))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    }).await.map_err(|_| FtError::internal("auth_hash_failed"))?
+}
+
+fn hash_password(password: &str) -> FtResult<String> {
     // 盐取自 v4 UUID（122 位随机），避免再引入一个 RNG crate。
     let salt_bytes = *uuid::Uuid::new_v4().as_bytes();
     let salt = SaltString::encode_b64(&salt_bytes).map_err(|_| FtError::internal("auth_hash_failed"))?;
@@ -51,7 +63,7 @@ pub fn hash_password(password: &str) -> FtResult<String> {
         .map_err(|_| FtError::internal("auth_hash_failed"))
 }
 
-pub fn verify_password(hash: &str, password: &str) -> bool {
+fn verify_password(hash: &str, password: &str) -> bool {
     match PasswordHash::new(hash) {
         Ok(parsed) => Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok(),
         Err(_) => false,
@@ -189,7 +201,7 @@ async fn insert_session(
 pub async fn register(state: &AppState, body: Credentials) -> FtResult<SessionResponse> {
     let email = normalize_email(&body.email)?;
     check_password(&body.password)?;
-    let hash = hash_password(&body.password)?;
+    let hash = password_task(move || hash_password(&body.password)).await?;
     let user_id = uuid::Uuid::new_v4().to_string();
     let now = LedgerTime::now().sqlite_text();
 
@@ -312,7 +324,7 @@ pub async fn login(state: &AppState, body: Credentials) -> FtResult<SessionRespo
         return Err(FtError::unauthorized("auth_invalid_credentials"));
     };
     let (user_id, hash) = (user_id?, hash?);
-    if !verify_password(&hash, &body.password) {
+    if !password_task(move || Ok(verify_password(&hash, &body.password))).await? {
         return Err(FtError::unauthorized("auth_invalid_credentials"));
     }
     finish_session(state, user_id, email).await

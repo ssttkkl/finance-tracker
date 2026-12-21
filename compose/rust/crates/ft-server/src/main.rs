@@ -39,7 +39,7 @@ mod worker;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
@@ -1272,7 +1272,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-categories/{category_id}", patch(update_category).delete(legacy_delete_category))
         .route("/api/v1/cash-records", post(create_cash_record))
         .route("/api/v1/cash-mutations/receipts/{receipt_id}", get(receipt_by_id))
-        .route("/api/v1/cash-import/files", post(upload_import_file))
+        .route("/api/v1/cash-import/files", post(upload_import_file).layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/api/v1/cash-import/batches", post(create_batch))
         .route("/api/v1/cash-import/batches/{batch_id}", get(get_batch))
         .route("/api/v1/cash-import/batches/{batch_id}/files", post(upload_file))
@@ -1339,10 +1339,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/funding-relations/{relation_id}", post(legacy_funding_decide))
         .route("/api/v1/funding-relations/{relation_id}/", post(legacy_funding_decide))
         .fallback(not_migrated)
-        // axum 默认请求体上限是 2MB，会先把大账单（工行 PDF 常有 3MB+）挡在 413 上。
-        // 这里关掉 axum 自己的判定，超限仍由各处理函数的 `FT_IMPORT_MAX_UPLOAD_BYTES` 检查报
-        // `import_file_too_large`（否则客户端只能拿到一个没有 error code 的空 413）。
-        .layer(DefaultBodyLimit::disable())
         .layer(cors(&state.config.web_origins))
         .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
             let path = request.extensions().get::<axum::extract::MatchedPath>()

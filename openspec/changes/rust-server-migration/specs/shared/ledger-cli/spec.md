@@ -91,6 +91,12 @@ CLI MUST 在发送可恢复写入前固定原身份、工作区、操作身份�
 - **WHEN** cash add 已发送但未收到明确结果
 - **THEN** 在原进程用相同身份、工作区与操作 ID 查询收据，有结果时显示实际结果，结果未知时报告原操作 ID，不能重复入账
 
+#### Scenario: 确认导入没有收到有效收据
+
+- **WHEN** import run 或 import confirm 发出确认后连接中断、提交状态未知或没有收到完整收据
+- **THEN** CLI MUST 按原操作键查询该批次的收据，不得自动重发确认。查到后返回正常结果，仍不确定时 MUST 非零退出，输出 result_unknown、batch_id 和 operation_id
+- **AND** 未显式传键时，相同批次在不同进程的默认确认键 MUST 一致
+
 #### Scenario: 现金导入确认被中断
 
 - **WHEN** 确认现金导入后进程被终止，用户再次接续该操作
