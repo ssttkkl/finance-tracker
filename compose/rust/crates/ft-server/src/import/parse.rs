@@ -10,7 +10,7 @@ use axum::{
     http::HeaderMap,
     Json,
 };
-use ft_core::{FtError, FtResult};
+use ft_core::FtError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -57,19 +57,13 @@ pub(crate) async fn parse_pdf(
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Statement> {
-    parse(&state, Kind::Pdf, pdf_password(&headers)?, body).await
-}
-
-pub(crate) fn pdf_password(headers: &HeaderMap) -> FtResult<Option<String>> {
-    headers
-        .get("x-ft-pdf-password")
-        .map(|value| {
-            value
-                .to_str()
-                .map(str::to_owned)
-                .map_err(|_| FtError::bad_request("import_files_invalid"))
-        })
-        .transpose()
+    parse(
+        &state,
+        Kind::Pdf,
+        super::files::pdf_password(&headers)?,
+        body,
+    )
+    .await
 }
 
 async fn parse(
@@ -92,7 +86,11 @@ async fn parse(
     let mut rows = Vec::new();
     for row in doc.rows {
         if let Some(issue) = row.issue {
-            warnings.push(format!("{}:{}", issue.code(), row.source_line(doc.position)));
+            warnings.push(format!(
+                "{}:{}",
+                issue.code(),
+                row.source_line(doc.position)
+            ));
             continue;
         }
         rows.push(Row {

@@ -12,9 +12,9 @@ use import::results::online_import_results;
 use import::{
     confirmation::{confirm_online_import, online_import_receipt, resolve_online_import},
     context::import_context,
-    files::{cancel_import, remove_import_file, upload_import_file},
+    files::{cancel_import, remove_import_file, upload_file, upload_import_file},
     jobs::poll_preview,
-    parse::{parse_pdf, parse_workbook, pdf_password},
+    parse::{parse_pdf, parse_workbook},
     online::create_online_plan,
     pages::{online_plan_detail, online_plan_items, online_plan_processing, online_plan_summary},
 };
@@ -284,32 +284,6 @@ async fn receipt_by_id(
 
 async fn create_batch(State(state): State<AppState>, WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess) -> ApiResult<Value> {
     Ok(Json(import::create_batch(&state, &workspace, &actor).await?))
-}
-
-async fn upload_file(
-    State(state): State<AppState>,
-    access: WorkspaceAccess,
-    Path(batch_id): Path<String>,
-    headers: HeaderMap,
-    Query(query): Query<std::collections::HashMap<String, String>>,
-    body: axum::body::Body,
-) -> ApiResult<Value> {
-    let filename = query.get("filename").cloned().unwrap_or_else(|| "upload.csv".to_string());
-    if query.contains_key("password") {
-        return Err(FtError::bad_request("import_files_invalid").into());
-    }
-    let password = pdf_password(&headers)?;
-    let append = match query.get("append").map(String::as_str) {
-        None | Some("false") => false,
-        Some("true") => true,
-        _ => return Err(FtError::bad_request("import_append_invalid").into()),
-    };
-    let modified_at_ms = headers.get("x-ft-modified-at-ms")
-        .map(|value| value.to_str().ok().and_then(|s| s.parse::<u64>().ok())
-            .ok_or_else(|| FtError::bad_request("import_files_invalid")))
-        .transpose()?;
-    Ok(Json(import::files::upload(&state, &access, &batch_id, filename, password, body,
-        append, query.get("client_file_ref").cloned(), modified_at_ms).await?))
 }
 
 async fn get_batch(

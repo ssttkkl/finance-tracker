@@ -72,6 +72,8 @@ CLI 只在有可靠建议时预选账户。多来源分别用 `--map` 指定，�
 | 查看处理明细 | `plans/processing` | `batches/{id}/processing` |
 | 确认 | `plans/confirm` | `batches/{id}/confirm` |
 
+CLI 向 `batches/{id}/files` 上传时，`filename` 使用带扩展名的固定文件名，首份用 `append=false`，后续用 `append=true`。文件引用、追加标志、文件名、修改时间和密码均不可重复传入。缺少文件名、参数重复或存在未知参数时，原文件和预览保持不变。
+
 单独解析文件可调用 `POST pdf/parse` 或 `POST xls/parse?kind=xls`、`POST xls/parse?kind=xlsx`。这些请求只返回规范化的有效行，不创建导入会话。需要密码的 PDF 使用 `X-FT-PDF-Password` 请求头。异常行只在 `warnings` 中标明错误代码和位置。工作表按原行号定位，PDF 使用解析顺序，无法据此判断物理页码。
 
 导入预览、处理明细和无法识别来源账户时返回的 `line` 使用原工作表行号、CSV 记录序号或 PDF 解析顺序。文件开头的说明记录也计入 CSV 序号。

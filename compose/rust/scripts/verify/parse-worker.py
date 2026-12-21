@@ -157,6 +157,19 @@ with tempfile.TemporaryDirectory() as directory:
             with urllib.request.urlopen(batch_request, timeout=3) as response:
                 batch = json.load(response)["batch_id"]
             upload = f"/api/v1/cash-import/batches/{batch}/files?filename=upload."
+            for name in ("X-FT-Modified-At-Ms", "X-FT-PDF-Password"):
+                conn = http.client.HTTPConnection(address, timeout=4)
+                try:
+                    conn.putrequest("POST", upload + "pdf")
+                    conn.putheader("Authorization", headers["Authorization"])
+                    conn.putheader(name, "1")
+                    conn.putheader(name, "2")
+                    conn.putheader("Content-Length", "0")
+                    conn.endheaders()
+                    response = conn.getresponse()
+                    assert response.status == 400 and json.load(response)["error"]["code"] == "import_files_invalid"
+                finally:
+                    conn.close()
             blocked = []
             try:
                 for _ in range(4):

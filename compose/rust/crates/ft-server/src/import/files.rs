@@ -5,7 +5,8 @@ use crate::{
 };
 use axum::{
     body::{Body, Bytes},
-    extract::{FromRequest, Multipart, Request, State},
+    extract::{FromRequest, Multipart, Path, Query, Request, State},
+    http::HeaderMap,
     Json,
 };
 use ft_contracts::cash_ledger::{
@@ -131,35 +132,64 @@ async fn decode(
     .map_err(|_| FtError::internal("import_parse_failed"))?
 }
 
-pub async fn upload(
-    state: &AppState,
-    access: &WorkspaceAccess,
-    batch: &str,
-    name: String,
-    password: Option<String>,
-    body: Body,
-    append: bool,
-    reference: Option<String>,
-    modified_at_ms: Option<u64>,
-) -> FtResult<Value> {
-    let original = super::batch_for_write(state, &access.workspace, &access.user_id, batch).await?;
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchUpload {
+    filename: String,
+    append: Option<String>,
+    client_file_ref: Option<String>,
+    // WorkspaceAccess 已检查工作区与当前会话一致。
+    #[serde(rename = "workspace_id")]
+    _workspace_id: Option<String>,
+}
+
+fn single_header<'a>(headers: &'a HeaderMap, name: &'static str) -> FtResult<Option<&'a str>> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(invalid());
+    }
+    first.map(|v| v.to_str().map_err(|_| invalid())).transpose()
+}
+
+pub(super) fn pdf_password(headers: &HeaderMap) -> FtResult<Option<String>> {
+    Ok(single_header(headers, "x-ft-pdf-password")?.map(str::to_owned))
+}
+
+pub(crate) async fn upload_file(
+    State(state): State<AppState>,
+    access: WorkspaceAccess,
+    Path(batch): Path<String>,
+    request: Request,
+) -> ApiResult<Value> {
+    let Query(query) = Query::<BatchUpload>::try_from_uri(request.uri()).map_err(|_| invalid())?;
+    let append = match query.append.as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        _ => return Err(FtError::bad_request("import_append_invalid").into()),
+    };
+    let password = pdf_password(request.headers())?;
+    let modified_at_ms = single_header(request.headers(), "x-ft-modified-at-ms")?
+        .map(|value| value.parse::<u64>().map_err(|_| invalid()))
+        .transpose()?;
+    let original = super::batch_for_write(&state, &access.workspace, &access.user_id, &batch).await?;
     let input = crate::worker::Input::reserve()?;
-    let bytes = input.read(body, state.config.max_upload_bytes as usize).await?;
+    let bytes = input.read(request.into_body(), state.config.max_upload_bytes as usize).await?;
     let file = decode(
         &input,
         state.config.max_rows,
-        name,
+        query.filename,
         password,
         bytes,
-        reference.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        query.client_file_ref.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         FileOrder { modified_at_ms, selection_order: None },
     )
     .await?;
     let warnings = file.document.warnings.clone();
     let (mut response, _) = modify(
-        state,
-        access,
-        batch,
+        &state,
+        &access,
+        &batch,
         None,
         if append {
             Change::Append(file)
@@ -169,7 +199,7 @@ pub async fn upload(
     )
     .await?;
     response["warnings"] = json!(warnings);
-    Ok(response)
+    Ok(Json(response))
 }
 
 fn scope(headers: &axum::http::HeaderMap) -> FtResult<()> {

@@ -157,6 +157,27 @@ def main():
     check("替换准备文件更新 ID", (status, replacement.get("batch_id") != original), (200, True))
     check("旧准备不能预览", preview(original)[0], 409)
 
+    batch = new_batch()
+    path = f"/api/v1/cash-import/batches/{batch}/files?filename=x.csv"
+    scope = "&workspace_id=" + workspace["id"]
+    for query, expected in [("&workspace_id=other", 403), (scope + scope, 400), (scope, 200)]:
+        status, _ = call("POST", path + query, WECHAT.encode(), auth)
+        check("批次上传工作区 " + str(expected), status, expected)
+
+    # 不允许冲突的参数把一次追加变成替换，或使已经发布的预览失效。
+    for params in ("filename=x.csv&append=true&append=false", "filename=x.pdf&filename=x.csv",
+                   "filename=x.csv&client_file_ref=a&client_file_ref=b", "filename=x.csv&apend=true", "append=true"):
+        batch = new_batch()
+        assert upload(batch)[0] == 200
+        status, plan = preview(batch)
+        assert status == 200
+        path = "/api/v1/cash-import/batches/" + plan["batch_id"]
+        status, error = call("POST", path + "/files?" + params,
+                             WECHAT.replace("28.00", "55.00").encode(), auth)
+        check("拒绝错误的上传参数 " + params, (status, code(error)), (400, "import_files_invalid"))
+        status, kept = call("GET", path + "/review", None, auth)
+        check("参数错误保留原预览 " + params, (status, kept.get("items") == plan["items"]), (200, True))
+
     fresh = new_batch()
     assert upload(fresh)[0] == 200
     status, payload = preview(fresh, -1)
