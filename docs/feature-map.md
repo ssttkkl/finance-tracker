@@ -1,5 +1,7 @@
 # Compose 功能地图
 
+[收支命令](cash-ledger/feature-map.md)遇到写入结果不明时，按原操作 ID 查询一次收据。
+
 [部署诊断](../compose/README.md#部署后排查)按请求 ID 关联 Web 登录结果和 Rust 服务端日志。
 
 注册后直接登录，通过创建工作区或接受邀请进入账本。导入时缺业务类型的有效流水保存为草稿，转账建议需确认。见[认证](authentication/feature-map.md)和[现金账本](cash-ledger/feature-map.md)。

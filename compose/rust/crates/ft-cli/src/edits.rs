@@ -2,11 +2,10 @@ mod input;
 mod preview;
 use crate::{
     cash::{
-        exact_ids,
         record::{exact_record, Fields},
         terminal,
     },
-    maintenance::{safe_code, Output},
+    maintenance::Output,
     print_value,
 };
 use clap::Args;
@@ -269,29 +268,45 @@ impl Output<'_> {
     }
 }
 
-fn matches_plan(value: &Value, plan: &str) -> bool {
-    value["operation_kind"] == "mutation"
-        && value["plan_id"] == plan
-        && value["committed"] == true
-        && value["receipt_id"]
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty())
-        && matches!(value["status"].as_str(), Some("completed" | "no_changes"))
-        && value["projection_version"]
-            .as_i64()
-            .is_some_and(|n| n > 0 && value["ledger_seq"] == n.to_string())
-        && value["summary"]
-            .as_object()
-            .is_some_and(|m| m.values().all(Value::is_i64))
-        && value["created_at"]
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty())
-        && value["needs_attention_count"].is_u64()
-        && value["pending_item_count"].is_u64()
-        && value["retained_transaction_id"]
-            .as_str()
-            .and_then(|v| v.parse::<i64>().ok())
-            .is_some_and(|id| id > 0)
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct EditReceipt {
+    receipt_id: String,
+    operation_kind: String,
+    plan_id: String,
+    committed: bool,
+    created_at: String,
+    status: String,
+    summary: std::collections::BTreeMap<String, u64>,
+    needs_attention_count: u64,
+    pending_item_count: u64,
+    #[serde(serialize_with = "version_text")]
+    projection_version: i64,
+    retained_transaction_id: String,
+    ledger_seq: String,
+}
+
+fn version_text<S: serde::Serializer>(version: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(version)
+}
+
+impl EditReceipt {
+    fn for_plan(value: Value, plan: &str) -> Option<Self> {
+        let receipt: Self = serde_json::from_value(value).ok()?;
+        (receipt.operation_kind == "mutation"
+            && receipt.plan_id == plan
+            && receipt.committed
+            && !receipt.receipt_id.trim().is_empty()
+            && matches!(receipt.status.as_str(), "completed" | "no_changes")
+            && receipt.projection_version > 0
+            && receipt.ledger_seq == receipt.projection_version.to_string()
+            && !receipt.created_at.trim().is_empty()
+            && receipt
+                .retained_transaction_id
+                .parse::<i64>()
+                .is_ok_and(|id| id > 0))
+        .then_some(receipt)
+    }
 }
 
 impl Output<'_> {
@@ -300,97 +315,23 @@ impl Output<'_> {
         if !valid_plan(&id) {
             return self.fail(json!({"code":"invalid_parameter","parameter":"PLAN"}));
         }
-        let Some(token) = self.state.token.as_deref() else {
-            return self.fail(json!({"code":"authentication_required"}));
-        };
         if workspace.is_some() && workspace != self.state.active_workspace_id {
             return self.fail(json!({"code":"workspace_conflict","status":409}));
         }
-        let key = uuid::Uuid::new_v4().to_string();
-        let url = format!("{}/api/v1/cash-mutations", self.base);
-        let response = self
+        let request = self
             .client
-            .post(format!("{url}/plans/{id}/commit"))
-            .bearer_auth(token)
-            .header("idempotency-key", &key)
-            .json(&json!({"expected_plan_revision":args.review}))
-            .send()
-            .await;
-        let mut receipt = match response {
-            Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
-            Ok(r) if r.status().is_client_error() => {
-                let status = r.status().as_u16();
-                let body = r.json::<Value>().await.unwrap_or_default();
-                if let Some(code) = body["error"]["code"].as_str().filter(|s| {
-                    safe_code(s)
-                        && *s != "result_unknown"
-                        && body["commit_state"] != "unknown"
-                        && body["error"]["commit_state"] != "unknown"
-                }) {
-                    return self.fail(json!({"code":code,"status":status,"operation_id":key}));
-                }
-                None
-            }
-            _ => None,
-        }
-        .filter(|v| matches_plan(v, &id));
-        if receipt.is_none() {
-            if let Ok(r) = self
-                .client
-                .get(format!("{url}/receipts/by-key/{key}"))
-                .bearer_auth(token)
-                .send()
-                .await
-            {
-                if r.status().is_success() {
-                    receipt = r.json().await.ok().filter(|v| matches_plan(v, &id));
-                }
-            }
-        }
-        let Some(mut receipt) = receipt else {
-            if !self.machine {
-                return Err(format!(
-                    "写入结果未知，操作 ID 为 {key}。请先查看最新收支。"
-                ));
-            }
-            return self.fail(
-                json!({"code":"result_unknown","operation_id":key,"commit_state":"unknown"}),
-            );
-        };
+            .post(format!(
+                "{}/api/v1/cash-mutations/plans/{id}/commit",
+                self.base
+            ))
+            .json(&json!({"expected_plan_revision":args.review}));
+        let (key, receipt) = self
+            .submit_cash(request, |value| EditReceipt::for_plan(value, &id))
+            .await?;
         if self.machine {
-            receipt.as_object_mut().unwrap().retain(|k, _| {
-                matches!(
-                    k.as_str(),
-                    "receipt_id"
-                        | "plan_id"
-                        | "operation_kind"
-                        | "committed"
-                        | "created_at"
-                        | "status"
-                        | "summary"
-                        | "needs_attention_count"
-                        | "pending_item_count"
-                        | "projection_version"
-                        | "retained_transaction_id"
-                        | "ledger_seq"
-                )
-            });
-            receipt["legacy_by_account"] = json!({});
-            for field in [
-                "account_id",
-                "account_revision",
-                "account",
-                "commit_outcome",
-            ] {
-                receipt[field] = Value::Null;
-            }
-            exact_ids(&mut receipt);
             print_value(&json!({"operation_id":key,"receipt":receipt}))
         } else {
-            println!(
-                "已保存，收据 {}",
-                terminal(receipt["receipt_id"].as_str().unwrap_or_default())
-            );
+            println!("已保存，收据 {}", terminal(&receipt.receipt_id));
             Ok(())
         }
     }

@@ -1,5 +1,5 @@
 use super::{terminal, Output};
-use crate::{maintenance::safe_code, print_value};
+use crate::print_value;
 use clap::Args;
 use ft_contracts::cash_ledger::{
     CashCatalog, CashCreationReceipt, ManualCashCommand, ManualTransferCommand, CASH_CATALOG,
@@ -81,10 +81,9 @@ fn valid(receipt: &CashCreationReceipt, kind: &str) -> bool {
                 .as_ref()
                 .is_some_and(|s| s.parse::<i64>().is_ok_and(|id| id > 0));
             retained
-                && receipt
-                    .commit_outcome
-                    .as_ref()
-                    .is_none_or(|o| o.has_business_writes && !o.has_new_failures)
+                && receipt.commit_outcome.as_ref().is_none_or(|o| {
+                    o.has_business_writes && !o.has_new_failures && o.reason_codes.is_empty()
+                })
         }
         "failed" => {
             let Some(outcome) = &receipt.commit_outcome else {
@@ -190,50 +189,14 @@ impl Output<'_> {
         if let Some(fields) = body.as_object_mut() {
             fields.retain(|_, v| !v.is_null())
         }
-        let id = uuid::Uuid::new_v4().to_string();
-        let token = self
-            .state
-            .token
-            .as_deref()
-            .ok_or("authentication_required")?;
-        let response = self
+        let request = self
             .client
             .post(format!("{}{path}", self.base))
-            .bearer_auth(token)
             .header("x-ft-account-ids", ids)
-            .header("idempotency-key", &id)
-            .json(&body)
-            .send()
-            .await;
-        let receipt = match response {
-            Ok(r) if r.status().is_success() => r.json().await.ok().and_then(|v| receipt(v, kind)),
-            Ok(r) if r.status().is_client_error() => {
-                let status = r.status().as_u16();
-                let error = r.json::<Value>().await.unwrap_or_default();
-                if error["commit_state"] == "not_committed" || matches!(status, 401 | 403) {
-                    let code = error["error"]["code"]
-                        .as_str()
-                        .filter(|s| safe_code(s))
-                        .unwrap_or("request_failed");
-                    return self.fail(json!({"code":code,"status":status,"commit_state":"not_committed","operation_id":id}));
-                }
-                None
-            }
-            _ => None,
-        };
-        let receipt = match receipt {
-            Some(receipt) => Some(receipt),
-            None => self.lookup_creation(token, &id, kind).await,
-        };
-        let Some(receipt) = receipt else {
-            if !self.machine {
-                return Err(format!(
-                    "写入结果未知，操作 ID 为 {id}。请先查看收支列表，避免重复记账。"
-                ));
-            }
-            return self
-                .fail(json!({"code":"result_unknown","commit_state":"unknown","operation_id":id}));
-        };
+            .json(&body);
+        let (id, receipt) = self
+            .submit_cash(request, |value| receipt(value, kind))
+            .await?;
         if receipt.status == "failed" {
             let code = match receipt
                 .commit_outcome
@@ -250,46 +213,13 @@ impl Output<'_> {
         }
         if self.machine {
             let mut value = json!(receipt);
-            for field in [
-                "plan_id",
-                "needs_attention_count",
-                "pending_item_count",
-                "projection_version",
-                "account_id",
-                "account_revision",
-                "account",
-            ] {
-                value[field] = Value::Null;
-            }
+            value["plan_id"] = Value::Null;
             value["summary"] = json!({});
-            value["legacy_by_account"] = json!({});
             print_value(&json!({"operation_id":id,"receipt":value}))
         } else {
             println!("记账成功，收据 {}", terminal(&receipt.receipt_id));
             Ok(())
         }
-    }
-
-    async fn lookup_creation(
-        &self,
-        token: &str,
-        id: &str,
-        kind: &str,
-    ) -> Option<CashCreationReceipt> {
-        let response = self
-            .client
-            .get(format!(
-                "{}/api/v1/cash-mutations/receipts/by-key/{id}",
-                self.base
-            ))
-            .bearer_auth(token)
-            .send()
-            .await
-            .ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        receipt(response.json().await.ok()?, kind)
     }
 }
 

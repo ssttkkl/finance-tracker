@@ -1,4 +1,5 @@
 mod add;
+pub(crate) mod receipt;
 pub(crate) mod record;
 mod show;
 pub use add::{Add, Transfer};

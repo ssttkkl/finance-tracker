@@ -1,4 +1,4 @@
-use crate::{maintenance::safe_code, print_value};
+use crate::{cash::receipt::rejection, print_value};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -83,12 +83,6 @@ fn valid_confirmation(value: &Value, batch: &str) -> bool {
             .is_some_and(|r| r.matches(batch))
 }
 
-fn uncertain(value: &Value) -> bool {
-    [value, &value["error"], &value["error"]["details"]]
-        .iter()
-        .any(|part| part["commit_state"] == "unknown")
-}
-
 fn rejected(status: StatusCode, code: &str) -> String {
     let subject = match code {
         "plan_changed" => "账单内容",
@@ -127,14 +121,8 @@ pub(crate) async fn confirm_import(
             if status.is_success() && valid_confirmation(&value, batch) {
                 return Ok(value);
             }
-            if let Some(code) = value["error"]["code"].as_str().filter(|c| safe_code(c)) {
-                if status.is_client_error()
-                    && status != StatusCode::REQUEST_TIMEOUT
-                    && !uncertain(&value)
-                    && code != "result_unknown"
-                {
-                    return Err(rejected(status, code));
-                }
+            if let Some(code) = rejection(status, &value) {
+                return Err(rejected(status, code));
             }
         }
     }

@@ -206,7 +206,7 @@ ft-cli cash add --account "$ACCOUNT_ID" --amount -12.30 --currency CNY \
 ft-cli cash record "$TRANSACTION_ID" --json
 ```
 
-收入用 `income`，支出用 `consumption`。成功后用 `receipt.retained_transaction_id` 查看流水。每次记账生成独立的 `operation_id`。收不到明确结果时，CLI 在当前进程查一次原收据。若返回 `result_unknown`，保留操作 ID，先查看收支列表，避免重复记账。没有跨进程恢复命令。
+收入用 `income`，支出用 `consumption`。成功后用 `receipt.retained_transaction_id` 查看流水。每次记账生成独立的 `operation_id`。记账、转账或提交编辑时，即使收到 HTTP 响应，收据不完整、状态矛盾或错误无法证明未提交时，CLI 也会在当前进程按原操作 ID 查询一次收据，不自动重发。成功结果的 `receipt` 只包含对应的业务字段，不附带账户修改字段或旧账户汇总。若返回 `result_unknown`，保留操作 ID，先查看收支列表，避免重复记账。没有跨进程恢复命令。
 
 ### 查询收支
 

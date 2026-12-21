@@ -241,8 +241,8 @@ def interrupted_write(args, mode):
             key = self.headers.get("Idempotency-Key")
             calls.append((self.command, self.path, key))
             lookup = self.path.startswith("/api/v1/cash-mutations/receipts/")
-            submit = self.path.endswith(("/confirm", "/commit"))
-            if lookup and mode == "missing":
+            submit = self.path.endswith(("/confirm", "/commit", "/commands"))
+            if lookup and mode in ("missing", "unproved_missing"):
                 self.send_error(404)
                 return
             conn = http.client.HTTPConnection(server.hostname,server.port,timeout=10)
@@ -259,7 +259,21 @@ def interrupted_write(args, mode):
                 self.close_connection = True
                 return
             status = 200
-            if submit and mode=="unknown":
+            if submit and mode in ("unproved", "unproved_missing"):
+                status = 409
+                data = b'{"error":{"code":"proxy_error"}}'
+            elif (submit or lookup) and mode == "bad_outcome":
+                outcome = dict(has_business_writes=True,has_new_failures=False,reason_codes=["account_changed"])
+                data = json.dumps(dict(json.loads(data),commit_outcome=outcome)).encode()
+            elif (submit or lookup) and mode == "both_conflicting":
+                data = json.dumps(dict(json.loads(data),commit_state="unknown")).encode()
+            elif submit and mode == "timeout":
+                status = 408
+                data = b'{"error":{"code":"gateway_timeout"}}'
+            elif submit and mode == "rejected_unknown":
+                status = 409
+                data = b'{"commit_state":"not_committed","error":{"code":"result_unknown"}}'
+            elif submit and mode=="unknown":
                 status = 409
                 data = b'{"error":{"code":"result_unknown"},"commit_state":"unknown"}'
             elif submit and mode in ("array", "array_replay", "array_lookup"):
@@ -325,11 +339,15 @@ def interrupted_commit(plan, mode):
     assert key and calls == [("POST","/api/v1/cash-mutations/plans/"+plan["plan_id"]+"/commit",key),
                             ("GET","/api/v1/cash-mutations/receipts/by-key/"+key,None)]
     output = json.loads(result.stdout)
-    if mode in ('missing','both_incomplete'):
+    if mode in ('missing','both_incomplete','both_conflicting','unproved_missing'):
         assert result.returncode and output["error"]==dict(code="result_unknown",operation_id=key,commit_state="unknown")
     else:
         assert result.returncode==0 and output["operation_id"]==key
         assert output["receipt"]["plan_id"]==plan["plan_id"]
+
+
+CREATION_FIELDS = {"receipt_id","operation_kind","committed","created_at","ledger_seq",
+                   "retained_transaction_id","status","commit_outcome","plan_id","summary"}
 
 
 def check_edit(workspace):
@@ -337,6 +355,7 @@ def check_edit(workspace):
     account = str(cli_json("account","create","--name","买菜")["id"])
     saved = cli_json("cash","add","--account",account,"--amount=-16.70","--currency","CNY",
                      "--occurred-at","2026-11-26T04:01:00Z","--type","consumption","--json")
+    assert set(saved["receipt"]) == CREATION_FIELDS
     tid = saved["receipt"]["retained_transaction_id"]
     before = cli_json("cash","record",tid,"--json")["record"]
     source = Path(WORK)/"edit.json"
@@ -359,10 +378,15 @@ def check_edit(workspace):
     assert plan["plan_revision"] == "1"
     result = cli_json(*commit,"1")
     assert set(result)=={"operation_id","receipt"} and result["receipt"]["plan_id"]==plan["plan_id"]
+    assert set(result["receipt"]) == {"receipt_id","operation_kind","committed","created_at","ledger_seq",
+                                      "retained_transaction_id","status","plan_id","summary","projection_version",
+                                      "pending_item_count","needs_attention_count"}
+    assert result["receipt"]["projection_version"] == result["receipt"]["ledger_seq"]
     assert result["receipt"]["operation_kind"]=="mutation" and result["receipt"]["committed"]
     current = cli_json("cash","record",tid,"--json")["record"]
     assert current["entry"]["fields"]["note"] == "青菜"
-    for mode in ["disconnect","missing","incomplete","both_incomplete","unknown"]:
+    for mode in ["disconnect","missing","incomplete","both_incomplete","unknown",
+                 "nested_unknown","conflicting","both_conflicting","timeout","unproved","unproved_missing"]:
         note = "修改-" + mode
         current = cli_json("cash","record",tid,"--json")["record"]
         source.write_text(json.dumps(dict(command,intent="edit_record",expected_revision=int(current["row_revision"]),
@@ -403,10 +427,32 @@ def check_transfer(workspace):
                  cross + ["--to-amount","0.800000000000000001"]]:
         result = cli_json(*args)
         assert set(result) == {"operation_id","receipt"} and result["operation_id"]
+        assert set(result["receipt"]) == CREATION_FIELDS
         assert result["receipt"]["operation_kind"] == "cash_create_transfer"
         assert result["receipt"]["committed"] and result["receipt"]["status"] == "success"
     assert balances(source) == [("CNY","-11.60")]
     assert balances(target) == [("CNY","5.80"),("USD","0.800000000000000001")]
+    for action, args, mode in [
+        ("cash_create_transfer", same, "conflicting"),
+        ("cash_create_manual", ["cash", "add", "--account", source, "--amount=-1", "--currency", "CNY",
+             "--occurred-at", "2026-11-26T04:01:00Z", "--type", "consumption"], "rejected_unknown"),
+        ("cash_create_transfer", same, "both_conflicting"),
+        ("cash_create_transfer", same, "bad_outcome"),
+        ("cash_create_transfer", same, "unproved")
+    ]:
+        calls, completed = interrupted_write(args, mode)
+        submitted = [call for call in calls if call[0] == "POST"]
+        assert len(submitted) == 1
+        key = submitted[0][2]
+        assert key and calls[-2:] == [submitted[0],("GET","/api/v1/cash-mutations/receipts/by-key/"+key,None)]
+        output = json.loads(completed.stdout)
+        if mode in ("both_conflicting", "bad_outcome"):
+            assert completed.returncode and output["error"] == dict(code="result_unknown",operation_id=key,commit_state="unknown")
+        else:
+            assert completed.returncode == 0 and output["operation_id"] == key
+            assert output["receipt"]["operation_kind"] == action
+    assert balances(source) == [("CNY","-35.80")]
+    assert balances(target) == [("CNY","29.00"),("USD","0.800000000000000001")]
     record("cash.transfer-exact", True)
 
 
@@ -900,8 +946,8 @@ def main():
     after = [r for r in dump("cash_transactions") if r.get("counterparty") == "咖啡店" and r.get("note") == "咖啡两杯"]
     record("update.replayed", saved["receipt_id"] == replay["receipt_id"] and replay["result_summary"]["updated"] == 1 and saved["updated"] == 1 and saved["inserted"] == 0)
     record("update.identity", len(after) == 1 and after[0]["id"] == old[0]["id"] and amendment_preview()["total"] == 0)
-    check_transfer(workspace_id)
     check_edit(workspace_id)
+    check_transfer(workspace_id)
     # 7. 投资 / 同步 / 助手
     broker = cli_json("account", "create", "--name", "证券账户", "--type", "security")
     events = {"events": [{"account_id": broker.get("account_id") or broker["id"], "record_type": "trade",
