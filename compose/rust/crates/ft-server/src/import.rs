@@ -704,12 +704,18 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
                  FROM hits JOIN cash_transactions t ON t.id=hits.id WHERE t.workspace_id=?1 AND t.source_type=?2 AND t.deleted_at IS NULL"
             ).bind(workspace).bind(source).bind(json!(ids).to_string()).fetch_all(pool).await.map_err(storage)?,
             Db::Postgres(pool) => sqlx::query_as(
-                "WITH hits AS (
-                    SELECT id,record_id FROM cash_transactions WHERE workspace_id=$1 AND source_type=$2 AND deleted_at IS NULL AND record_id = ANY($3)
+                "WITH requested AS MATERIALIZED (
+                    SELECT v AS record_id, substr(v,13) AS identity_key FROM unnest($3::text[]) AS ids(v)
+                 ), hits AS MATERIALIZED (
+                    SELECT t.id, r.record_id FROM requested r
+                    JOIN cash_transactions t ON t.record_id=r.record_id
+                    WHERE t.workspace_id=$1 AND t.source_type=$2 AND t.deleted_at IS NULL
                     UNION ALL
-                    SELECT transaction_id,'provider-v1:'||identity_key FROM cash_source_bindings
-                    WHERE workspace_id=$1 AND source_type=$2 AND source_scope_kind='file_local' AND source_scope_key='import-record-v1'
-                      AND strategy_version='import-record-v1' AND identity_kind='file_occurrence' AND identity_key IN (SELECT substr(v,13) FROM unnest($3::text[]) AS ids(v))
+                    SELECT b.transaction_id, r.record_id FROM requested r
+                    JOIN cash_source_bindings b ON b.identity_key=r.identity_key
+                    WHERE b.workspace_id=$1 AND b.source_type=$2 AND b.source_scope_kind='file_local'
+                      AND b.source_scope_key='import-record-v1' AND b.strategy_version='import-record-v1'
+                      AND b.identity_kind='file_occurrence'
                  )
                  SELECT hits.record_id, amount::text, occurred_at::text, account_id::bigint, record_type, record_subtype, currency,
                     (SELECT COALESCE(json_agg(json_build_array(c.account_id,c.amount,c.currency) ORDER BY c.ordinal)::text,'[]')

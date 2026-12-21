@@ -1,0 +1,89 @@
+"""账单差分脚本的隔离与报告边界。"""
+
+from pathlib import Path
+import runpy
+from unittest.mock import Mock, patch
+import unittest
+
+gate = runpy.run_path(str(Path(__file__).with_name("real-vs-desensitized.py")))
+
+
+class StatementDiffTest(unittest.TestCase):
+    def test_only_explicit_local_test_database(self):
+        for url in ("", "postgresql://localhost/ledger", "postgresql://example.org/ledger_test",
+                    "postgresql://localhost/ledger_test?host=example.org", "postgresql:///ledger_test"):
+            with self.subTest(url=url), self.assertRaises(SystemExit):
+                gate["local_postgres"](url)
+        self.assertEqual(gate["local_postgres"]("postgresql://127.0.0.1:3344/diff_test").port, 3344)
+
+    def test_different_receipt_with_same_counts(self):
+        first = dict(receipt_id="r", batch_id="b", inserted=1, drafts=0, ledger_seq=3)
+        replay = dict(replayed=True, receipt_id="r", result_summary=dict(first, entries=1))
+        self.assertTrue(gate["same_receipt"](first, replay))
+        self.assertFalse(gate["same_receipt"](first, dict(replay, receipt_id="other")))
+        for key in ("batch_id", "inserted", "drafts", "ledger_seq"):
+            changed = dict(replay, result_summary=dict(replay["result_summary"], **{key: "other"}))
+            self.assertFalse(gate["same_receipt"](first, changed))
+
+    def test_cleanup_after_failure(self):
+        env = {"FT_TEST_POSTGRES_URL": "postgresql://localhost/ft_test"}
+        manage = gate["temporary_database"]
+        query = Mock(side_effect=[[], SystemExit(), []])
+        with patch.dict("os.environ", env), patch.dict(manage.__wrapped__.__globals__, pg_query=query):
+            with self.assertRaises(ValueError), manage("postgres", ""):
+                raise ValueError()
+            create, drop, retry = query.call_args_list
+            self.assertEqual(create.args[1].replace("CREATE", "DROP"), drop.args[1])
+            self.assertEqual(drop, retry)
+            query.reset_mock()
+            query.side_effect = SystemExit()
+            with self.assertRaises(SystemExit), manage("postgres", ""):
+                self.fail()
+            self.assertEqual(query.call_count, 1)
+
+    def test_text_mapping_preserves_whitespace(self):
+        from fixture_mappings import map_cell
+        original = "  商户　"
+        masked = map_cell(original, {"商户": "样例"})
+        self.assertEqual(masked, "  样例　")
+        self.assertEqual(map_cell(masked, {"样例": "商户"}), original)
+        self.assertEqual(map_cell("  ", {"": "样例"}), "  ")
+
+    def test_receipt_draft_count(self):
+        receipt = dict(inserted=2, entries=2, ledger_seq=1, drafts=0)
+        shape = gate["receipt_shape"]
+        self.assertNotEqual(shape(receipt), shape(dict(receipt, drafts=1)))
+
+    def test_duplicate_header_rejected_before_masking(self):
+        from fixture_mappings import check_columns
+        with self.assertRaises(ValueError):
+            check_columns(["备注", "备 注"], {"备注"})
+
+    def test_embedded_line_break_and_separator(self):
+        row = gate["sqlite_query"](":memory:", "SELECT 'a' || char(10) || 'b', char(31)")
+        self.assertEqual(row, [["a\nb", "\x1f"]])
+
+    def test_args_and_precision(self):
+        self.assertEqual(gate["arguments"](["/tmp", "--pg"]).rounds, 4)
+        with self.assertRaises(SystemExit):
+            gate["arguments"]([gate["ROOT"]])
+        amount = "123456789012345678.123456789012345678"
+        self.assertEqual(gate["canonical"](amount), amount)
+
+    def test_difference_prints_counts_only(self):
+        from collections import Counter
+        problems = gate["FAILURES"]
+        self.addCleanup(problems.clear)
+        result = dict(facts=Counter(["PRIVATE"]), relations=Counter(["PRIVATE"]), entries={},
+                      components={}, trajectory=[], ledger_seq=1, replay_new=0, receipts=[],
+                      first_receipt={}, replay_same_key={"replayed": True, "result_summary": {"inserted": 1}},
+                      per_file={"PRIVATE": {"inserted": 1, "parsed": 1, "review_total": 1}})
+        other = dict(result, facts=Counter(), relations=Counter(),
+                     per_file={"PRIVATE": {"inserted": 2, "parsed": 2, "review_total": 2}})
+        gate["compare_round"](1, result, other, ["PRIVATE"])
+        self.assertGreaterEqual(len(problems), 5)
+        self.assertNotIn("PRIVATE", str(problems))
+
+
+if __name__ == "__main__":
+    unittest.main()

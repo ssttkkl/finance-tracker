@@ -42,6 +42,7 @@ import re
 import subprocess
 import sys
 from decimal import Decimal
+from fixture_mappings import check_columns, map_cell
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -578,10 +579,6 @@ class Bijection:
                 raise SystemExit("双射失败：占位 %r 被 %r 与 %r 共用" % (placeholder, other, original))
             seen[placeholder] = original
 
-    def placeholder(self, value):
-        return self.mapping.get(value, value)
-
-
 def scrub_free_text(text: str, holder_names, person_tokens) -> str:
     """自由文本里能精确到个人的片段：已知对方原件、手机号、邮箱、证件号、长数字串。"""
     if text is None:
@@ -727,10 +724,15 @@ def main():
     if not plans:
         sys.exit("目录里没有可导入的表格账单: %s" % src)
 
+    if not mfr.openpyxl.LXML:
+        raise SystemExit("请安装并启用 lxml，以保留 Excel 单元格中的空白")
+    display = COUNTERPARTY_COLUMNS + DESCRIPTION_COLUMNS + REMARK_COLUMNS
+    identifiers = SEMANTIC_COLUMNS + ACCOUNT_COLUMNS + ORDER_COLUMNS + (CCB_CELL,)
     tables = []
     for path, source in plans:
         extension = os.path.splitext(path)[1].lower()
         table = mfr.READERS[extension](path)
+        check_columns(table.header, display + identifiers)
         table.source = source
         tables.append(table)
 
@@ -833,25 +835,13 @@ def main():
 
     for table in tables:
         header = ["".join(str(cell).split()) for cell in table.header]
-        for name in COUNTERPARTY_COLUMNS:
-            if name not in header:
+        for index, name in enumerate(header):
+            if name not in display + identifiers:
                 continue
-            index = header.index(name)
             for row in table.rows:
                 if index < len(row) and row[index] not in (None, ""):
-                    row[index] = mapping.placeholder(str(row[index]).strip())
-        if CCB_CELL in header:
-            index = header.index(CCB_CELL)
-            for row in table.rows:
-                if index < len(row) and row[index] not in (None, ""):
-                    row[index] = mapping.placeholder(str(row[index]).strip())
-        for name in DESCRIPTION_COLUMNS + SEMANTIC_COLUMNS + REMARK_COLUMNS + ACCOUNT_COLUMNS + ORDER_COLUMNS:
-            if name not in header:
-                continue
-            index = header.index(name)
-            for row in table.rows:
-                if index < len(row) and row[index] not in (None, ""):
-                    row[index] = mapping.placeholder(str(row[index]).strip())
+                    value = str(row[index])
+                    row[index] = map_cell(value if name in display else value.strip(), mapping.mapping)
 
         preamble = []
         for row in table.preamble:
@@ -970,8 +960,7 @@ def main():
         changed, len(mapping.mapping) - changed,
         json.dumps(mapping.stats, ensure_ascii=False, sort_keys=True)))
     if mapping.pending:
-        sample = sorted(mapping.pending)[:15]
-        print("未进白名单、按 样例商户 落地：%d 个值，例如 %s" % (len(mapping.pending), ", ".join(sample)))
+        print("未进白名单、按样例商户处理的值共 %d 个" % len(mapping.pending))
 
     # 写出后立刻跑隐私自检：脱敏口径靠断言守住，不靠自觉。
     checker = os.path.join(HERE, "audit-corpus.py")

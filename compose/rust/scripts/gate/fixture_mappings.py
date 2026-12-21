@@ -3,6 +3,21 @@ from collections import Counter
 from decimal import Decimal
 
 
+def check_columns(header, sensitive):
+    names = ["".join(str(cell).split()) for cell in header]
+    for name in sensitive:
+        if names.count(name) > 1:
+            raise ValueError("账单含重复的敏感列，停止生成样本")
+
+
+def map_cell(value, replacements):
+    """只替换单元格正文，保留两端空白和纯空白单元格。"""
+    text = value.strip()
+    if not text:
+        return value
+    return value.replace(text, replacements.get(text, text), 1)
+
+
 def mapped_inputs(cli_json, path, account_id):
     prepared = cli_json("import", "prepare", path)
     args = ["--preparation-id", prepared["preparation_id"]]

@@ -20,13 +20,19 @@
 用法：
   real-vs-desensitized.py [工作目录] [轮数] [seed] [--pg]
 
-  --pg：额外在一片临时 PostgreSQL 18 容器上把 SQLite 的全套断言再跑一遍（双端各一遍）。
-
-产出：每轮每侧一行摘要；末尾「差分结论」。任何不等都会指出字段，并尽量定位到文件与行。
+  --pg 需要本机 FT_TEST_POSTGRES_URL 和 psql。只输出计数和差异类别。
 """
 
+import argparse
+import csv
+import io
 import glob
-from fixture_mappings import mapped_inputs
+from pathlib import Path
+import secrets
+import tempfile
+from contextlib import contextmanager
+from urllib.parse import unquote, urlsplit
+from fixture_mappings import map_cell, mapped_inputs
 import json
 import os
 import random
@@ -47,11 +53,6 @@ MAP_PATH = os.path.join(DESENSITIZED, "map.json")
 
 SOURCES = {".csv": "alipay", ".xlsx": "wechat", ".xls": "ccb_debit"}
 SOURCE_ACCOUNT = {"alipay": "支付宝", "wechat": "微信", "ccb_debit": "建行储蓄卡"}
-PG_CONTAINER = "ft-diff-pg"
-PG_PORT = 15498
-PG_USER = "perf"
-PG_PASSWORD = "perf"
-
 FAILURES = []
 
 
@@ -64,7 +65,7 @@ def free_port():
 
 def canonical(text):
     value = Decimal(str(text))
-    out = format(value.normalize(), "f")
+    out = format(value, "f")
     if "." in out:
         out = out.rstrip("0").rstrip(".")
     return out or "0"
@@ -94,7 +95,8 @@ class ReverseMap:
     """`map.json`（原始值 → 占位）的逆表：占位 → 原始值。"""
 
     def __init__(self, path):
-        document = json.load(open(path, encoding="utf-8"))
+        with open(path, encoding="utf-8") as source:
+            document = json.load(source)
         self.placeholder_to_original = {}
         self.original_to_placeholder = {}
         self.groups = {}
@@ -105,64 +107,78 @@ class ReverseMap:
                 self.groups.setdefault(group, {})[placeholder] = original
                 if placeholder in self.placeholder_to_original \
                         and self.placeholder_to_original[placeholder] != original:
-                    raise SystemExit("map.json 不是双射：占位 %r 对应多个原值" % placeholder)
+                    raise SystemExit("map.json 有占位对应多个原值")
                 self.placeholder_to_original[placeholder] = original
 
     def restore(self, value):
         """占位 → 原始值；不是占位就原样返回（并计入 identity 回退）。"""
         value = "" if value is None else str(value)
-        if value in self.placeholder_to_original:
-            return self.placeholder_to_original[value]
-        return value
+        return map_cell(value, self.placeholder_to_original)
 
 
 # ---------- 数据库 ----------
+def query_rows(command, env=None):
+    result = subprocess.run(command, env=env, capture_output=True)
+    if result.returncode:
+        raise SystemExit("%s 操作失败，请检查测试库连接和权限" % command[0])
+    return list(csv.reader(io.StringIO(result.stdout.decode("utf-8"), newline="")))
+
+
 def sqlite_query(database, sql):
-    result = subprocess.run(["sqlite3", "-separator", "\x1f", database, sql],
-                            capture_output=True, text=True)
-    if result.returncode != 0:
-        raise SystemExit("sqlite3 查询失败: %s\n%s" % (sql[:120], result.stderr[-400:]))
-    return [line for line in result.stdout.splitlines() if line]
+    return query_rows(["sqlite3", "-readonly", "-csv", database, sql])
 
 
-def pg_query(container, database, sql):
-    result = subprocess.run(["docker", "exec", container, "psql", "-XqAt", "-F", "\x1f",
-                             "-U", PG_USER, "-d", database, "-c", sql],
-                            capture_output=True, text=True)
-    if result.returncode != 0:
-        raise SystemExit("psql 查询失败: %s\n%s" % (sql[:120], result.stderr[-400:]))
-    return [line for line in result.stdout.splitlines() if line]
+def local_postgres(url):
+    address = urlsplit(url)
+    if (address.scheme not in ("postgresql", "postgres")
+            or address.hostname not in ("127.0.0.1", "::1", "localhost")
+            or address.query or address.fragment or "%" in address.path
+            or not address.path.endswith("_test") or address.path.count("/") != 1):
+        raise SystemExit("FT_TEST_POSTGRES_URL 必须指定本机专用 _test 库，不能附带连接参数")
+    return address
+
+
+def pg_query(url, sql):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+    address = local_postgres(url)
+    env.update(PGHOST=address.hostname, PGPORT=str(address.port or 5432), PGDATABASE=address.path[1:])
+    if address.username:
+        env["PGUSER"] = unquote(address.username)
+    if address.password:
+        env["PGPASSWORD"] = unquote(address.password)
+    return query_rows(["psql", "-Xqt", "--csv", "-v", "ON_ERROR_STOP=1", "-c", sql], env)
+
+
+@contextmanager
+def temporary_database(dialect, directory):
+    if dialect == "sqlite":
+        yield Database(dialect, "sqlite://" + os.path.join(directory, "ledger.db"))
+        return
+    control = local_postgres(os.environ.get("FT_TEST_POSTGRES_URL", ""))
+    name = "ftdiff_" + secrets.token_hex(12) + "_test"
+    pg_query(control.geturl(), "CREATE DATABASE " + name)
+    try:
+        yield Database(dialect, control._replace(path="/" + name).geturl())
+    finally:
+        for attempt in range(3):
+            try:
+                pg_query(control.geturl(), "DROP DATABASE " + name)
+                break
+            except (SystemExit, OSError):
+                if attempt == 2:
+                    raise SystemExit("请手动清理本次临时测试库 " + name) from None
+                time.sleep(0.2)
 
 
 class Database:
-    """一侧一轮的库：SQLite 是文件，PostgreSQL 是容器里的一次性库。"""
-
-    def __init__(self, dialect, workdir, name):
+    def __init__(self, dialect, url):
         self.dialect = dialect
-        self.workdir = workdir
-        self.name = name
-        os.makedirs(workdir, exist_ok=True)
-        self.path = os.path.join(workdir, "ledger.db")
-        if dialect == "sqlite":
-            if os.path.exists(self.path):
-                os.remove(self.path)
-            self.url = "sqlite://" + self.path
-        else:
-            subprocess.run(["docker", "exec", PG_CONTAINER, "psql", "-XqAt", "-U", PG_USER,
-                            "-d", "postgres", "-c",
-                            "DROP DATABASE IF EXISTS %s" % name], capture_output=True, text=True)
-            result = subprocess.run(["docker", "exec", PG_CONTAINER, "psql", "-XqAt", "-U", PG_USER,
-                                     "-d", "postgres", "-c", "CREATE DATABASE %s" % name],
-                                    capture_output=True, text=True)
-            if result.returncode != 0:
-                raise SystemExit("建库失败: %s" % result.stderr[-300:])
-            self.url = "postgresql://%s:%s@127.0.0.1:%d/%s" % (
-                PG_USER, PG_PASSWORD, PG_PORT, name)
+        self.url = url
 
     def query(self, sql):
         if self.dialect == "sqlite":
-            return sqlite_query(self.path, sql)
-        return pg_query(PG_CONTAINER, self.name, sql)
+            return sqlite_query(self.url.removeprefix("sqlite://"), sql)
+        return pg_query(self.url, sql)
 
     def when(self, column):
         if self.dialect == "sqlite":
@@ -190,8 +206,12 @@ class Server:
         })
         self.process = subprocess.Popen(
             [os.path.join(BIN, "ft-server")], env=self.env,
-            stdout=open(os.path.join(workdir, "server.log"), "w"), stderr=subprocess.STDOUT)
-        self.wait_ready()
+            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        try:
+            self.wait_ready()
+        except BaseException:
+            self.stop()
+            raise
 
     def wait_ready(self):
         for _ in range(160):
@@ -201,14 +221,13 @@ class Server:
                         return
             except Exception:
                 time.sleep(0.25)
-        raise SystemExit("服务端未就绪: %s（见 %s/server.log）" % (self.base, self.workdir))
+        raise SystemExit("服务端未就绪")
 
     def cli(self, *args, expect_ok=True):
         result = subprocess.run([os.path.join(BIN, "ft-cli")] + list(args),
                                 capture_output=True, text=True, env=self.env)
         if expect_ok and result.returncode != 0:
-            raise SystemExit("ft-cli %s 失败: %s%s" % (" ".join(args), result.stdout[-300:],
-                                                      result.stderr[-300:]))
+            raise SystemExit("ft-cli %s 失败，退出码 %d" % (" ".join(args[:2]), result.returncode))
         return result
 
     def cli_json(self, *args):
@@ -216,7 +235,7 @@ class Server:
         try:
             return json.loads(result.stdout)
         except json.JSONDecodeError:
-            raise SystemExit("ft-cli %s 输出不是 JSON: %r" % (" ".join(args), result.stdout[-300:]))
+            raise SystemExit("ft-cli 输出不是 JSON") from None
 
     def stop(self):
         self.process.terminate()
@@ -224,6 +243,7 @@ class Server:
             self.process.wait(timeout=10)
         except subprocess.TimeoutExpired:
             self.process.kill()
+            self.process.wait()
 
 
 def import_file(server, path, account_id, idempotency_key=None):
@@ -263,7 +283,8 @@ def run_side(label, corpus, files, order, database, workdir, restore):
             }
             trajectory.append(result.get("confirm", {}).get("ledger_seq"))
             if first_batch is None:
-                first_batch = result.get("batch_id")
+                first_batch = result["batch_id"]
+                first_receipt = result["confirm"]
 
         # 同键同批次重放：必须返回同一张收据（replayed=true，result_summary 与首次一致）。
         replay_same_key = server.cli_json("import", "confirm", str(first_batch),
@@ -277,6 +298,7 @@ def run_side(label, corpus, files, order, database, workdir, restore):
         server.stop()
     return {
         "per_file": per_file,
+        "first_receipt": first_receipt,
         "trajectory": trajectory,
         "replay_new": replay_new.get("confirm", {}).get("inserted"),
         "replay_same_key": replay_same_key,
@@ -289,6 +311,11 @@ def run_side(label, corpus, files, order, database, workdir, restore):
     }
 
 
+def receipt_shape(summary):
+    return (tuple(sorted(summary)), summary["inserted"], summary["entries"],
+            summary["drafts"], summary["ledger_seq"])
+
+
 def collect(database, restore):
     """从库里读事实/分录/组成/关系/收据；脱敏侧按 map.json 折算回原始值。"""
     facts = Counter()
@@ -298,20 +325,20 @@ def collect(database, restore):
         "WHERE deleted_at IS NULL ORDER BY occurred_at, record_id" % database.when("occurred_at"))
     for line in rows:
         source_type, record_id, occurred_at, amount, currency, counterparty, note, record_type, \
-            record_subtype, state, granularity, origin = line.split("\x1f")
+            record_subtype, state, granularity, origin = line
         facts[(source_type, restore(counterparty), restore(note), norm_time(occurred_at),
                canonical(amount), currency, record_type, record_subtype, state, granularity,
                origin)] += 1
 
     entries = Counter()
     for line in database.query("SELECT note, counterparty FROM cash_entries ORDER BY 1"):
-        note, counterparty = line.split("\x1f")
+        note, counterparty = line
         entries[(restore(note), restore(counterparty))] += 1
 
     components = Counter()
     for line in database.query(
             "SELECT amount, currency, ordinal FROM cash_transaction_components ORDER BY cash_transaction_id, ordinal"):
-        amount, currency, ordinal = line.split("\x1f")
+        amount, currency, ordinal = line
         components[(canonical(amount) if amount else None, currency, ordinal)] += 1
 
     relations = Counter()
@@ -324,7 +351,7 @@ def collect(database, restore):
         "JOIN cash_transactions s ON s.id = r.secondary_transaction_id "
         "ORDER BY r.kind, r.applied_amount" % (database.when("p.occurred_at"), database.when("s.occurred_at"))):
         (kind, applied, primary_role, secondary_role, state, active, p_time, p_amount, p_counterparty,
-         p_type, s_time, s_amount, s_counterparty, s_type) = line.split("\x1f")
+         p_type, s_time, s_amount, s_counterparty, s_type) = line
         relations[(kind, canonical(applied), primary_role, secondary_role, state, active,
                    norm_time(p_time), canonical(p_amount), restore(p_counterparty), p_type,
                    norm_time(s_time), canonical(s_amount), restore(s_counterparty), s_type)] += 1
@@ -332,42 +359,45 @@ def collect(database, restore):
     receipts = []
     for line in database.query(
             "SELECT operation_kind, result_summary FROM cash_mutation_receipts ORDER BY created_at, id"):
-        kind, summary = line.split("\x1f")
+        kind, summary = line
         parsed = json.loads(summary)
         # batch_id / receipt_id 是随机制品，结构与计数必须一致，值不比。
-        receipts.append((kind, tuple(sorted(parsed)), parsed.get("inserted"),
-                         parsed.get("entries"), parsed.get("ledger_seq")))
+        receipts.append((kind, receipt_shape(parsed)))
 
     ledger_seq = database.query("SELECT ledger_seq FROM workspaces ORDER BY id LIMIT 1")
-    return facts, entries, components, relations, receipts, int(ledger_seq[0]) if ledger_seq else -1
+    return facts, entries, components, relations, receipts, int(ledger_seq[0][0]) if ledger_seq else -1
 
 
 # ---------- 比较 ----------
+def same_receipt(first, replay):
+    summary = replay.get("result_summary") or {}
+    return (replay.get("replayed") is True and bool(first.get("receipt_id"))
+            and first["receipt_id"] == replay.get("receipt_id") and bool(first.get("batch_id"))
+            and all(first.get(k) is not None and first[k] == summary.get(k)
+                    for k in ("batch_id", "inserted", "drafts", "ledger_seq"))
+            and summary.get("entries") == first["inserted"])
+
+
 def compare_round(round_index, real, des, order):
     tag = "第 %d 轮" % round_index
 
     def fail(message):
         FAILURES.append("%s %s" % (tag, message))
 
-    for filename in order:
+    for index, filename in enumerate(order, 1):
         left, right = real["per_file"][filename], des["per_file"][filename]
         if left["parsed"] != right["parsed"]:
-            fail("%s 解析行数 %s / %s（真实/脱敏）" % (filename, left["parsed"], right["parsed"]))
+            fail("文件 %s 解析行数 %s / %s（真实/脱敏）" % (index, left["parsed"], right["parsed"]))
         if left["inserted"] != right["inserted"]:
-            fail("%s 新增行数 %s / %s（真实/脱敏）" % (filename, left["inserted"], right["inserted"]))
+            fail("文件 %s 新增行数 %s / %s（真实/脱敏）" % (index, left["inserted"], right["inserted"]))
         if left["review_total"] != right["review_total"]:
-            fail("%s 预览总数 %s / %s" % (filename, left["review_total"], right["review_total"]))
+            fail("文件 %s 预览总数 %s / %s" % (index, left["review_total"], right["review_total"]))
 
     if sum(real["facts"].values()) != sum(des["facts"].values()):
         fail("跨文件去重后总行数 %d / %d" % (sum(real["facts"].values()), sum(des["facts"].values())))
     if real["facts"] != des["facts"]:
-        missing = [key for key in real["facts"] if key not in des["facts"]]
-        extra = [key for key in des["facts"] if key not in real["facts"]]
-        counted = [(key, real["facts"][key], des["facts"].get(key, 0)) for key in real["facts"]
-                   if des["facts"].get(key, 0) != real["facts"][key]]
-        fail("事实多重集不等：真实独有 %d 条 / 脱敏独有 %d 条 / 计数不同的键 %d 个；例如 %s" % (
-            len(missing), len(extra), len(counted),
-            (missing[:1] or extra[:1] or [key for key, _l, _r in counted[:1]])))
+        fail("流水不同，真实侧多 %d 条，脱敏侧多 %d 条" % (
+            sum((real["facts"] - des["facts"]).values()), sum((des["facts"] - real["facts"]).values())))
     if real["entries"] != des["entries"]:
         fail("分录多重集不等：%d / %d 条" % (sum(real["entries"].values()), sum(des["entries"].values())))
     if real["components"] != des["components"]:
@@ -376,10 +406,7 @@ def compare_round(round_index, real, des, order):
     if sum(real["relations"].values()) != sum(des["relations"].values()):
         fail("关系条数 %d / %d" % (sum(real["relations"].values()), sum(des["relations"].values())))
     if real["relations"] != des["relations"]:
-        missing = [key for key in real["relations"] if key not in des["relations"]]
-        extra = [key for key in des["relations"] if key not in real["relations"]]
-        fail("关系组不等：真实独有 %d / 脱敏独有 %d；例如 %s" % (
-            len(missing), len(extra), (missing[:1] or extra[:1])))
+        fail("关联内容不同")
 
     if real["trajectory"] != des["trajectory"]:
         fail("ledger_seq 轨迹 %s / %s" % (real["trajectory"], des["trajectory"]))
@@ -393,53 +420,16 @@ def compare_round(round_index, real, des, order):
         fail("同文件新键重放不是 0 新增：脱敏侧 %s" % des["replay_new"])
 
     if real["receipts"] != des["receipts"]:
-        fail("收据结构不等：%d / %d 张；真实 %s / 脱敏 %s" % (
-            len(real["receipts"]), len(des["receipts"]),
-            real["receipts"][:1], des["receipts"][:1]))
-
-    def replay_shape(response):
-        summary = response.get("result_summary") or {}
-        return (response.get("replayed"), tuple(sorted(summary)),
-                summary.get("inserted"), summary.get("entries"), summary.get("ledger_seq"))
-
-    left, right = replay_shape(real["replay_same_key"]), replay_shape(des["replay_same_key"])
-    if left != right:
-        fail("同键重放收据不等：%s / %s" % (left, right))
-    for side, response in (("真实", real["replay_same_key"]), ("脱敏", des["replay_same_key"])):
-        if response.get("replayed") is not True:
-            fail("同键重放未标记 replayed：%s 侧 %s" % (side, response.get("replayed")))
-        summary = response.get("result_summary") or {}
-        if summary.get("inserted") != real["per_file"][order[0]]["inserted"]:
-            fail("同键重放返回的 inserted 与首次不同：%s 侧 %s / 首次 %s" % (
-                side, summary.get("inserted"), real["per_file"][order[0]]["inserted"]))
+        fail("收据结构或计数不同")
+    for side, result in (("真实", real), ("脱敏", des)):
+        if not same_receipt(result["first_receipt"], result["replay_same_key"]):
+            fail("%s侧同键重放没有返回原收据" % side)
 
 
-def ensure_postgres():
-    """起一片临时 PostgreSQL 18；用完停掉。"""
-    subprocess.run(["docker", "rm", "-f", PG_CONTAINER], capture_output=True, text=True)
-    started = subprocess.run(
-        ["docker", "run", "-d", "--name", PG_CONTAINER,
-         "-e", "POSTGRES_PASSWORD=%s" % PG_PASSWORD,
-         "-e", "POSTGRES_USER=%s" % PG_USER,
-         "-e", "POSTGRES_DB=postgres",
-         "-p", "%d:5432" % PG_PORT, "postgres:18-alpine"],
-        capture_output=True, text=True)
-    if started.returncode != 0:
-        raise SystemExit("起 PostgreSQL 容器失败: %s" % started.stderr[-400:])
-    # `pg_isready` 会在 entrypoint 的临时实例上就先返回 OK，随后临时实例关停重启，
-    # 首批连接会被 reset（实测过一次 503 storage_unavailable）。这里要求「连续两次真查询成功」。
-    ready_streak = 0
-    for _ in range(120):
-        probe = subprocess.run(["docker", "exec", PG_CONTAINER, "psql", "-XqAt", "-U", PG_USER,
-                                "-d", "postgres", "-c", "SELECT 1"], capture_output=True, text=True)
-        if probe.returncode == 0 and probe.stdout.strip() == "1":
-            ready_streak += 1
-            if ready_streak >= 2:
-                return
-        else:
-            ready_streak = 0
-        time.sleep(1)
-    raise SystemExit("PostgreSQL 容器未就绪")
+def compare_side(label, corpus, files, order, dialect, base_work, restore):
+    with tempfile.TemporaryDirectory(dir=base_work, prefix="ft-diff-") as directory:
+        with temporary_database(dialect, directory) as database:
+            return run_side(label, corpus, files, order, database, directory, restore)
 
 
 def run_matrix(label, dialect, rounds, files, order_of, seed, base_work):
@@ -449,28 +439,40 @@ def run_matrix(label, dialect, rounds, files, order_of, seed, base_work):
     print("=== %s 端：%d 轮 ===" % (label, rounds))
     for round_index in range(1, rounds + 1):
         order = order_of(round_index)
-        workdir = os.path.join(base_work, "%s-round%d" % (dialect, round_index))
-        real_db = Database(dialect, os.path.join(workdir, "real"), "ftdiff_r%d_real" % round_index)
-        des_db = Database(dialect, os.path.join(workdir, "des"), "ftdiff_r%d_des" % round_index)
-        real = run_side("real%d" % round_index, REAL, files, order, real_db,
-                        os.path.join(workdir, "real"), lambda value: "" if value is None else str(value))
-        des = run_side("des%d" % round_index, DESENSITIZED, files, order, des_db,
-                       os.path.join(workdir, "des"), restore)
+        real = compare_side("real%d" % round_index, REAL, files, order, dialect, base_work,
+                            lambda value: "" if value is None else str(value))
+        des = compare_side("des%d" % round_index, DESENSITIZED, files, order, dialect, base_work, restore)
         compare_round(round_index, real, des, order)
-        print("第 %d 轮 顺序=%s → 真实 %d 行 / 脱敏 %d 行，关系 %d / %d，ledger_seq %d / %d 条收据 %d / %d" % (
-            round_index, ",".join(name[:12] for name in order),
+        print("第 %d 轮 真实 %d 行 / 脱敏 %d 行，关系 %d / %d，ledger_seq %d / %d 条收据 %d / %d" % (
+            round_index,
             sum(real["facts"].values()), sum(des["facts"].values()),
             sum(real["relations"].values()), sum(des["relations"].values()),
             real["ledger_seq"], des["ledger_seq"], len(real["receipts"]), len(des["receipts"])))
     return len(FAILURES) - start
 
 
-def main():
-    work = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else "/tmp/ft-real-vs-desensitized"
-    rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 4
-    seed = int(sys.argv[3]) if len(sys.argv) > 3 else 20261214
-    with_postgres = "--pg" in sys.argv
+def arguments(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("work", nargs="?", type=Path, default=Path(tempfile.gettempdir()))
+    parser.add_argument("rounds", nargs="?", type=int, default=4)
+    parser.add_argument("seed", nargs="?", type=int, default=20261214)
+    parser.add_argument("--pg", action="store_true")
+    args = parser.parse_args(argv)
+    args.work = args.work.resolve()
+    if args.work.is_relative_to(Path(ROOT).resolve().parents[1]):
+        raise SystemExit("请在仓库外选择临时目录")
+    return args
 
+
+def main():
+    args = arguments(sys.argv[1:])
+    work, rounds, seed, with_postgres = args.work, args.rounds, args.seed, args.pg
+    if rounds < 1:
+        raise SystemExit("轮数必须大于零")
+    if with_postgres:
+        local_postgres(os.environ.get("FT_TEST_POSTGRES_URL", ""))
+    if work:
+        os.makedirs(work, exist_ok=True)
     if not os.path.isfile(MAP_PATH):
         raise SystemExit("缺少 %s：先跑 python3 scripts/gate/make-fixtures-full.py" % MAP_PATH)
     if not os.path.isdir(REAL):
@@ -480,9 +482,8 @@ def main():
 
     real_files = files_in(REAL)
     des_files = files_in(DESENSITIZED)
-    if set(real_files) != set(des_files):
-        raise SystemExit("两侧文件集不一致：真实独有 %s / 脱敏独有 %s" % (
-            sorted(set(real_files) - set(des_files)), sorted(set(des_files) - set(real_files))))
+    if len(real_files) != 14 or real_files != des_files:
+        raise SystemExit("两侧需要同一组 14 份账单")
     files = real_files
 
     def order_of(round_index):
@@ -495,11 +496,7 @@ def main():
         len(files), rounds, seed, "SQLite + PostgreSQL" if with_postgres else "SQLite"))
     run_matrix("SQLite", "sqlite", rounds, files, order_of, seed, work)
     if with_postgres:
-        ensure_postgres()
-        try:
-            run_matrix("PostgreSQL", "postgres", rounds, files, order_of, seed, work)
-        finally:
-            subprocess.run(["docker", "rm", "-f", PG_CONTAINER], capture_output=True, text=True)
+        run_matrix("PostgreSQL", "postgres", rounds, files, order_of, seed, work)
 
     if FAILURES:
         print("差分结论：存在差异 %d 处" % len(FAILURES))
