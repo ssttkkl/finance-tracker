@@ -326,7 +326,7 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 两笔已有收支的手填值不同时，`relation.conflict_fields` 列出冲突字段名。此时接受建议会返回 `common_field_conflict`。仍可确认原批次，导入后在流水详情选择保留的值。
 
-返回改账户时用 `ft-cli import preview --batch-id "$BATCH_ID" --map s2=56`。只改指定来源，其余选择不变，无需重新上传。成功后请使用新的 `batch_id`，失败时原预览仍保留。准备 ID 和预览 ID 不能混用。
+返回改账户时用 `ft-cli import preview --batch-id "$BATCH_ID" --map s2=56`。只改指定来源，其余选择不变，无需重新上传。改选成功后使用新的 `batch_id`。服务端拒绝改选时原预览仍保留。预览结果与 `--account-id` 或任一 `--map` 不一致时，CLI 返回 `import_preview_invalid`，请重新准备文件。准备 ID 和预览 ID 不能混用。
 
 确认时不能换账户或传入账本版本。文件、账本变化或预览过期时，重新准备并预览。确认响应中断或收据不完整时，CLI 会按原操作键查询一次。仍无法确定时，错误结果中会列出 `batch_id` 和 `operation_id`。使用 `ft-cli import confirm "$BATCH_ID" --idempotency-key "$OPERATION_ID"` 继续。未指定操作键时，同一批次默认使用同一个键。若返回 `mutation_idempotency_conflict`，说明这个键已用于其他操作或批次，本次确认被拒绝。请先检查原操作和批次，不要直接换键重发。
 

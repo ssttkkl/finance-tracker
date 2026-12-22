@@ -1,5 +1,15 @@
 # 任务
 
+## CLI 导入保留显式选择的账户
+
+- [x] 1. 思考。C 类。CLI 检查预览、映射和状态是否指向同一批次，却没有检查每个显式选择的账户是否与请求一致。三份响应一致时仍可能确认到其他账户。
+- [x] 2. 计划。依据 statement-import 显式选择优先及 ledger-cli 无效预览停止的要求，检查单来源账户与逐组选择。未指定的来源继续由服务端匹配，客户端不计算导入计划。沿用 import_preview_invalid。
+- [x] 3. 拆分。用正式 CLI 和临时库模拟预览请求中的账户被替换，验证生成预览、一步导入和返回改选。覆盖单来源及多来源，检查未发确认且账本版本不变。
+- [x] 4. 构建。原 CLI 的四个错配回归均失败，单来源和多来源 run 仍发确认，测试代理已拦截。保留预览请求，在直接或排队返回的最终页面检查单来源账户或逐组选择。单来源允许用 s1 指定，其他未指定的来源继续沿用服务端选择。
+- [x] 5. 审查。独立 5a 工程、范围、写入风险与 5b 防劣化、契约复核通过。补充 202 轮询后遗漏 s2 的回归，确认正常单来源映射与部分改选不受影响。无 UI、原生、服务端或持久化改动。
+- [x] 6. 验证。2026-12-22 13:13 CST，HEAD 与比较基线 f74216f27。隔离副本 cargo build --offline --locked -p ft-cli -p ft-server、cargo test --offline --locked -p ft-cli -p ft-contracts 16 项、scripts/e2e/cli-e2e.sh 本地 SQLite 156 项全部通过，存储错误为零。rustfmt --edition 2021 --config skip_children=true --check crates/ft-cli/src/import.rs、openspec validate --all --strict 43 项和 git diff --check 通过。只变更 CLI 请求校验，不重复存储矩阵。
+- [x] 7. 收尾。补齐 ledger-cli 在途规格、Compose README 及导入功能地图。沿用已确认的显式选择优先规则，无新术语、开关、命令或通用规范。可单独回退 CLI，遇到无效预览应重新准备文件。未部署或归档迁移。
+
 ## 本次导入的待关联收支
 
 - [x] 1. 思考。B 类。待确认总数不能区分关联建议、流水草稿与延后更新。范围限已有收据下的收支查询，不改写入、成员权限、CLI 或投资。

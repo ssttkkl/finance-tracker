@@ -1,4 +1,5 @@
 use crate::{import_confirmation::confirm_import, print_value, ImportCommand, ImportInput, State};
+use ft_contracts::{ImportPage, ImportPreview};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -242,7 +243,28 @@ async fn upload_files(
 struct Preview {
     input_id: String,
     uploaded: Value,
-    page: ft_contracts::ImportPage,
+    page: ImportPage,
+}
+
+fn matches_selection(input: &ImportPreview, page: &ImportPage) -> bool {
+    // 单来源只有 s1，服务端将它的选择放在顶层 account_id。
+    match page.account_id {
+        Some(id) => {
+            page.mappings.is_empty()
+                && input.account_id.is_none_or(|selected| selected == id)
+                && input
+                    .mappings
+                    .iter()
+                    .all(|(source, selected)| source == "s1" && *selected == id)
+        }
+        None => {
+            input.account_id.is_none()
+                && input
+                    .mappings
+                    .iter()
+                    .all(|(source, selected)| page.mappings.get(source) == Some(selected))
+        }
+    }
 }
 
 async fn preview_import(
@@ -268,16 +290,17 @@ async fn preview_import(
         }
         _ => return Err(Failure::Missing("FILE / --preparation-id")),
     };
+    let selection = ImportPreview {
+        reselect,
+        account_id: input.account_id,
+        mappings: input.mappings,
+        relation_choices,
+    };
     let mut request = client
         .post(format!(
             "{base}/api/v1/cash-import/batches/{batch_id}/preview"
         ))
-        .json(&ft_contracts::ImportPreview {
-            reselect,
-            account_id: input.account_id,
-            mappings: input.mappings,
-            relation_choices,
-        });
+        .json(&selection);
     let mut expected = None;
     let value = loop {
         let (status, value) = request_json(request, token).await?;
@@ -297,9 +320,11 @@ async fn preview_import(
         expected = Some(job.job_id);
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     };
-    let page: ft_contracts::ImportPage =
-        serde_json::from_value(value).map_err(|_| "import_preview_invalid")?;
-    if crate::parse_import_id(&page.batch_id).is_err() || page.batch_id == batch_id {
+    let page: ImportPage = serde_json::from_value(value).map_err(|_| "import_preview_invalid")?;
+    if crate::parse_import_id(&page.batch_id).is_err()
+        || page.batch_id == batch_id
+        || !matches_selection(&selection, &page)
+    {
         return Err("import_preview_invalid".into());
     }
     Ok(Preview {

@@ -234,7 +234,7 @@ def check_identity():
     record("auth.stdin-atomic-workspace", True)
 
 
-def interrupted_write(args, mode, other_batch=None):
+def interrupted_write(args, mode, other_batch=None, *, other_account=None):
     import http.client
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from pathlib import Path
@@ -257,14 +257,31 @@ def interrupted_write(args, mode, other_batch=None):
             lookup = self.path.startswith("/api/v1/cash-mutations/receipts/")
             account = self.command == "POST" and (self.path == "/api/v1/accounts" or currency)
             submit = account or self.path.endswith(("/confirm", "/commit", "/commands"))
-            if submit and mode in ("other_upload", "other_preview", "wrong_account", "private_details", "private_currency"):
+            if mode == "queued_missing_source" and self.path.endswith("/preview-jobs"):
+                assert json.loads(payload)["job_id"] == self.server.preview["batch_id"]
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(self.server.preview).encode())
+                return
+            if submit and mode in ("other_selection", "other_upload", "other_preview", "wrong_account",
+                                    "private_details", "private_currency"):
                 self.send_error(503)
                 return
-            if lookup and mode in ("missing", "unproved_missing"):
+            if lookup and mode in ("missing", "unproved_missing", "other_selection"):
                 self.send_error(404)
                 return
             conn = http.client.HTTPConnection(server.hostname,server.port,timeout=10)
-            conn.request(self.command,self.path,payload,dict(self.headers))
+            headers = dict(self.headers)
+            if self.path.endswith("/preview") and mode == "other_selection":
+                # 服务端预览、映射与状态保持一致，但与用户明确选择的账户不同。
+                request = json.loads(payload)
+                if request["account_id"] is not None:
+                    request["account_id"] = other_account
+                else:
+                    request["mappings"][-1][1] = other_account
+                payload = json.dumps(request).encode()
+                headers = {name: value for name, value in headers.items() if name.lower() != "content-length"}
+            conn.request(self.command, self.path, payload, headers)
             response = conn.getresponse()
             data = response.read()
             conn.close()
@@ -302,7 +319,12 @@ def interrupted_write(args, mode, other_batch=None):
                 self.close_connection = True
                 return
             status = 200
-            if self.path.endswith("/preview") and mode == "invalid_preview":
+            if self.path.endswith("/preview") and mode == "queued_missing_source":
+                status = 202
+                self.server.preview = json.loads(data)
+                del self.server.preview["mappings"]["s2"]
+                data = json.dumps({"job_id": self.server.preview["batch_id"]}).encode()
+            elif self.path.endswith("/preview") and mode == "invalid_preview":
                 data = json.dumps(dict(json.loads(data), batch_id="bad-reference")).encode()
             elif "/files?" in self.path and mode == "other_upload":
                 data = json.dumps(dict(json.loads(data), batch_id=other_batch)).encode()
@@ -398,6 +420,15 @@ def interrupted_write(args, mode, other_batch=None):
             proxy.shutdown()
             thread.join()
     return calls, result
+
+
+def check_changed_selection(case, action, arguments, other_account):
+    calls, result = interrupted_write(["import", action, *arguments], "other_selection",
+                                      other_account=other_account)
+    confirmed = any(path.endswith("/confirm") for _, path, _ in calls)
+    code = json.loads(result.stdout).get("error", {}).get("code")
+    record("import.changed-selection." + case, result.returncode != 0 and
+           code == "import_preview_invalid" and not confirmed, f"code={code}, confirmed={confirmed}")
 
 
 def check_account_recovery():
@@ -670,6 +701,8 @@ def main():
         if mode == "queue_full":
             assert "稍后" in detail["next_action"]
     record("import.reject-before-confirm", True)
+    check_changed_selection("single", "run", [sample, "--account-id", str(accounts["微信"])], accounts["支付宝"])
+    check_changed_selection("single-map", "preview", [sample, "--map", f"s1={accounts['微信']}"], accounts["支付宝"])
     for action in ("preview","run"):
         failed = cli("import",action,sample,"--account-id",str(foreign),expect_ok=False)
         details = cli_json_of(failed)
@@ -685,6 +718,11 @@ def main():
                                       "other_upload",other["preparation_id"])
     assert "/files?" in calls[-1][1] and failed.returncode
     assert json.loads(failed.stdout)["error"]["code"] == "protocol_error"
+    initial = cli_json("import", "preview", sample, "--map", f"s1={accounts['微信']}")
+    record("import.single-source-map", initial["account_id"] == accounts["微信"] and "mappings" not in initial)
+    check_changed_selection("reselect", "preview",
+                            ["--batch-id", initial["batch_id"], "--account-id", str(accounts["支付宝"])],
+                            accounts["微信"])
     prior = cli_json("import","preview",sample,"--account-id",str(accounts["微信"]))
     for mode, code in [("other_preview","import_preview_invalid"), ("wrong_account","import_preview_invalid"),
                        ("private_details","import_account_required"), ("private_currency","import_account_currency_required")]:
@@ -812,6 +850,8 @@ def main():
            chosen["items"][0]["counterparty"] == "商户0")
     os.utime(versions[0], (1700000000, 1700000003))
     version_before = cli_json("ledger", "version")["ledger_seq"]
+    queued = cli_json("import", "prepare", *paths)
+    swapped = cli_json("import", "prepare", *paths)
     plan = cli_json("import", "prepare", *paths)
     record("prepare.groups", [(g["ref"], g["count"]) for g in plan["sources"]] == [("s1", 3), ("s2", 3)])
     for path in paths:
@@ -832,6 +872,11 @@ def main():
                       ("unknown", both + ["--map", "s9=3"]), ("mixed", both + ["--account-id", "1"])]:
         result = cli("import", "preview", *args, *bad, expect_ok=False)
         record("map.reject." + kind, result.returncode != 0)
+    calls, missing = interrupted_write(
+        ["import", "preview", "--preparation-id", queued["preparation_id"], *both], "queued_missing_source")
+    record("import.queued-missing-source", calls[-1][1].endswith("/preview-jobs") and
+           missing.returncode != 0 and json.loads(missing.stdout)["error"]["code"] == "import_preview_invalid")
+    check_changed_selection("multi", "run", ["--preparation-id", swapped["preparation_id"], *both], accounts["微信"])
     page = cli_json("import", "preview", *args, *both)
     record("map.preview", page["mappings"] == {"s1": accounts["支付宝"], "s2": accounts["建行"]}
            and page["items"][0]["source_ref"] == "s1" and page["items"][2]["account_id"] == accounts["建行"])
