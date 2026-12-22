@@ -7,7 +7,7 @@ pub(crate) struct SourceTable<'a> {
     header: &'a [String],
     source: SourceType,
     columns: Columns,
-    order: Option<usize>,
+    order_columns: Vec<usize>,
     currency: Option<usize>,
     remaining: u64,
 }
@@ -23,31 +23,22 @@ impl<'a> SourceTable<'a> {
             SourceType::Wechat => Some("交易单号"),
             _ => None,
         };
-        let order = match order {
-            Some(name) => Some(
-                header
-                    .iter()
-                    .position(|cell| cell == name)
-                    .ok_or_else(|| FtError::bad_request("import_parse_failed"))?,
-            ),
-            // 银行沿用原列匹配，建行的文件内序号不能作为跨文件身份。
-            None => column(
-                header,
-                &[
-                    "交易单号",
-                    "交易订单号",
-                    "商家订单号",
-                    "商户单号",
-                    "交易流水号",
-                    "流水号",
-                ],
-            ),
+        let order_columns = match order {
+            Some(name) => vec![header
+                .iter()
+                .position(|cell| cell == name)
+                .ok_or_else(|| FtError::bad_request("import_parse_failed"))?],
+            // 商户订单可同时出现在消费与退款中，文件内序号也不能标识跨文件流水。
+            None => ["交易流水号", "流水号", "交易单号", "交易订单号"]
+                .iter()
+                .filter_map(|name| exact_column(header, name))
+                .collect(),
         };
         Ok(Self {
             header,
             source,
             columns,
-            order,
+            order_columns,
             currency: match source {
                 SourceType::IcbcCredit => Some(
                     exact_column(header, "入账币种")
@@ -91,14 +82,14 @@ impl<'a> SourceTable<'a> {
                 .map(String::as_str)
                 .unwrap_or_default()
         };
-        let id = ft_core::cash::trim(field(self.order));
-        if matches!(self.source, SourceType::Alipay | SourceType::Wechat)
-            && crate::identity::valid_provider_id(id).is_none()
-        {
+        let id = self.order_columns.iter().find_map(|&index| {
+            crate::identity::valid_provider_id(ft_core::cash::trim(field(Some(index))))
+        });
+        if !self.source.is_bank() && id.is_none() {
             return Err(RowIssue::ProviderId);
         }
-        let mut row = self.columns.row(line, cells, id)?;
-        if !matches!(self.source, SourceType::Alipay | SourceType::Wechat) {
+        let mut row = self.columns.row(line, cells, id.unwrap_or_default())?;
+        if self.source.is_bank() {
             if let Some(col) = exact_column(self.header, "对方账号") {
                 row.read_counterparty_account(field(Some(col)));
             } else if let Some(col) = exact_column(self.header, "对方账号与户名") {

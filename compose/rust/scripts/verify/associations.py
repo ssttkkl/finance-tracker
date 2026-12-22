@@ -1279,6 +1279,22 @@ with tempfile.TemporaryDirectory() as temp:
         path.write_text(f"卡号：{owner}\n" + bank_header + "\n".join(rows) + "\n")
         return cli("import", "run", str(path), "--account-id", chosen)["confirm"]
 
+    for day, placeholder in [(22, ""), (23, "/")]:
+        for note, inserted in [("第一次", 1), ("补充说明", 0)]:
+            doc = Path(temp) / f"bank-order-{day}-{note}.csv"
+            doc.write_text("卡号：6222020012345678\n" + bank_header.rstrip() + ",交易流水号,交易单号\n"
+                           f"1,消费,人民币,钞,202609{day},-11,117,消费,银行商户{note},{placeholder},bank-{day}\n")
+            result = cli("import","run",str(doc),"--account-id",account)["confirm"]
+            assert result["inserted"] == inserted, (day, note, result["inserted"])
+
+    shared_order = Path(temp) / "shared-order.csv"
+    shared_order.write_text("卡号：6222020012345678\n" + bank_header.rstrip() + ",商户单号\n"
+                            "1,消费,人民币,钞,20260823,-17,200,消费,原店,shared-17\n"
+                            "2,退款,人民币,钞,20260824,17,217,退款,退货店,shared-17\n")
+    receipt = cli("import","run",str(shared_order),"--account-id",account)["confirm"]
+    assert receipt["inserted"] == 2
+    assert cli("import","run",str(shared_order),"--account-id",account)["confirm"]["inserted"] == 0
+
     unknown = ["1,业务办理,人民币,钞,2026-08-01,-12,200,消费,未分类商家"]
     assert bank_import("unspecified", unknown, account)["drafts"] == 1
     assert bank_import("unspecified", unknown, account)["inserted"] == 0
