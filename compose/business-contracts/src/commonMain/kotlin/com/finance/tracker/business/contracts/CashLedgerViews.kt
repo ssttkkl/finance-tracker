@@ -118,6 +118,14 @@ data class OnlineSourceChangeDto(
 )
 
 @Serializable
+data class OnlineFoldedSourceDto(
+    @SerialName("edit_ref") val editRef: String,
+    @SerialName("source_note") val sourceNote: String,
+    @SerialName("source_counterparty") val sourceCounterparty: String,
+    @SerialName("source_payload") val sourcePayload: kotlinx.serialization.json.JsonObject,
+)
+
+@Serializable
 data class OnlinePlanPeerDto(
     @SerialName("row_ref") val rowRef: String?,
     @SerialName("transaction_id") val transactionId: String?,
@@ -127,6 +135,7 @@ data class OnlinePlanPeerDto(
     @SerialName("occurred_at") val occurredAt: String,
     val counterparty: String,
     val note: String,
+    @SerialName("folded_source") val foldedSource: OnlineFoldedSourceDto?,
 )
 
 @Serializable
@@ -185,6 +194,7 @@ data class OnlinePlanSummaryDto(
     @SerialName("deferred_count") val deferredCount: Int,
     @SerialName("posted_count") val postedCount: Int,
     @SerialName("draft_count") val draftCount: Int,
+    @SerialName("folded_count") val foldedCount: Int,
 )
 
 @Serializable
@@ -244,6 +254,7 @@ data class OnlinePlanRowDto(
     @SerialName("issue_codes") val issueCodes: List<String>,
     @SerialName("category_id") val categoryId: String?,
     @SerialName("is_update") val isUpdate: Boolean,
+    @SerialName("net_amount") val netAmount: String?,
 )
 
 @Serializable

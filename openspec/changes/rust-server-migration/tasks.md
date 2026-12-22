@@ -1,5 +1,13 @@
 # 任务
 
+## 全额抵扣预览按收支展示
+
+- [x] 1–3. 思考、计划与拆分。B 类。按收支账本主规格修复已抵扣预览仍分两项的问题，保持双方金额、收据、CLI 和写入不变。先用跨月退款和原路退回复现，再检查分页、计数、跨批和待确认两种显示。
+- [x] 4. 构建。先复现跨月预览显示两项、合并后无法编辑第二条和单侧编辑后原文备注缺失。服务端复用收支投影，在分月与分页前合并。来源和预计展示分开，明细与收据仍按流水取值。
+- [x] 5. 独立工程和产品复核、5b 契约及 UI 复用复核。修正原文引用编辑后备注、客户端构造缺字段和待确认项可接受净额的问题，复审通过。Hallmark 实图复核无阻断，无新组件或文案。
+- [x] 6. 2026-12-22 15:20 CST，HEAD 和基线 a557d3e6f 加暂存，隔离副本。cargo build --locked --offline -p ft-server -p ft-cli、cargo test --workspace --locked --offline 242 通过，投资专库 1 忽略。gen-identity.py --check、变更文件 rustfmt、OpenSpec --all --strict、diff 检查通过，clippy 仍限暂停投资的四处。SQLite 和 PostgreSQL 18 临时专库 scripts/verify/{associations,cash-page}.py 通过。三端共用请求、金额和原文，Gradle :shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDistribution、非投资 Android Host 909、三个业务模块 JVM 56、:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 872 通过，沿用本地 SQLCipher 互操作和 18.3 模拟器运行时，无设备交互。Chromium 1440×1100，http://127.0.0.1:29888 登录、选文件及账户、查看详情和原文、提交。net-browser.HI20B6 一项 0 CNY、两条原文、零待办，normal-browser.Av1aVm 普通建议两笔待确认。仅 Wasm 访问弃用提示。
+- [x] 7. 用户确认列表及原文展示。已同步总览和模块地图，主规格与客户端 delta 已有该要求，不改 CLI、配置及通用规范。服务与客户端一起回退，重新生成预览，已入账流水不变。
+
 ## 消费原订单和微信原路退回
 
 - [x] 1. 思考。B 类。沿用单笔精确等额关系的合并、复验及原子提交，调整默认决定和三端读取。原先强订单只给建议，微信转账退回完全未匹配，Compose 仅接受待确认详情。跨渠道同笔支付单独处理。

@@ -1,7 +1,7 @@
 //! 导入计划中的关联。来源行引用只在会话内使用，不向调用方暴露图的内部编号。
 use super::{AppState, Entry, Outcome, PlannedRow, WorkspaceAccess};
 use crate::relation::{self, Decision, Incoming, Proposal};
-use ft_contracts::cash_ledger::{OnlinePlanPeer, OnlinePlanRelation};
+use ft_contracts::cash_ledger::{OnlineFoldedSource, OnlinePlanPeer, OnlinePlanRelation};
 use ft_contracts::{ImportRelationAction as Action, ImportRelationChoice};
 use ft_core::{json::canonical_digest, FtError, FtResult, LedgerTime};
 use serde_json::{json, Value};
@@ -30,9 +30,17 @@ impl Suggestions {
             .is_some_and(|&(position, _)| self.action(position) == Action::Defer)
     }
 
-    pub(super) fn offset(&self, index: usize) -> bool {
-        self.by_row.get(&index).is_some_and(|&(position, _)| {
-            self.action(position) == Action::Accept && self.pairs[position].kind == "refund_offset"
+    pub(super) fn offset(&self, index: usize) -> Option<&Proposal> {
+        let &(position, _) = self.by_row.get(&index)?;
+        let pair = &self.pairs[position];
+        (self.action(position) == Action::Accept && pair.kind == "refund_offset").then_some(pair)
+    }
+
+    // 只折叠同批两条新增流水。账单更新有独立的操作，跨批到达的退款也要可见。
+    pub(super) fn folded(&self, index: usize) -> bool {
+        self.offset(index).is_some_and(|pair| {
+            pair.primary.transaction < 0
+                && pair.secondary.transaction == relation::planned_id(index)
         })
     }
 }
@@ -205,7 +213,12 @@ pub(super) fn describe(
         item["relation"]["conflict_fields"] = json!(fields);
     }
     if action == Action::Accept {
-        item["relation"]["projection"] = pair.projection()?;
+        let group = pair.projection()?;
+        item["relation"]["projection"] = json!({
+            "economic_type":group.economic,
+            "amount":group.amount.as_ref().map(ToString::to_string),
+            "currency":pair.primary.currency,
+        });
     }
     Ok(())
 }
@@ -233,6 +246,7 @@ pub(super) async fn detail(
     } else {
         &pair.primary
     };
+    let mut folded_source = None;
     let (row_ref, transaction_id, counterparty, note) = if let Some(index) = peer_index {
         let position = entry
             .plan
@@ -242,8 +256,18 @@ pub(super) async fn detail(
         let other = &entry.plan.rows[position];
         let (_, raw) = entry.row(&entry.data.scan.lines[index]);
         let fields = super::pages::display_fields(entry, other);
+        let row = super::pages::refs(entry, session, index).0;
+        if suggestions.folded(index) {
+            folded_source = Some(OnlineFoldedSource {
+                edit_ref: super::edits::reference(session, &row, other),
+                source_note: raw.note.clone(),
+                source_counterparty: raw.counterparty.clone(),
+                source_payload: serde_json::from_str(raw.original.json()?)
+                    .map_err(|_| changed())?,
+            });
+        }
         (
-            Some(super::pages::refs(entry, session, index).0),
+            Some(row),
             None,
             fields
                 .map_or(&raw.counterparty, |e| &e.counterparty)
@@ -287,6 +311,7 @@ pub(super) async fn detail(
         .into(),
         is_primary,
         peer: OnlinePlanPeer {
+            folded_source,
             row_ref,
             transaction_id,
             counterparty,

@@ -126,6 +126,7 @@ internal fun CashImportReviewList(
                             onHeaderHeight = onHeaderHeight,
                         ) {
                             Column(Modifier.fillMaxWidth()) {
+                                val amount = item.netAmount ?: item.display.amount
                                 CashLedgerRow(
                                     item = CashLedgerRowContent(
                                         id = "import-${item.itemId}",
@@ -138,14 +139,14 @@ internal fun CashImportReviewList(
                                         economicLabel = cashRecordTypeAndSubtypeLabel(item.display.recordType, item.display.recordSubtype, options),
                                         sourceLabel = null,
                                         confirmationStatus = item.confirmationStatus,
-                                        amountLabel = if (item.display.amount == null) localizedText("cash_import_amount_unknown")
-                                            else cashAmountWithCurrencyLabel(item.display.amount, item.display.currency),
-                                        negative = item.display.amount?.startsWith("-") == true,
+                                        amountLabel = if (amount == null) localizedText("cash_import_amount_unknown")
+                                            else cashAmountWithCurrencyLabel(amount, item.display.currency),
+                                        negative = amount?.startsWith("-") == true,
                                         statusTags = statusTags,
                                         showConfirmationStatus = false,
                                         attentionSummary = attentionSummary,
                                         auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
-                                        amountUnknown = item.display.amount == null,
+                                        amountUnknown = amount == null,
                                     ),
                                     checked = false,
                                     canWrite = false,

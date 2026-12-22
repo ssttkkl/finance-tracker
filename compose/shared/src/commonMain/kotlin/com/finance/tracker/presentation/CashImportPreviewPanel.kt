@@ -89,8 +89,8 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                     localizedText(if (suggestionsOnly) "cash_detail_suggestion" else "copy_f46e36d281"), associationExpanded,
                     onClick = { associationExpanded = !associationExpanded },
                     modifier = Modifier.testTag("cash.import.associations-toggle")) {
-                    val effectReferences = relationEffects.flatMap { it.members }.toSet()
-                    val ungroupedMembers = detail.members.filterNot { ImportMemberRef(it.rowRef, it.transactionId) in effectReferences }
+                    val grouped = relationEffects.flatMap { it.members }.toSet() + relationChoices.flatMap { it.members }
+                    val ungroupedMembers = detail.members.filterNot { ImportMemberRef(it.rowRef, it.transactionId) in grouped }
                     if (ungroupedMembers.size > 1) {
                         Text(localizedText("ledger_detail_other_records"), style = MaterialTheme.typography.titleSmall)
                         ungroupedMembers.forEach { CashImportMemberSummary(it, accounts) }

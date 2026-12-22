@@ -42,7 +42,7 @@ private suspend fun FinanceApiClient.openOnlineImportPlan(
     val summary = planRequest { token, workspace ->
         onlinePlanSummary(token, workspace, OnlineSummaryRequestDto(context.sessionId, id, timezone))
     }
-    val processed = summary.all.count.toLong() + summary.duplicateCount + summary.skippedCount
+    val processed = summary.all.count.toLong() + summary.foldedCount + summary.duplicateCount + summary.skippedCount
     if (processed != context.files.sumOf { it.recognizedRowCount.toLong() }) invalidPlan()
     if (created != null && (created.postedCount != summary.postedCount ||
         created.draftCount != summary.draftCount ||
@@ -103,7 +103,8 @@ private fun projected(row: OnlinePlanRowDto): ImportProjectedItem {
         try { cashImportIssue(code).toDomain() } catch (_: IllegalArgumentException) { invalidPlan() }
     }
     return ImportProjectedItem(row.previewItemId, row.confirmationStatus, row.anticipatedState, display,
-        row.statisticsEligible, listOf(ImportMemberRef(row.rowRef, null)), reasons, detailAvailable = true, fileRef = row.fileRef, isUpdate = row.isUpdate)
+        row.statisticsEligible, listOf(ImportMemberRef(row.rowRef, null)), reasons, detailAvailable = true,
+        fileRef = row.fileRef, isUpdate = row.isUpdate, netAmount = row.netAmount)
 }
 
 internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selected: ImportProjectedItem): ImportItemDetail {
@@ -172,7 +173,19 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
     val option = ImportPairOption(relation.suggestionId, relation.kind, relation.action, candidateId = null,
         candidates = emptyList(), members = members.map { ImportMemberRef(it.rowRef, it.transactionId) },
         allowedActions = emptyList(), code = null)
-    return current.copy(relationChoices = listOf(option), relationMembers = members)
+    val sources = peer.foldedSource?.let { source ->
+        val original = buildJsonObject {
+            put("account_id", peer.accountId)
+            put("amount", peer.amount)
+            put("currency", peer.currency)
+            put("occurred_at", peer.occurredAt)
+            put("counterparty", source.sourceCounterparty)
+            put("note", source.sourceNote)
+            put("source_payload", source.sourcePayload)
+        }
+        listOf(member, other.copy(fields = original.toStructuredObject()))
+    } ?: current.members
+    return current.copy(members = sources, relationChoices = listOf(option), relationMembers = members)
 }
 
 internal fun OnlineImportContextDto.toOnlineImportContext(names: Map<String,String>): ImportContext {

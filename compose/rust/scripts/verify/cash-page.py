@@ -2510,14 +2510,18 @@ with tempfile.TemporaryDirectory() as temp:
                 account_selections=[target(s, account) for s in view["source_accounts"]]))
             totals = summary(plan)
             assert totals["all"] == totals["confirmed"] and totals["pending"]["count"] == 0, totals
-            assert totals["confirmed"]["count"] == 2 and len(totals["all"]["months"]) == 2
+            assert totals["confirmed"]["count"] == 1 and len(totals["all"]["months"]) == 1, totals
+            assert totals["folded_count"] == 1 and totals["posted_count"] == 2
+            assert totals["all"]["months"][0]["month"] == "2026-01"
             assert all(not month["currencies"] for month in totals["all"]["months"]), totals
-            items = online_page(plan, limit=2, confirmation_status="confirmed")["items"]
-            assert len(items) == 2 and sum(Decimal(i["amount"]) for i in items) == 0
-            for item in items:
-                assert not item["statistics_eligible"] and not item["issue_codes"]
-                relation = detail(plan, item)["relation"]
-                assert relation["action"] == "accept" and relation["kind"] == "refund_offset"
+            page = online_page(plan, limit=1, confirmation_status="confirmed")
+            assert page["total_count"] == 1 and page["next_cursor"] is None
+            item, = page["items"]
+            assert not item["statistics_eligible"] and not item["issue_codes"]
+            assert item["net_amount"] == "0" and Decimal(item["amount"]) < 0
+            relation = detail(plan, item)["relation"]
+            assert relation["action"] == "accept" and relation["kind"] == "refund_offset"
+            assert Decimal(item["amount"]) == -Decimal(relation["peer"]["amount"])
             receipt = submit(plan, label)
             assert receipt == submit(plan, label)
             assert results(receipt, kind="relation")["items"][0]["outcome"] == "confirmed"
@@ -2541,8 +2545,23 @@ with tempfile.TemporaryDirectory() as temp:
                 view = add_file(name, 1, session=session, payload=(header + text).encode())
                 body = dict(session_id=session, account_selections=[target(s, account) for s in view["source_accounts"]])
                 plan = import_call("plans", dict(body, expected_session_revision=view["session_revision"]))
-                edits = [dict(edit_ref=detail(plan, item)["entry"]["edit_ref"], patch=dict(note=item["amount"]))
-                         for item in online_page(plan, limit=2)["items"]]
+                item, = online_page(plan, limit=2)["items"]
+                info = detail(plan, item)
+                edits = [dict(edit_ref=info["entry"]["edit_ref"], patch=dict(note=item["amount"]))]
+                if info["relation"]:
+                    peer = info["relation"]["peer"]
+                    if peer["row_ref"]:
+                        source = peer["folded_source"]
+                        assert source["source_payload"] and source["edit_ref"] != info["entry"]["edit_ref"]
+                        edits.append(dict(edit_ref=source["edit_ref"], patch=dict(note=peer["amount"])))
+                    else:
+                        assert peer["folded_source"] is None
+                if len(edits) == 2:
+                    plan = import_call("plans", dict(body, entry_choices=edits[1:], previous_plan_id=plan["plan_id"],
+                                                   expected_session_revision=plan["session_revision"]))
+                    combined, = online_page(plan, limit=2)["items"]
+                    peer = detail(plan, combined)["relation"]["peer"]
+                    assert peer["note"] == peer["amount"] and peer["folded_source"]["source_note"] == "退货"
                 return import_call("plans", dict(body, entry_choices=edits, previous_plan_id=plan["plan_id"],
                                                  expected_session_revision=plan["session_revision"]))
 

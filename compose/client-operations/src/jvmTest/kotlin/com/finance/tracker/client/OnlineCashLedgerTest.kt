@@ -90,7 +90,7 @@ class OnlineCashLedgerTest {
             "item":{"preview_item_id":"item","row_ref":"r","file_ref":"file","confirmation_status":"confirmed",
             "anticipated_state":"posted","statistics_eligible":true,"occurred_at":"2026-01-03T00:00:00Z",
             "record_type":"consumption","record_subtype":"not_applicable","amount":"-3","currency":"CNY",
-            "counterparty":"店","note":"餐费","accounts":["零钱"],"issue_codes":[],"is_update":false,
+            "counterparty":"店","note":"餐费","accounts":["零钱"],"issue_codes":[],"net_amount":null,"is_update":false,
             "category_id":null},
             "source_note":"来源说明","source_counterparty":"原交易方",
             "entry":{"edit_ref":"edit","editable_fields":["note"],"counterparty_account":"","counterparty_account_attrs":[],"note":"餐费","counterparty":"店","category_id":null},
@@ -101,13 +101,22 @@ class OnlineCashLedgerTest {
         assertEquals("edit",read(json).entry.editRef)
         val pending = json.replace("confirmed", "pending").replace(""""issue_codes":[]""", """"issue_codes":["relation_pending"]""")
         val peer = """{"suggestion_id":"pair","kind":"refund_offset","action":"defer","is_primary":true,
-            "peer":{"row_ref":"other","transaction_id":null,"account_id":"42","currency":"CNY",
+            "peer":{"folded_source":null,"row_ref":"other","transaction_id":null,"account_id":"42","currency":"CNY",
             "amount":"3","occurred_at":"2026-01-03T01:00:00Z","counterparty":"店","note":""}}"""
         val linked = pending.replace(""""relation":null""", """"relation":$peer""")
         val excluded = json.replace(""""statistics_eligible":true""", """"statistics_eligible":false""")
         assertFailsWith<ClientOperationFailure> { read(excluded) }
-        val accepted = excluded.replace(""""relation":null""", """"relation":${peer.replace("defer","accept")}""")
+        val accepted = excluded.replace(""""net_amount":null""", """"net_amount":"0"""")
+            .replace(""""relation":null""", """"relation":${peer.replace("defer","accept")}""")
+        val source = """{"edit_ref":"edit2","source_note":"退货","source_counterparty":"商店","source_payload":{"订单":"0002"}}"""
+        val combined = accepted.replace(""""folded_source":null""", """"folded_source":$source""")
+        assertEquals("edit2", read(combined).relation?.peer?.foldedSource?.editRef)
+        assertFailsWith<ClientOperationFailure> { read(combined.replace("edit2","edit")) }
+        assertFailsWith<ClientOperationFailure> { read(combined.replace("accept","defer")) }
         assertEquals("accept", read(accepted).relation?.action)
+        assertFailsWith<ClientOperationFailure> { read(accepted.replace(""""net_amount":"0"""", """"net_amount":"1"""")) }
+        assertFailsWith<ClientOperationFailure> { read(accepted.replace(""""net_amount":"0"""", """"net_amount":null""")) }
+        assertFailsWith<ClientOperationFailure> { read(accepted.replace("confirmed","pending")) }
         assertFailsWith<ClientOperationFailure> { read(accepted.replace("refund_offset","transfer_pair")) }
         assertFailsWith<ClientOperationFailure> { read(accepted.replace("accept","defer")) }
         assertEquals("other", read(linked).relation?.peer?.rowRef)
@@ -140,9 +149,12 @@ class OnlineCashLedgerTest {
     fun summaryRejectsAnotherPlanOrInconsistentCounts() = runBlocking {
         val input = com.finance.tracker.business.contracts.OnlineSummaryRequestDto("s","p","UTC")
         val group = """{"count":1,"months":[{"month":"2026-05","currencies":[]}]}"""
-        val json = """{"session_id":"s","plan_id":"p","timezone":"UTC","all":$group,"confirmed":{"count":0,"months":[]},"pending":$group,"can_commit":true,"duplicate_count":1,"skipped_count":0,"updated_count":0,"deferred_count":0,"posted_count":0,"draft_count":1}"""
+        val json = """{"session_id":"s","plan_id":"p","timezone":"UTC","all":$group,"confirmed":{"count":0,"months":[]},"pending":$group,"can_commit":true,"duplicate_count":1,"skipped_count":0,"updated_count":0,"deferred_count":0,"posted_count":0,"draft_count":1,"folded_count":0}"""
         suspend fun read(body:String) = CashLedgerCalls { ClientHttpResponse(200,body) }.onlinePlanSummary("t","w",input)
         assertEquals(1,read(json).all.count)
+        val folded = """{"session_id":"s","plan_id":"p","timezone":"UTC","all":$group,"confirmed":$group,"pending":{"count":0,"months":[]},"can_commit":true,"duplicate_count":0,"skipped_count":0,"updated_count":0,"deferred_count":0,"posted_count":2,"draft_count":0,"folded_count":1}"""
+        assertEquals(1, read(folded).all.count)
+        assertFailsWith<ClientOperationFailure> { read(folded.replace("""folded_count":1""","""folded_count":2""")) }
         for (bad in listOf(json.replace("UTC","Asia/Shanghai"),json.replace("plan_id","other_id"),
             json.replace(",\"currencies\":[]",""),json.replace("\"plan_id\":\"p\"","\"plan_id\":\"q\""),
             json.replaceFirst("1","2"),json.replace("2026-05","2026-13"))) {
@@ -159,7 +171,7 @@ class OnlineCashLedgerTest {
         val body = prefix + """{"preview_item_id":"i","row_ref":"r","file_ref":"f","confirmation_status":"confirmed",
             "anticipated_state":"posted","statistics_eligible":true,"occurred_at":"2025-01-01T08:00:00Z",
             "record_type":"expense","record_subtype":"ordinary","amount":"-28","currency":"CNY",
-            "counterparty":"商店","note":"咖啡","accounts":["零钱"],"issue_codes":[],"is_update":false,
+            "counterparty":"商店","note":"咖啡","accounts":["零钱"],"issue_codes":[],"net_amount":null,"is_update":false,
             "category_id":null}]}"""
         suspend fun page(json:String) = CashLedgerCalls { ClientHttpResponse(200,json) }.onlinePlanItems("t","w",items)
         assertEquals("-28",page(body).items.single().amount)

@@ -87,6 +87,12 @@
       "before": "String",
       "after": "String"
     },
+    "OnlineFoldedSource": {
+      "edit_ref": "String",
+      "source_note": "String",
+      "source_counterparty": "String",
+      "source_payload": "JsonObject"
+    },
     "OnlinePlanPeer": {
       "row_ref": "String?",
       "transaction_id": "String?",
@@ -95,7 +101,8 @@
       "currency": "String",
       "occurred_at": "String",
       "counterparty": "String",
-      "note": "String"
+      "note": "String",
+      "folded_source": "OnlineFoldedSource?"
     },
     "OnlinePlanRelation": {
       "suggestion_id": "String",
@@ -143,7 +150,8 @@
       "updated_count": "i32",
       "deferred_count": "i32",
       "posted_count": "i32",
-      "draft_count": "i32"
+      "draft_count": "i32",
+      "folded_count": "i32"
     },
     "OnlineItemsRequest": {
       "session_id": "String",
@@ -192,7 +200,8 @@
       "accounts": "String[]",
       "issue_codes": "String[]",
       "category_id": "String?",
-      "is_update": "bool"
+      "is_update": "bool",
+      "net_amount": "String?"
     },
     "OnlineSkippedRow": {
       "row_ref": "String",

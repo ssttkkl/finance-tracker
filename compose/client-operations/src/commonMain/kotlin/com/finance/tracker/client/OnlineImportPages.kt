@@ -60,7 +60,9 @@ internal fun readOnlineSummary(input: OnlineSummaryRequestDto, response: ClientH
         result.duplicateCount < 0 || result.skippedCount < 0 ||
         result.postedCount < 0 || result.updatedCount < 0 || result.draftCount < 0 || result.deferredCount < 0 ||
         result.draftCount.toLong() + result.deferredCount > result.pending.count ||
-        result.postedCount.toLong() + result.updatedCount + result.draftCount + result.deferredCount != result.all.count.toLong() ||
+        result.foldedCount !in 0..minOf(result.postedCount / 2, result.confirmed.count) ||
+        result.postedCount.toLong() + result.updatedCount + result.draftCount + result.deferredCount !=
+            result.all.count.toLong() + result.foldedCount ||
         result.all.count.toLong() != result.confirmed.count.toLong() + result.pending.count) invalid()
     for (group in listOf(result.all, result.confirmed, result.pending)) {
         if (group.months.size > group.count || group.months.isEmpty() != (group.count == 0)) invalid()
@@ -87,6 +89,8 @@ private fun checkPlanRow(item: OnlinePlanRowDto, status: String) {
         item.confirmationStatus !in setOf("confirmed","pending") ||
         status != "all" && item.confirmationStatus != status ||
         item.anticipatedState !in setOf("posted","draft") ||
+        (item.netAmount != null) != (!item.isUpdate && item.anticipatedState == "posted" && !item.statisticsEligible) ||
+        item.netAmount != null && (item.netAmount != "0" || item.confirmationStatus != "confirmed") ||
         item.isUpdate && (item.anticipatedState != "posted" || item.statisticsEligible ||
             (item.confirmationStatus == "pending") != item.issueCodes.any { it == "source_update_pending" || it == "relation_pending" }) ||
         "relation_pending" in item.issueCodes && (item.anticipatedState != "posted" ||
@@ -100,8 +104,7 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
     val item = detail.item
     checkPlanRow(item, "all")
     val pending = "relation_pending" in item.issueCodes
-    val offset = !item.isUpdate && item.anticipatedState == "posted" && !item.statisticsEligible
-    if (offset && detail.relation?.action != "accept") invalid()
+    if (item.netAmount != null && detail.relation?.action != "accept") invalid()
     if (pending && detail.relation == null) invalid()
     detail.relation?.let { relation ->
         val peer = relation.peer
@@ -110,6 +113,11 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
             "accept" -> if (pending || item.confirmationStatus != "confirmed" ||
                 item.anticipatedState != "posted" || item.statisticsEligible || relation.kind != "refund_offset") invalid()
             else -> invalid()
+        }
+        peer.foldedSource?.let { source ->
+            if (item.netAmount == null || !relation.isPrimary || peer.rowRef == null ||
+                source.editRef.isBlank() || source.editRef == detail.entry.editRef || source.sourcePayload.isEmpty() ||
+                source.sourcePayload.values.any { (it as? JsonPrimitive)?.isString != true }) invalid()
         }
         if (relation.suggestionId.isBlank() ||
             relation.kind !in setOf("transfer_pair", "refund_offset") ||

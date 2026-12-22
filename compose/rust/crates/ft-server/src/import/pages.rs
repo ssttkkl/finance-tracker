@@ -39,6 +39,9 @@ impl Index {
     ) -> FtResult<Self> {
         let mut ordered = Vec::with_capacity(entry.plan.rows.len());
         for (i, row) in entry.plan.rows.iter().enumerate() {
+            if entry.plan.relations.folded(row.index) {
+                continue;
+            }
             let time = LedgerTime::parse_stored_text(&row.occurred_at_utc)?;
             ordered.push((time.micros(), row.index, i));
         }
@@ -162,7 +165,7 @@ pub(super) fn preview_time(time: LedgerTime) -> String {
 fn eligible(entry: &Entry, planned: &super::PlannedRow) -> bool {
     !planned.assigned.draft
         && planned.update.is_none()
-        && !entry.plan.relations.offset(planned.index)
+        && entry.plan.relations.offset(planned.index).is_none()
 }
 
 fn row(
@@ -208,6 +211,19 @@ fn row(
         record_type: raw.record_type.clone(),
         record_subtype: raw.record_subtype.clone(),
         amount: raw.amount.clone(),
+        net_amount: entry
+            .plan
+            .relations
+            .offset(planned.index)
+            .filter(|_| planned.update.is_none())
+            .map(|pair| {
+                pair.projection()?
+                    .amount
+                    .filter(Amount::is_zero)
+                    .ok_or_else(changed)
+            })
+            .transpose()?
+            .map(|amount| amount.to_string()),
         currency: raw.currency.clone(),
         counterparty: fields
             .map_or(&raw.counterparty, |e| &e.counterparty)
@@ -320,7 +336,9 @@ fn summarize(
     let mut all = Monthly::for_timezone(&input.timezone)?;
     let mut pending = Monthly::for_timezone(&input.timezone)?;
     let mut confirmed = Monthly::for_timezone(&input.timezone)?;
-    for planned in &entry.plan.rows {
+    let index = entry.online.as_ref().ok_or_else(changed)?;
+    for &position in &index.all {
+        let planned = &entry.plan.rows[position];
         let (_, raw) = entry.row(&entry.data.scan.lines[planned.index]);
         let needs_attention = entry.plan.pending(planned);
         let eligible = eligible(&entry, planned);
@@ -356,6 +374,7 @@ fn summarize(
     let (updated_count, deferred_count) = entry.plan.update_counts();
     let (posted_count, draft_count) = entry.plan.creation_counts();
     Ok(OnlinePlanSummary {
+        folded_count: (entry.plan.rows.len() - index.all.len()) as i32,
         posted_count,
         draft_count,
         updated_count,
@@ -385,7 +404,13 @@ pub(crate) async fn online_plan_detail(
         .preview_item_id
         .split_once('.')
         .and_then(|(n, _)| n.parse::<usize>().ok())
-        .filter(|i| *i < entry.plan.rows.len())
+        .filter(|i| {
+            entry
+                .plan
+                .rows
+                .get(*i)
+                .is_some_and(|row| !entry.plan.relations.folded(row.index))
+        })
         .ok_or_else(missing)?;
     let item = row(&entry, index, &input.session_id, &input.plan_id, pos)?;
     if item.preview_item_id != input.preview_item_id {

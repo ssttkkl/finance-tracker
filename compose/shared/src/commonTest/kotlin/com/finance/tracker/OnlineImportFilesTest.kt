@@ -338,10 +338,10 @@ class OnlineImportFilesTest {
         files = listOf(view.files.single().copy(recognizedRowCount = 2)))
     private val wire = Json { encodeDefaults = true }
     private val totals = OnlineSummaryGroupDto(1, listOf(CashMonthlySummaryDto("2026-01", emptyList())))
-    private val summary = OnlinePlanSummaryDto("session", "new", "UTC", totals, OnlineSummaryGroupDto(0, emptyList()), totals, true, 1, 0, 0, 0, 0, 1)
+    private val summary = OnlinePlanSummaryDto("session", "new", "UTC", totals, OnlineSummaryGroupDto(0, emptyList()), totals, true, 1, 0, 0, 0, 0, 1, 0)
     private val page = OnlineItemsPageDto("session","new",0,1,null,listOf(
         OnlinePlanRowDto("item","row","saved","pending","draft",false,"2026-01-03T00:00:00Z",
-            "consumption","not_applicable","-3","CNY","店","餐费",emptyList(),listOf("account_missing"),null,false)))
+            "consumption","not_applicable","-3","CNY","店","餐费",emptyList(),listOf("account_missing"),null,false,null)))
     private val names = mapOf("f1" to "账单.csv")
     private val choices = ImportChoiceSet(listOf(ImportAccountSelection("src",ImportAccountTarget("42",7))))
 
@@ -913,10 +913,45 @@ class OnlineImportFilesTest {
         } finally { root.close() }
     }
 
+    @Test fun fullRefundShowsOneItemAndKeepsBothSourceNotes() = runTest {
+        val row = page.items.single().copy(anticipatedState = "posted", confirmationStatus = "confirmed",
+            netAmount = "0", issueCodes = emptyList())
+        val combined = summary.copy(confirmed = totals, pending = OnlineSummaryGroupDto(0, emptyList()),
+            postedCount = 2, draftCount = 0, duplicateCount = 0, foldedCount = 1)
+        val source = OnlineFoldedSourceDto("other-edit", "原始退款", "商户", kotlinx.serialization.json.buildJsonObject {
+            put("交易单号", kotlinx.serialization.json.JsonPrimitive("0002"))
+        })
+        val peer = OnlinePlanPeerDto("refund", null, "42", "3", "CNY", "2026-01-04T00:00:00Z", "店", "退款", source)
+        val client = api { request ->
+            when (request.url.encodedPath.substringAfterLast('/')) {
+                "summary" -> respond(wire.encodeToString(combined))
+                "items" -> respond(wire.encodeToString(page.copy(items = listOf(row))))
+                "detail" -> respond(wire.encodeToString(OnlinePlanDetailDto("session", "new", row,
+                    OnlinePlanEntryDto("edit", listOf("note"), "", emptyList(), "店", "餐费", null),
+                    "源备注", "店", "create_posted", listOf("apply", "defer"), emptyList(), "wechat",
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("交易单号", kotlinx.serialization.json.JsonPrimitive("0001"))
+                    }, "42", listOf(OnlinePlanComponentDto("src", "零钱", "42", "-3", "CNY", 0)), emptyList(),
+                    OnlinePlanRelationDto("pair", "refund_offset", "accept", true, peer))))
+                else -> error("unexpected request")
+            }
+        }
+        try {
+            val plan = client.openOnlineImportPlan(ready.copy(lastPlanId="new"), "UTC", names)
+            assertEquals(2L, plan.summary["create_posted"])
+            val item = plan.items.single()
+            assertEquals("0", item.netAmount)
+            assertEquals("-3", item.display.amount)
+            val detail = client.onlineImportDetail(plan, item)
+            assertEquals(StructuredText("原始退款"), detail.members.last().fields.fields["note"])
+            assertEquals(StructuredText("退款"), detail.relationMembers.last().fields.fields["note"])
+        } finally { client.close() }
+    }
+
     @Test fun pendingRefundRelationKeepsPostedCountAndBothMembers() = runTest {
         val row = page.items.single().copy(anticipatedState = "posted", statisticsEligible = true,
             issueCodes = listOf("relation_pending"))
-        val peer = OnlinePlanPeerDto(null, "9007199254740993", "42", "3", "CNY", "2026-01-04T00:00:00Z", "店", "退款")
+        val peer = OnlinePlanPeerDto(null, "9007199254740993", "42", "3", "CNY", "2026-01-04T00:00:00Z", "店", "退款", foldedSource = null)
         val client = api { request ->
             when (request.url.encodedPath.substringAfterLast('/')) {
                 "summary" -> respond(wire.encodeToString(summary.copy(postedCount = 1, draftCount = 0)))

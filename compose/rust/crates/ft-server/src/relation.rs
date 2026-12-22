@@ -478,7 +478,7 @@ pub(crate) struct Proposal {
 
 impl Proposal {
     /// 单对独立流水在局部图中用 1、2 标识。正式 ID 只在导入事务内分配。
-    pub(crate) fn projection(&self) -> FtResult<serde_json::Value> {
+    pub(crate) fn projection(&self) -> FtResult<ft_core::cash::projection::Projection> {
         use ft_core::cash::projection::{self, Fact, Relation};
 
         let member = |id, side: &Endpoint| -> FtResult<Fact> {
@@ -512,14 +512,10 @@ impl Proposal {
             allocation: None,
         };
         let groups = projection::build(&facts, &[edge])?;
-        let [group] = groups.as_slice() else {
-            return Err(FtError::conflict("plan_changed"));
-        };
-        Ok(json!({
-            "economic_type":group.economic,
-            "amount":group.amount.as_ref().map(ToString::to_string),
-            "currency":self.primary.currency,
-        }))
+        let [group] = groups
+            .try_into()
+            .map_err(|_| FtError::conflict("plan_changed"))?;
+        Ok(group)
     }
 
     fn new(kind: &str, primary: &Side, secondary: &Side, roles: (String, String)) -> Self {
