@@ -3,6 +3,7 @@ package com.finance.tracker
 import com.finance.tracker.client.NewCashRecord
 import com.finance.tracker.client.freezeCashRecord
 import com.finance.tracker.data.LedgerStorage
+import com.finance.tracker.data.CashCreationJournal
 import com.finance.tracker.domain.CashCreationDraft
 import com.finance.tracker.domain.CashCreationRecovery
 import com.finance.tracker.domain.CashOrdinaryInput
@@ -19,3 +20,12 @@ internal fun pendingRecord(id: String = "pending-record") = CashCreationRecovery
     ),
     CashCreationDraft(CashOrdinaryInput(emptyMap()), CashTransferInput()),
 )
+
+internal class MemoryCreationJournal(private var stored: CashCreationRecovery? = null) : CashCreationJournal {
+    override suspend fun read() = stored
+    override suspend fun swap(previous: CashCreationRecovery?, next: CashCreationRecovery?): Boolean {
+        if (stored != previous) return false
+        stored = next
+        return true
+    }
+}

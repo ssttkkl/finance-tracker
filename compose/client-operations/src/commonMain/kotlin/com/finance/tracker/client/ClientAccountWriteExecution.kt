@@ -2,12 +2,6 @@ package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.AccountCommandViewDto
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 
 data class AccountWriteExpectation(val kind: String?, val accountId: String? = null, val previousRevision: Long? = null)
 
@@ -93,26 +87,3 @@ private val definiteAccountRefusals = setOf(
     "account_payload_invalid", "account_changed", "account_not_found", "account_in_use", "account_active",
     "account_name_unavailable", "workspace_forbidden",
 )
-
-internal fun accountWriteExpectation(command: ClientPendingCommand): AccountWriteExpectation {
-    if (command.kind == "account_create" || command.body.isEmpty())
-        return AccountWriteExpectation(command.kind)
-    return try {
-        val body: JsonObject = clientJson.parseToJsonElement(command.body).jsonObject
-        val path = command.path
-        if (path == "/api/v1/cash-import/accounts/currency-requirements") {
-            val item = body.getValue("items").jsonArray.single().jsonObject
-            val id = item.getValue("account_id").jsonPrimitive.content
-            val revision = checkNotNull(item.getValue("expected_revision").jsonPrimitive.longOrNull)
-            check(item.getValue("idempotency_key") == JsonPrimitive(command.id))
-            AccountWriteExpectation(command.kind, id, revision)
-        } else {
-            val id = path.removePrefix("/api/v1/accounts/by-id/")
-            check(id.toLongOrNull()?.let { it > 0 } == true)
-            val revision = checkNotNull(body.getValue("expected_revision").jsonPrimitive.longOrNull)
-            AccountWriteExpectation(command.kind, id, revision)
-        }
-    } catch (failure: Exception) {
-        throw unknownAccountWrite(failure)
-    }
-}

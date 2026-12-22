@@ -11,6 +11,43 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class CashCreationApiTest {
+    @Test fun incompleteLocalSuccessStaysPendingUntilTheOriginalReceiptIsVerified() = runTest {
+        val pending = pendingRecord("original-key")
+        val receipt = com.finance.tracker.business.contracts.CashMutationReceiptDto(
+            receiptId = "one", operationKind = pending.command.kind, committed = true,
+            createdAt = "2026-11-19T00:00:00Z", ledgerSeq = "1", status = "success",
+        )
+        val stored = pending.copy(command = pending.command.copy(storedReceipt = receipt))
+        val journal = MemoryCreationJournal(stored)
+        var calls = 0
+        val api = FinanceApiClient({ "https://api.example.test" }, CreationTokenStore(), MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("/api/v1/cash-mutations/receipts/by-key", request.url.encodedPath)
+            assertEquals(pending.command.id, request.url.parameters["key"])
+            val id = if (++calls == 1) JsonNull else JsonPrimitive("42")
+            respond("""{"receipt_id":"one","committed":true,"operation_kind":"cash_create_manual",
+                "created_at":"2026-11-19T00:00:00Z","ledger_seq":"1","retained_transaction_id":$id,
+                "commit_outcome":null,"status":"success"}""",
+                HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        })
+        try {
+            val bound = api.boundTo(ApiCredentialSnapshot("token", "https://api.example.test"), "workspace", "owner@example.test")
+            val repo = KtorCashCreationRepository(object : CashBusinessOperations {
+                override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T = action(bound)
+            }) { journal }
+            suspend fun resume() = repo.saveRecovery(stored, "workspace", "owner@example.test", lookupFirst = true)
+            assertEquals("unknown", assertFailsWith<DomainFailure> { resume() }.commitState)
+            repo.acknowledgeRecovery(stored.command.id, "workspace", "owner@example.test")
+            assertEquals(stored, journal.read())
+            resume()
+            assertEquals("42", journal.read()?.command?.receipt?.retainedTransactionId)
+            resume()
+            assertEquals(2, calls)
+            repo.acknowledgeRecovery(stored.command.id, "workspace", "owner@example.test")
+            assertNull(journal.read())
+        } finally { api.close() }
+    }
+
     @Test fun transfersOnlyUseTheScopedCommandWithTheOriginalAmount() = runTest {
         val requests = mutableListOf<String>()
         val api = FinanceApiClient({ "https://api.example.test" }, CreationTokenStore(), MockEngine { request ->
@@ -142,18 +179,10 @@ class CashCreationApiTest {
     }
 
     @Test fun theJournalReleasesOnlyACertainOriginalRejection() = runTest {
-        var stored: CashCreationRecovery? = null
-        val journal = object : CashCreationJournal {
-            override suspend fun read() = stored
-            override suspend fun swap(previous: CashCreationRecovery?, next: CashCreationRecovery?): Boolean {
-                if (stored != previous) return false
-                stored = next
-                return true
-            }
-        }
+        val journal = MemoryCreationJournal()
         val requests = mutableListOf<Pair<HttpMethod, String>>()
         val api = FinanceApiClient({ "https://api.example.test" }, CreationTokenStore(), MockEngine { request ->
-            assertNotNull(stored)
+            assertNotNull(journal.read())
             requests += request.method to request.url.encodedPath
             val json = headersOf(HttpHeaders.ContentType, "application/json")
             if (request.headers["Idempotency-Key"] == "invalid-record") {
@@ -177,16 +206,16 @@ class CashCreationApiTest {
                 repo.saveRecovery(CashCreationRecovery(frozen, draft), "workspace", "owner@example.test", lookupFirst = false)
             }
             assertEquals("not_committed", failure.commitState)
-            assertNull(stored)
+            assertNull(journal.read())
             val denied = CashCreationRecovery(frozen.copy(id = "permission-changed"), draft)
             assertEquals(403, assertFailsWith<DomainFailure> {
                 repo.saveRecovery(denied, "workspace", "owner@example.test", lookupFirst = false)
             }.status)
-            assertEquals(denied, stored)
+            assertEquals(denied, journal.read())
             assertEquals(403, assertFailsWith<DomainFailure> {
                 repo.saveRecovery(denied, "workspace", "owner@example.test", lookupFirst = true)
             }.status)
-            assertEquals(denied, stored)
+            assertEquals(denied, journal.read())
             assertEquals(listOf(HttpMethod.Post, HttpMethod.Post, HttpMethod.Get), requests.map { it.first })
         } finally { api.close() }
     }

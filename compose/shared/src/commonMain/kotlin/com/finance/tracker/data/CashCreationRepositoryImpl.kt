@@ -34,7 +34,7 @@ internal class KtorCashCreationRepository(
         bound(workspaceId, principalEmail, write = true) { fixed ->
             val storage = checkNotNull(journal).invoke(fixed)
             val saved = storage.read()
-            if (saved != null && saved.command.copy(receipt = null) != recovery.command.copy(receipt = null))
+            if (saved != null && saved.command.copy(storedReceipt = null) != recovery.command.copy(storedReceipt = null))
                 creationConflict()
             if (saved == null && !storage.swap(null, recovery)) creationConflict()
             val original = saved ?: recovery
@@ -45,7 +45,7 @@ internal class KtorCashCreationRepository(
                     throw ClientOperationFailure("result_unknown", cause = failure, commitState = "unknown", operationId = original.command.id)
                 throw failure
             }
-            if (original.command.receipt == null && !storage.swap(original, original.copy(command = original.command.copy(receipt = receipt))))
+            if (original.command.receipt == null && !storage.swap(original, original.copy(command = original.command.copy(storedReceipt = receipt))))
                 throw ClientOperationFailure("result_unknown", commitState = "unknown", operationId = original.command.id)
         }
     }

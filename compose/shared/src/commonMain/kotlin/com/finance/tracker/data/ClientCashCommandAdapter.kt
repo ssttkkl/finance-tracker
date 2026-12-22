@@ -15,8 +15,8 @@ internal suspend fun FinanceApiClient.executeFixedCashCommand(
     findReceipt = { originalKey ->
         commandRequest {
             try {
-                if (command.kind in setOf("cash_create_manual", "cash_create_transfer")) {
-                    requestReceipt<CashCreationReceiptDto>(HttpMethod.Get, receiptLookupPath(originalKey)).checkedReceipt()
+                if (command.isCreation) {
+                    readCashCreationReceiptByKey(originalKey)
                 } else readCashMutationReceiptByKey(originalKey)
             } catch (failure: ApiFailure) {
                 if (failure.status == 404 && failure.code == "receipt_not_found" && failure.commitState != "unknown") null
@@ -32,23 +32,17 @@ internal suspend fun FinanceApiClient.executeFixedCashCommand(
                 put("Idempotency-Key", original.id)
                 if (original.accountIds.isNotEmpty()) put("X-FT-Account-IDs", original.accountIds.joinToString(","))
             }
-            val method = HttpMethod.parse(original.method)
             val body = FrozenJsonBody(original.body)
-            if (original.kind in setOf("cash_create_manual", "cash_create_transfer")) {
-                requestReceipt<CashCreationReceiptDto>(method, original.path, body, headers).checkedReceipt()
-            } else requestReceipt<CashMutationReceiptDto>(method, original.path, body, headers)
+            if (original.isCreation) {
+                requestReceipt<CashCreationReceiptDto>(HttpMethod.Post, original.path, body, headers).asMutationReceipt()
+            } else requestReceipt<CashMutationReceiptDto>(HttpMethod.Post, original.path, body, headers)
         }
     }).receipt
 
-private fun CashCreationReceiptDto.checkedReceipt(): CashMutationReceiptDto {
-    val valid = when (status) {
-        "success" -> commitOutcome == null && (retainedTransactionId?.toLongOrNull() ?: 0) > 0
-        "failed" -> retainedTransactionId == null && commitOutcome != null
-        else -> false
-    }
-    if (!valid || (ledgerSeq.toLongOrNull() ?: -1) < 0 || createdAt.isBlank()) {
-        throw ClientOperationFailure("protocol_error", commitState = "unknown")
-    }
+internal suspend fun FinanceApiClient.readCashCreationReceiptByKey(key: String): CashMutationReceiptDto =
+    requestReceipt<CashCreationReceiptDto>(HttpMethod.Get, receiptLookupPath(key)).asMutationReceipt()
+
+private fun CashCreationReceiptDto.asMutationReceipt(): CashMutationReceiptDto {
     return CashMutationReceiptDto(receiptId = receiptId, operationKind = operationKind, committed = committed,
         createdAt = createdAt, ledgerSeq = ledgerSeq, retainedTransactionId = retainedTransactionId, status = status,
         commitOutcome = commitOutcome?.let { CashImportCommitOutcomeDto(it.hasNewFailures, it.hasBusinessWrites, it.reasonCodes) })

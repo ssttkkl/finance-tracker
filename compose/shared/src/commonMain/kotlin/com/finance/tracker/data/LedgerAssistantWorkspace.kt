@@ -49,7 +49,7 @@ internal class LedgerAssistantWorkspace(
             if (command == null || command.receipt != null) conversation
             else {
                 val receipt = try {
-                    useApi(write = false) { api -> api.readCashMutationReceiptByKey(command.id) }
+                    useApi(write = false) { api -> api.readCashCreationReceiptByKey(command.id) }
                 } catch (_: ApiFailure) {
                     null
                 } catch (_: FinanceTransportFailure) {
@@ -270,11 +270,13 @@ internal class LedgerAssistantWorkspace(
     private suspend fun recordReceipt(conversation: LedgerAssistantConversation, receipt: CashMutationReceiptDto): LedgerAssistantConversation {
         val draft = checkNotNull(conversation.draft)
         val command = checkNotNull(draft.command)
-        val frozen = Json.parseToJsonElement(command.body).jsonObject
-        val caption = frozen.filterKeys { it in setOf("amount", "currency", "account_name") }
+        val saved = draft.copy(command = command.copy(storedReceipt = receipt, body = ""))
         return update(conversation) {
+            if (command.body.isBlank()) return@update withConfirmation(saved)
+            val frozen = Json.parseToJsonElement(command.body).jsonObject
+            val caption = frozen.filterKeys { it in setOf("amount", "currency", "account_name") }
             copy(messages = messages.withDraftTrace(draft, LedgerAssistantToolStatus.SAVED, JsonObject(caption)))
-                .withConfirmation(draft.copy(command = command.copy(receipt = receipt, body = "")))
+                .withConfirmation(saved)
         }
     }
 

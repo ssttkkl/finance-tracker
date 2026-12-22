@@ -3,8 +3,9 @@ package com.finance.tracker.client
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.contracts.ManualCashCommandDto
 import com.finance.tracker.business.contracts.ManualTransferCommandDto
-import com.finance.tracker.business.contracts.AccountCommandViewDto
 import com.finance.tracker.business.domain.CashAmount
+import kotlin.time.Instant
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
@@ -45,15 +46,19 @@ data class ClientPendingCommand(
     val path: String,
     val body: String,
     val accountIds: List<String>,
-    val receipt: CashMutationReceiptDto? = null,
-    val method: String = "POST",
-    val batchId: String? = null,
-    val beforeAccount: AccountCommandViewDto? = null,
-    val reverses: String? = null,
-    val completesReversal: Boolean = false,
-    val rejection: String? = null,
+    @SerialName("receipt") internal val storedReceipt: CashMutationReceiptDto? = null,
     val planId: String? = null,
 ) {
+    val isCreation: Boolean get() = kind == "cash_create_manual" || kind == "cash_create_transfer"
+
+    val receipt: CashMutationReceiptDto? get() = storedReceipt?.takeIf { isCreation && matches(it) && it.provesCreation() }
+
+    internal fun matches(result: CashMutationReceiptDto): Boolean {
+        if (result.operationKind != kind || !result.committed || result.receiptId.isBlank()) return false
+        if (!isCreation) return kind == "mutation" && planId != null && planId == result.planId
+        return Instant.parseOrNull(result.createdAt) != null && result.ledgerSeq.isReceiptNumber(minimum = 0)
+    }
+
     override fun toString(): String = "ClientPendingCommand(id=$id, kind=$kind)"
 }
 
@@ -110,11 +115,10 @@ suspend fun executeCashCommand(
     findReceipt: suspend (String) -> CashMutationReceiptDto?,
     submit: suspend (ClientPendingCommand) -> CashMutationReceiptDto,
 ): ClientCashWriteResult {
-    command.rejection?.let {
-        throw ClientOperationFailure(it, commitState = "not_committed", operationId = command.id)
-    }
-    val receipt = command.receipt ?: try {
-        val known = if (lookupFirst) {
+    command.receipt?.let { return ClientCashWriteResult(command.id, it) }
+    val lookupOnly = command.storedReceipt != null || command.body.isBlank()
+    val receipt = try {
+        val known = if (lookupFirst || lookupOnly) {
             try {
                 findReceipt(command.id)
             } catch (failure: ClientOperationFailure) {
@@ -122,7 +126,7 @@ suspend fun executeCashCommand(
                 throw ClientOperationFailure("result_unknown", failure.status, failure, "unknown", command.id)
             }
         } else null
-        known ?: submit(command)
+        known ?: if (lookupOnly) command.unknownResult() else submit(command)
     } catch (failure: ClientNetworkUnavailable) {
         throw ClientOperationFailure("result_unknown", cause = failure, commitState = "unknown", operationId = command.id)
     } catch (failure: ClientOperationFailure) {
@@ -137,20 +141,26 @@ suspend fun executeCashCommand(
     return validateCashCommandReceipt(command, receipt)
 }
 
+private fun String?.isReceiptNumber(minimum: Long): Boolean {
+    val value = this?.toLongOrNull() ?: return false
+    return value >= minimum && value.toString() == this
+}
+
+private fun CashMutationReceiptDto.provesCreation(): Boolean =
+    status == "success" && commitOutcome == null && retainedTransactionId.isReceiptNumber(minimum = 1)
+
+private fun ClientPendingCommand.unknownResult(): Nothing =
+    throw ClientOperationFailure("result_unknown", commitState = "unknown", operationId = id)
+
 fun validateCashCommandReceipt(command: ClientPendingCommand, receipt: CashMutationReceiptDto): ClientCashWriteResult {
-    val creation = command.kind in setOf("cash_create_manual", "cash_create_transfer")
-    if (receipt.operationKind != command.kind || !receipt.committed || receipt.receiptId.isBlank() ||
-        command.planId != null && receipt.planId != command.planId ||
-        creation && receipt.ledgerSeq == null)
-        throw ClientOperationFailure("result_unknown", commitState = "unknown", operationId = command.id)
-    if (creation && receipt.status == "failed") {
-        val reason = receipt.commitOutcome?.takeIf { !it.hasBusinessWrites && it.hasNewFailures }?.reasonCodes?.singleOrNull()
-        val code = when (reason) {
-            "account_changed" -> "account_changed"
-            "row_save_failed" -> "invalid_record"
-            else -> throw ClientOperationFailure("result_unknown", commitState = "unknown", operationId = command.id)
-        }
-        throw ClientOperationFailure(code, 409, commitState = "not_committed", operationId = command.id)
+    if (!command.matches(receipt)) command.unknownResult()
+    if (!command.isCreation || receipt.provesCreation()) return ClientCashWriteResult(command.id, receipt)
+    if (receipt.status != "failed" || receipt.retainedTransactionId != null) command.unknownResult()
+    val reason = receipt.commitOutcome?.takeIf { !it.hasBusinessWrites && it.hasNewFailures }?.reasonCodes?.singleOrNull()
+    val code = when (reason) {
+        "account_changed" -> "account_changed"
+        "row_save_failed" -> "invalid_record"
+        else -> command.unknownResult()
     }
-    return ClientCashWriteResult(command.id, receipt)
+    throw ClientOperationFailure(code, 409, commitState = "not_committed", operationId = command.id)
 }
