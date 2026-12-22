@@ -6,7 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import com.finance.tracker.data.LedgerAssistantFileContent
+import com.finance.tracker.domain.AssistantFileContent
 import io.github.vinceglb.filekit.dialogs.FileKitDialogSettings
 import io.github.vinceglb.filekit.dialogs.compose.rememberFileSaverLauncher
 import io.github.vinceglb.filekit.write
@@ -15,9 +15,9 @@ import kotlinx.coroutines.launch
 import kotlin.time.Clock
 
 @Composable
-internal actual fun rememberAssistantAttachmentExporter(onError: () -> Unit): (LedgerAssistantFileContent) -> Unit {
+internal actual fun rememberAssistantAttachmentExporter(onError: () -> Unit): (AssistantFileContent) -> Unit {
     val scope = rememberCoroutineScope()
-    var pending by remember { mutableStateOf<LedgerAssistantFileContent?>(null) }
+    var pending by remember { mutableStateOf<AssistantFileContent?>(null) }
     val saver = rememberFileSaverLauncher(FileKitDialogSettings.createDefault(), onError = {
         pending = null
         onError()

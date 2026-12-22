@@ -33,6 +33,78 @@ async function setupTransfer(request: APIRequestContext, baseURL: string | undef
   return { token, headers, workspace, accounts };
 }
 
+test("助手取消草稿后可另记一笔，确认期间和刷新后都只写一次", async ({ page, request, baseURL }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1600 });
+  const { token, workspace, accounts } = await setupTransfer(request, baseURL);
+  let calls = 0;
+  await page.route("**/api/v1/ledger-assistant/inference", async route => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ json: { version: 1, maxHistoryBytes: 491520, skillCapability: "assistant-skills-v3" } });
+    }
+    const { messages, capabilities } = route.request().postDataJSON();
+    expect(capabilities).toEqual(["assistant-skills-v3"]);
+    const last = messages.at(-1);
+    const result = last.role === "tool"
+      ? { role: "assistant", content: "已收到记账结果" }
+      : { role: "assistant", content: null, tool_calls: [{
+          id: `draft-${++calls}`, type: "function",
+          function: { name: "run_script", arguments: JSON.stringify({
+            skill_id: "ledger-record", resource: "draft.js",
+            input: { account_id: String(accounts[0].account_id), amount: "36.50", currency: "CNY",
+              occurred_at: "2026-12-05T12:00:00+08:00", record_type: "consumption", counterparty: "午餐" },
+          }) },
+        }] };
+    const frames = result.content ? [{ type: "text", value: result.content }] : [];
+    await route.fulfill({ contentType: "text/event-stream",
+      body: [...frames, { type: "complete", value: result }].map(frame => `data: ${JSON.stringify(frame)}\n\n`).join("") });
+  });
+
+  let writes = 0;
+  let release!: () => void;
+  const finish = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/v1/cash-records/commands", async route => {
+    writes++;
+    const response = await route.fetch();
+    await finish;
+    await route.fulfill({ response });
+  });
+  await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
+  await page.goto(`/w/${workspace}/assistant`);
+  const scrollToDraftActions = async (target: string) => {
+    const bounds = await stableComposeBounds(page, byId(page, target));
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.wheel(0, 500);
+  };
+  const ask = async (text: string) => {
+    await typeIntoComposeInput(page, '[id="assistant.input"]', text);
+    await click(page, "assistant.send");
+    await expect(byId(page, "assistant.draft.confirm")).toHaveAttribute("aria-disabled", "false");
+    await scrollToDraftActions("assistant.draft.confirm");
+  };
+  await ask("记午餐支出");
+  await click(page, "assistant.draft.cancel");
+  await expect(byId(page, "assistant.draft.confirm")).toContainText("已取消");
+  await expect(byId(page, "assistant.draft.confirm")).toBeDisabled();
+  await ask("重新记午餐支出");
+  expect(writes).toBe(0);
+  await click(page, "assistant.draft.confirm");
+  try {
+    await expect.poll(() => writes).toBe(1);
+    await expect(byId(page, "assistant.draft.status")).toHaveText("正在提交");
+    await scrollToDraftActions("assistant.draft.status");
+    await expect(byId(page, "assistant.draft.cancel")).toBeDisabled();
+    await expect(byId(page, "assistant.draft.confirm")).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(page.getByText("已收到记账结果", { exact: true })).toBeVisible();
+  await expect(page.locator('[id^="assistant.draft."][id$=".status"]:visible').last()).toHaveText("已写入");
+  await page.screenshot({ path: info.outputPath("assistant-saved.png") });
+  await page.reload();
+  await expect(page.locator('[id^="assistant.draft."][id$=".status"]:visible').last()).toHaveText("已写入");
+  expect(writes).toBe(1);
+});
+
 test("金额筛选拒绝超限输入，重置只改草稿", async ({ page, request, baseURL }, info) => {
   await page.setViewportSize({ width: 1440, height: 1050 });
   const { token, workspace } = await setupTransfer(request, baseURL);

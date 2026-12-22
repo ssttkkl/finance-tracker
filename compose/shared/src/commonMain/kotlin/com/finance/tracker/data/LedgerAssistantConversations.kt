@@ -1,5 +1,7 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.AssistantDraft
+import com.finance.tracker.domain.AssistantMessage
 import app.cash.sqldelight.SuspendingTransacterImpl
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
@@ -36,9 +38,6 @@ internal data class LedgerAssistantConversation(
     override fun toString(): String = "LedgerAssistantConversation(id=$id, revision=$revision)"
 }
 
-internal fun sentAssistantConversationFiles(messages: List<LedgerAssistantMessage>): List<LedgerAssistantFile> =
-    messages.asReversed().mapNotNull { it.attachment?.takeIf(LedgerAssistantFile::attached) }
-
 @Serializable
 private data class StoredAssistantContext(val revision: Long, val projection: LedgerAssistantContextProjection)
 
@@ -53,6 +52,7 @@ internal data class LedgerAssistantMessage(
     val assistantContext: LedgerAssistantDeviceContext? = null,
     val confirmation: LedgerAssistantDraft? = null,
 ) {
+    val display: AssistantMessage by lazy { toDomain() }
     override fun toString(): String = "LedgerAssistantMessage"
 }
 
@@ -68,6 +68,7 @@ internal data class LedgerAssistantDraft(
     val editRevision: Long = 0,
     val timeZoneId: String? = null,
 ) {
+    val display: AssistantDraft by lazy { toDomain() }
     override fun toString(): String = "LedgerAssistantDraft(cancelled=$cancelled)"
 }
 

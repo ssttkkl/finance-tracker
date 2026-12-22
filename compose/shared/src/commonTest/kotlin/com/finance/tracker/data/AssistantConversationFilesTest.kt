@@ -14,7 +14,8 @@ class AssistantConversationFilesTest {
             LedgerAssistantMessage(reply = "The file is ready."),
             LedgerAssistantMessage(attachment = latest),
         )
-        assertEquals(listOf(latest, original), sentAssistantConversationFiles(messages))
-        assertEquals(emptyList(), sentAssistantConversationFiles(emptyList()))
+        val chat = LedgerAssistantConversation("chat", "now", messages = messages)
+        assertEquals(listOf(latest, original), chat.toDomain().sentFiles)
+        assertEquals(emptyList(), chat.copy(messages = emptyList()).toDomain().sentFiles)
     }
 }

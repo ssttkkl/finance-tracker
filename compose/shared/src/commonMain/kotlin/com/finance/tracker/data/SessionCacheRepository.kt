@@ -95,7 +95,7 @@ internal class SessionCacheRepository(
         }
     }
 
-    internal suspend fun openAssistantWorkspace(api: FinanceApiClient, session: Session): LedgerAssistantWorkspace {
+    internal suspend fun openAssistantWorkspace(api: FinanceApiClient, session: Session): AssistantSession = domainCall {
         val active = mutex.withLock {
             val current = local ?: throw CancellationException("ledger_assistant_workspace_changed")
             if (current.session !== session || current.generation != generation)
@@ -105,10 +105,10 @@ internal class SessionCacheRepository(
         val workspace = checkNotNull(session.activeWorkspaceId)
         val role = session.workspaces.single { it.id == workspace }.role
         val operations = businessOperations(api, active)
-        return LedgerAssistantWorkspace(
+        OnlineAssistantSession(LedgerAssistantWorkspace(
             operations, OnlineAssistantReader(operations), checkNotNull(active.local.assistantConversations()),
             workspace, session.user.email, role.canWrite,
-        )
+        ))
     }
 
     internal suspend fun captureCashCreationJournal(api: FinanceApiClient): CashCreationJournal {
@@ -133,10 +133,12 @@ internal class SessionCacheRepository(
 
     override suspend fun hasStoredSessionToken(): Boolean = delegate.hasStoredSessionToken()
 
-    override suspend fun restoreSession(): Session = restoreMutex.withLock {
-        val generation = mutex.withLock { ++this.generation }
-        closeLocal()
-        restoreLocal(generation, captureCredentials())
+    override suspend fun restoreSession(): Session = domainCall {
+        restoreMutex.withLock {
+            val generation = mutex.withLock { ++this.generation }
+            closeLocal()
+            restoreLocal(generation, captureCredentials())
+        }
     }
 
     private suspend fun restoreLocal(generation: Long, credentials: ApiCredentialSnapshot, expected: Session? = null): Session {
@@ -184,26 +186,26 @@ internal class SessionCacheRepository(
 
     private fun superseded(): Nothing = throw DomainFailure("session_superseded", 0, FailureCategory.UNKNOWN)
 
-    override suspend fun session(): Session = changeSession(detachBefore = false) { session() }
+    override suspend fun session(): Session = domainCall { changeSession(detachBefore = false) { session() } }
 
-    override suspend fun login(email: String, password: String): Session = authenticate(email, password, false)
+    override suspend fun login(email: String, password: String): Session = domainCall { authenticate(email, password, false) }
 
-    override suspend fun register(email: String, password: String): Session = authenticate(email, password, true)
+    override suspend fun register(email: String, password: String): Session = domainCall { authenticate(email, password, true) }
 
-    override suspend fun selectWorkspace(id: String): Session {
+    override suspend fun selectWorkspace(id: String): Session = domainCall {
         val original = publishedLocal.value
         val credentials = captureCredentials()
         if (original != null && credentials.token != original.local.token) superseded()
-        return changeSession(selection = credentials, selectingFrom = original) { selectWorkspace(id) }
+        changeSession(selection = credentials, selectingFrom = original) { selectWorkspace(id) }
     }
 
-    override suspend fun createWorkspace(name: String): Session = changeSession(write = true) { createWorkspace(name) }
+    override suspend fun createWorkspace(name: String): Session = domainCall { changeSession(write = true) { createWorkspace(name) } }
 
-    override suspend fun acceptInvitation(token: String): Session = changeSession(write = true) { acceptInvitation(token) }
+    override suspend fun acceptInvitation(token: String): Session = domainCall { changeSession(write = true) { acceptInvitation(token) } }
 
-    override suspend fun updateWorkspace(name: String): Session = changeSession(write = true) { updateWorkspace(name) }
+    override suspend fun updateWorkspace(name: String): Session = domainCall { changeSession(write = true) { updateWorkspace(name) } }
 
-    override suspend fun deleteWorkspace(name: String): Session = changeSession(write = true) { deleteWorkspace(name) }
+    override suspend fun deleteWorkspace(name: String): Session = domainCall { changeSession(write = true) { deleteWorkspace(name) } }
 
     override suspend fun invitationPreview(token: String): InvitationPreview = delegate.invitationPreview(token)
 

@@ -461,13 +461,13 @@ class SessionCacheRepositoryTest {
                 f.fixture.seedScopes()
                 f.repository.restoreSession()
                 f.reject = true
-                val failure = assertFailsWith<ApiFailure> {
+                val failure = assertFailsWith<DomainFailure> {
                     if (registering) f.repository.register("first@example.test", "wrong")
                     else f.repository.login("first@example.test", "wrong")
                 }
                 assertEquals(401, failure.status)
                 assertEquals("first-token", f.tokens.value)
-                assertNull(failure.rejectedToken)
+                assertNull(assertIs<ApiFailure>(failure.cause).rejectedToken)
                 assertTrue(f.fixture.erasures.erased.isEmpty())
             } finally { f.api.close() }
         }
@@ -588,11 +588,22 @@ class SessionCacheRepositoryTest {
         assertEquals(listOf("logout"), f.delegate.calls)
     }
 
+    @Test fun restoreMapsNetworkFailureAfterCleanupAndPropagatesCancellation() = runTest {
+        val f = Fixture()
+        val repository = f.repository()
+        f.local.restoreFailure = FinanceTransportFailure(kotlinx.io.IOException("synthetic"))
+        assertEquals("network_unavailable", assertFailsWith<DomainFailure> { repository.restoreSession() }.code)
+        assertEquals(1, f.local.closes)
+        f.local.restoreFailure = CancellationException("cancelled")
+        assertSame(f.local.restoreFailure, assertFailsWith<CancellationException> { repository.restoreSession() })
+        assertEquals(2, f.local.closes)
+    }
+
     @Test fun aFailedRestoreRecordsNoIdentityAndCannotAuthorizeDeletion() = runTest {
         val f = Fixture(); f.seedScopes()
         f.local.restoreFailure = IllegalStateException("offline")
         val repository = f.repository()
-        assertFailsWith<IllegalStateException> { repository.restoreSession() }
+        assertSame(f.local.restoreFailure, assertFailsWith<DomainFailure> { repository.restoreSession() }.cause)
         assertEquals(1, f.local.closes)
         assertFalse(repository.ledgerSessionReady.first())
         repository.logout()

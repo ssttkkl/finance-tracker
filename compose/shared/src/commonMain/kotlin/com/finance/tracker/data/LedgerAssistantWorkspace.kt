@@ -1,5 +1,6 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.LedgerAssistantToolStatus
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.domain.CashAmount
 import com.finance.tracker.client.ClientOperationFailure

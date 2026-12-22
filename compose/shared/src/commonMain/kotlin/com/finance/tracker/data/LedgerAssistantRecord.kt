@@ -1,5 +1,8 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.validateAssistantCounterpartyAccount
+import com.finance.tracker.domain.assistantOrdinaryFields
+import com.finance.tracker.domain.assistantTransferFields
 import com.finance.tracker.business.domain.CashAmount
 import com.finance.tracker.client.ClientPendingCommand
 import com.finance.tracker.client.NewCashTransfer
@@ -10,11 +13,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.time.Instant
 
-internal val assistantOrdinaryFields = setOf(
-    "account_id", "currency", "record_subtype", "category_id", "counterparty",
-    "counterparty_account", "counterparty_account_attrs",
-)
-internal val assistantTransferFields = setOf("from_account_id", "from_currency", "to_account_id", "to_currency", "to_amount")
 private val commonFields = setOf("record_type", "amount", "occurred_at", "note")
 private val supportedAccountAttributes = setOf("full", "tail", "masked", "reconstructed")
 
@@ -32,18 +30,6 @@ private fun assistantMagnitude(field: String, positive: Boolean): String {
 
 internal fun assistantAccountAttributes(fields: JsonObject): List<String>? =
     fields.assistantRecordField("counterparty_account_attrs")?.split(',')
-
-internal fun validateAssistantCounterpartyAccount(account: String?, format: List<String>): Boolean {
-    val text = account.orEmpty().trim()
-    if (text.isEmpty()) return format.isEmpty()
-    val masked = '*' in text || '＊' in text
-    return when (format.singleOrNull()) {
-        "tail" -> text.length == 4 && text.all { it in '0'..'9' }
-        "masked" -> masked
-        "full" -> !masked && (text.length > 4 || text.any { it !in '0'..'9' })
-        else -> false
-    }
-}
 
 internal fun assistantProposalAccounts(fields: JsonObject): List<Pair<String, String?>> {
     val kind = fields.requiredAssistantField("record_type")

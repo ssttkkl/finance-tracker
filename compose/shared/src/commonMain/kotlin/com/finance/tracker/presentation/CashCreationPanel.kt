@@ -221,9 +221,9 @@ internal fun CashCreationPanel(state: CashCreationState, accounts: List<Account>
 
 @Composable
 internal fun CashTransferCreationFields(input: CashTransferInput, accounts: List<Account>, sizeClass: WindowSizeClass,
-    busy: Boolean, transferError: String? = null, assistantTimeZone: String? = null, onChange: (CashTransferInput) -> Unit) {
+    busy: Boolean, transferError: String? = null, assistantTimeZone: String? = null,
+    semanticPrefix: String = "cash.create", onChange: (CashTransferInput) -> Unit) {
     val assistantForm = assistantTimeZone != null
-    val semanticPrefix = if (assistantForm) "assistant.draft" else "cash.create"
     val choices = listOf("" to localizedText("display_not_provided")) + accounts.filter { it.active }.map { it.id.toString() to it.name }
     val transferRequester = remember { BringIntoViewRequester() }
     LaunchedEffect(transferError) { if (transferError != null) transferRequester.bringIntoView() }

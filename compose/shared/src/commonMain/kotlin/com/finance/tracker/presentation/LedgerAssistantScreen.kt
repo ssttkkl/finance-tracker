@@ -1,5 +1,6 @@
 package com.finance.tracker.presentation
 
+import com.finance.tracker.domain.*
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -92,7 +93,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.finance.tracker.client.LedgerAssistantDeliveryStatus
-import com.finance.tracker.core.CashMaintenanceRecoveryStore
 import com.finance.tracker.core.WindowSizeClass
 import com.finance.tracker.core.PlatformModalEscapeHandler
 import com.finance.tracker.core.LocalFinanceColorRoles
@@ -100,10 +100,6 @@ import com.finance.tracker.core.isWebPlatform
 import com.finance.tracker.core.DiagnosticLogger
 import com.finance.tracker.core.DiagnosticAction
 import com.finance.tracker.core.DiagnosticFeature
-import com.finance.tracker.data.toDomain
-import com.finance.tracker.domain.Account
-import com.finance.tracker.domain.CashCategory
-import com.finance.tracker.domain.LedgerOptions
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -113,33 +109,19 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.paneTitle
-import com.finance.tracker.data.LedgerAssistantConversation
-import com.finance.tracker.data.LedgerAssistantDraft
-import com.finance.tracker.data.LedgerAssistantFile
-import com.finance.tracker.data.LedgerAssistantMessage
-import com.finance.tracker.data.LedgerAssistantToolStatus
-import com.finance.tracker.data.LedgerAssistantToolTrace
-import com.finance.tracker.data.FinanceTransportFailure
-import com.finance.tracker.data.LedgerAssistantWorkspace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 internal class LedgerAssistantUi(
     private val scope: CoroutineScope,
     private val diagnostics: DiagnosticLogger,
     private val selectedConversationId: () -> String?,
     private val captureConversationPublisher: () -> ((String) -> Unit),
-    private val open: suspend () -> LedgerAssistantWorkspace,
+    private val open: suspend () -> AssistantSession,
 ) {
-    var conversations by mutableStateOf<List<LedgerAssistantConversation>>(emptyList())
+    var conversations by mutableStateOf<List<AssistantConversation>>(emptyList())
         private set
     val selectedId: String? get() = selectedConversationId()
     var busy by mutableStateOf(false)
@@ -160,8 +142,8 @@ internal class LedgerAssistantUi(
     var options by mutableStateOf(LedgerOptions())
         private set
 
-    private var workspace: LedgerAssistantWorkspace? = null
-    val current: LedgerAssistantConversation? get() = conversations.firstOrNull { it.id == selectedId }
+    private var workspace: AssistantSession? = null
+    val current: AssistantConversation? get() = conversations.firstOrNull { it.id == selectedId }
 
     private val deletedHistory = mutableSetOf<String>()
     private var historyWriteId by mutableStateOf<String?>(null)
@@ -173,7 +155,7 @@ internal class LedgerAssistantUi(
     var historyDeleteBlocked by mutableStateOf(false)
         private set
 
-    suspend fun readAttachment(id: String, file: LedgerAssistantFile) = workspace?.readAttachment(id, file.id)
+    suspend fun readAttachment(id: String, file: AssistantFile) = workspace?.readAttachment(id, file.id)
 
     suspend fun purgeExpiredSkillFiles() {
         try {
@@ -185,7 +167,7 @@ internal class LedgerAssistantUi(
         }
     }
 
-    fun canDeleteHistory(conversation: LedgerAssistantConversation): Boolean =
+    fun canDeleteHistory(conversation: AssistantConversation): Boolean =
         conversation.id != historyWriteId && !conversation.hasUnresolvedWrite
 
     var historyFocusFallback: (() -> Boolean)? = null
@@ -221,7 +203,7 @@ internal class LedgerAssistantUi(
         }
     }
 
-    private fun updateHistory(action: suspend (LedgerAssistantWorkspace) -> Unit) {
+    private fun updateHistory(action: suspend (AssistantSession) -> Unit) {
         val bound = workspace ?: return
         if (historyActionPending) return
         historyActionPending = true
@@ -243,10 +225,9 @@ internal class LedgerAssistantUi(
         workspace = bound
         canWrite = bound.canWrite
         val catalog = bound.draftCatalog()
-        accounts = catalog.accounts.map { Account(it.id, it.name, it.type, it.active, it.currencies) }
-        categories = catalog.categories.toDomain().items
-        val ledgerOptions = catalog.options.toDomain()
-        options = ledgerOptions.copy(recordTypes = ledgerOptions.recordTypes.filter { it.value in setOf("consumption", "income") })
+        accounts = catalog.accounts
+        categories = catalog.categories
+        options = catalog.options
         conversations = bound.load().filterNot { it.id in deletedHistory }
         ready = true
     }
@@ -257,7 +238,7 @@ internal class LedgerAssistantUi(
 
     fun send(text: String, onSaved: () -> Unit = {}) {
         val selected = current
-        if (selected != null && confirmingId == selected.id && selected.draft?.command?.receipt == null) {
+        if (selected != null && confirmingId == selected.id && selected.hasUnresolvedWrite) {
             val bound = checkNotNull(workspace)
             scope.launch {
                 try {
@@ -274,7 +255,7 @@ internal class LedgerAssistantUi(
         val publishConversation = if (selectedId == null) captureConversationPublisher() else null
         run {
             val bound = checkNotNull(workspace)
-            val id = selectedId ?: bound.create().id
+            val id = selectedId ?: bound.create()
             var published = false
             accept(bound.send(id, text) {
                 accept(it)
@@ -291,7 +272,7 @@ internal class LedgerAssistantUi(
         accept(checkNotNull(workspace).retry(id, messageId, ::accept))
     }
 
-    fun confirm(id: String, callId: String, fields: JsonObject, mounted: () -> Boolean) {
+    fun confirm(id: String, callId: String, fields: Map<String, String>, mounted: () -> Boolean) {
         val bound = workspace ?: return
         val draft = current?.takeIf { it.id == id }?.draft?.takeIf { it.localId == callId } ?: return
         val editRevision = maxOf(lastEditRevision, draft.editRevision)
@@ -312,7 +293,7 @@ internal class LedgerAssistantUi(
 
     private var lastEditRevision = 0L
 
-    fun edit(id: String, callId: String, fields: JsonObject, mounted: () -> Boolean) {
+    fun edit(id: String, callId: String, fields: Map<String, String>, mounted: () -> Boolean) {
         val bound = workspace ?: return
         val draft = current?.takeIf { it.id == id }?.draft?.takeIf { it.localId == callId } ?: return
         val revision = maxOf(lastEditRevision, draft.editRevision) + 1
@@ -344,15 +325,14 @@ internal class LedgerAssistantUi(
         }
     }
 
-    private fun accept(conversation: LedgerAssistantConversation) {
+    private fun accept(conversation: AssistantConversation) {
         if (conversation.id in deletedHistory || conversations.any { it.id == conversation.id && it.revision > conversation.revision }) return
         conversations = listOf(conversation) + conversations.filterNot { it.id == conversation.id }
     }
 
     private fun report(failure: Exception) {
         failureMessage = when {
-            failure is FinanceTransportFailure || failure is com.finance.tracker.client.ClientNetworkUnavailable ||
-                failure is com.finance.tracker.domain.DomainFailure && failure.code == "network_unavailable" -> "copy_e0a1c9fd69"
+            failure is DomainFailure && failure.code == "network_unavailable" -> "copy_e0a1c9fd69"
             else -> "assistant_unavailable"
         }
         diagnostics.record(DiagnosticFeature.LEDGER_ASSISTANT, DiagnosticAction.UPDATE, null, null, failure::class.simpleName)
@@ -382,10 +362,10 @@ internal class LedgerAssistantUi(
 }
 
 internal fun assistantMessageRows(
-    messages: List<LedgerAssistantMessage>,
+    messages: List<AssistantMessage>,
     deferLatestFiles: Boolean = false,
-): List<List<LedgerAssistantMessage>> = buildList {
-    val files = mutableListOf<LedgerAssistantMessage>()
+): List<List<AssistantMessage>> = buildList {
+    val files = mutableListOf<AssistantMessage>()
     fun finishTurn() {
         if (files.isEmpty()) return
         if (isEmpty()) add(files.toList()) else this[lastIndex] = last() + files
@@ -393,7 +373,7 @@ internal fun assistantMessageRows(
     }
     messages.forEach { item ->
         if (item.delivery != null) finishTurn()
-        item.attachment?.let { files.add(LedgerAssistantMessage(attachment = it)) }
+        item.attachment?.let { files.add(AssistantMessage(attachment = it)) }
         val message = if (item.attachment == null) item else item.copy(attachment = null)
         if (message.delivery == null && message.reply == null &&
             message.toolTrace == null && message.confirmation == null) return@forEach
@@ -443,7 +423,7 @@ internal fun LedgerAssistantScreen(
     val visibleReply = hasPreview || currentMessages.drop(lastInput + 1).any { !it.reply.isNullOrBlank() || it.attachment != null }
     val awaitingReply = lastDelivery?.status == LedgerAssistantDeliveryStatus.SENDING
     val replyInterrupted = visibleReply && (lastDelivery?.status == LedgerAssistantDeliveryStatus.NOT_DELIVERED ||
-        (hasPreview && current?.draft?.command?.receipt != null && ui?.busy == false))
+        (hasPreview && current.draft?.writeState == AssistantWriteState.SAVED && !ui.busy))
 
     var input by remember(current?.id) { mutableStateOf("") }
     var toolSheet by remember(current?.id) { mutableStateOf<AssistantToolSelection?>(null) }
@@ -482,9 +462,7 @@ internal fun LedgerAssistantScreen(
         previousMessageCount = messageCount
         followNextUpdate = false
     }
-    val pendingCommand = current?.draft?.command
-    val canQueue = current != null && ui?.confirmingId == current.id &&
-        pendingCommand != null && pendingCommand.receipt == null
+    val canQueue = current != null && ui.confirmingId == current.id && current.hasUnresolvedWrite
     val canSend = ui?.ready == true && (!ui.busy || canQueue) && connection.canSubmit &&
         current?.messages?.none {
             it.delivery?.status in setOf(LedgerAssistantDeliveryStatus.NOT_DELIVERED, LedgerAssistantDeliveryStatus.WAITING_FOR_RECORD)
@@ -590,13 +568,13 @@ internal fun LedgerAssistantScreen(
                                         AssistantDraftCard(
                                             draft, ui.accounts, ui.categories, ui.options, sizeClass,
                                             busy = ui.busy,
-                                            submitting = currentDraft && ui.confirmingId == current.id && draft.command?.receipt == null,
+                                            submitting = currentDraft && ui.confirmingId == current.id && draft.writeState == AssistantWriteState.PENDING,
                                             canEdit = currentDraft && ui.canWrite,
                                             canConfirm = connection.canSubmit,
                                             onEdit = { fields, mounted -> ui.edit(current.id, draft.localId, fields, mounted) },
                                             onConfirm = { fields, mounted -> ui.confirm(current.id, draft.localId, fields, mounted) },
                                             onCancel = { mounted -> ui.cancelDraft(current.id, draft.localId, mounted) },
-                                            onRecover = if (currentDraft && draft.command != null) ({ ui.recoverWrite(current.id) }) else null,
+                                            onRecover = if (currentDraft && draft.writeState != AssistantWriteState.NOT_SUBMITTED) ({ ui.recoverWrite(current.id) }) else null,
                                         )
                                     }
                                     item.attachment?.let { file -> AssistantAttachmentCard(file) { ui.readAttachment(current.id, file) } }
@@ -728,17 +706,22 @@ private fun AssistantRetryStatus(label: String, modifier: Modifier, enabled: Boo
     }
 }
 
-private fun formatAssistantToolData(data: JsonElement, indent: String = ""): String = when (data) {
-    is JsonObject -> if (data.isEmpty()) "$indent{}" else data.entries.joinToString("\n") { (name, value) ->
-        "$indent$name" + if (value is JsonPrimitive) "  ${value.content}" else "\n" + formatAssistantToolData(value, "$indent  ")
+private fun formatAssistantToolData(data: StructuredValue, indent: String = ""): String = when (data) {
+    is StructuredObject -> if (data.fields.isEmpty()) "$indent{}" else data.fields.entries.joinToString("\n") { (name, value) ->
+        "$indent$name" + if (value is StructuredObject || value is StructuredArray) {
+            "\n" + formatAssistantToolData(value, "$indent  ")
+        } else "  " + formatAssistantToolData(value)
     }
-    is JsonArray -> if (data.isEmpty()) "$indent[]" else data.mapIndexed { index, value ->
+    is StructuredArray -> if (data.values.isEmpty()) "$indent[]" else data.values.mapIndexed { index, value ->
         "$indent[${index + 1}]\n" + formatAssistantToolData(value, "$indent  ")
     }.joinToString("\n")
-    is JsonPrimitive -> "$indent${data.content}"
+    is StructuredText -> "$indent${data.value}"
+    is StructuredNumber -> "$indent${data.value}"
+    is StructuredBoolean -> "$indent${data.value}"
+    StructuredNull -> "${indent}null"
 }
 
-private data class AssistantToolSelection(val trace: LedgerAssistantToolTrace, val focusRequester: FocusRequester)
+private data class AssistantToolSelection(val trace: AssistantToolTrace, val focusRequester: FocusRequester)
 
 @Composable
 private fun assistantToolLabel(tool: String) = localizedText(when (tool) {
@@ -761,7 +744,7 @@ private fun assistantToolStatus(status: LedgerAssistantToolStatus) = localizedTe
 })
 
 @Composable
-private fun AssistantToolSummary(trace: LedgerAssistantToolTrace, onOpen: (FocusRequester) -> Unit) {
+private fun AssistantToolSummary(trace: AssistantToolTrace, onOpen: (FocusRequester) -> Unit) {
     val restoreFocus = remember { FocusRequester() }
     val label = assistantToolLabel(trace.tool)
     val status = assistantToolStatus(trace.status)
@@ -797,7 +780,7 @@ private fun AssistantToolSummary(trace: LedgerAssistantToolTrace, onOpen: (Focus
 }
 
 @Composable
-private fun AssistantToolSheet(trace: LedgerAssistantToolTrace, onDismiss: () -> Unit) {
+private fun AssistantToolSheet(trace: AssistantToolTrace, onDismiss: () -> Unit) {
     val label = assistantToolLabel(trace.tool)
     val status = assistantToolStatus(trace.status)
     AssistantBottomSheet(label, "assistant.tool.sheet", "assistant.tool.close", localizedText("assistant_close_tool"), onDismiss) {
@@ -909,7 +892,7 @@ internal fun AssistantBottomSheet(
 }
 
 @Composable
-private fun AssistantToolSheetContent(trace: LedgerAssistantToolTrace, status: String) {
+private fun AssistantToolSheetContent(trace: AssistantToolTrace, status: String) {
     Column(
         Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp)
             .testTag("assistant.tool.detail"),

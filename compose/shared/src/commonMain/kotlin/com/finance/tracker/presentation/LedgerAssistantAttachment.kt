@@ -29,8 +29,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.finance.tracker.core.LocalFinanceColorRoles
 import com.finance.tracker.core.getLocalDateForInstant
-import com.finance.tracker.data.LedgerAssistantFile
-import com.finance.tracker.data.LedgerAssistantFileContent
+import com.finance.tracker.domain.AssistantFile
+import com.finance.tracker.domain.AssistantFileContent
 import com.finance.tracker.resources.Res
 import com.finance.tracker.resources.ic_description
 import com.finance.tracker.resources.ic_file_download
@@ -43,8 +43,8 @@ import kotlin.time.Instant
 
 @Composable
 internal fun AssistantAttachmentCard(
-    file: LedgerAssistantFile,
-    read: suspend () -> LedgerAssistantFileContent?,
+    file: AssistantFile,
+    read: suspend () -> AssistantFileContent?,
 ) {
     val foreground = rememberPageVisible()
     val scope = rememberCoroutineScope()
@@ -121,4 +121,4 @@ internal fun AssistantAttachmentCard(
 }
 
 @Composable
-internal expect fun rememberAssistantAttachmentExporter(onError: () -> Unit): (LedgerAssistantFileContent) -> Unit
+internal expect fun rememberAssistantAttachmentExporter(onError: () -> Unit): (AssistantFileContent) -> Unit

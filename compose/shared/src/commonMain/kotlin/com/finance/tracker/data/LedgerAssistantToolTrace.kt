@@ -1,14 +1,14 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.LedgerAssistantToolStatus
+import com.finance.tracker.domain.assistantOrdinaryFields
+import com.finance.tracker.domain.assistantTransferFields
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-
-@Serializable
-internal enum class LedgerAssistantToolStatus { RUNNING, INTERRUPTED, COMPLETED, FAILED, WAITING, SUBMITTING, CANCELLED, SAVED }
 
 @Serializable
 internal data class LedgerAssistantToolTrace(

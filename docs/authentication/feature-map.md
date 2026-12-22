@@ -17,7 +17,7 @@
 
 **失败与恢复：** 认证失败保留表单，可修改输入或重试。
 
-登录、注册或切换工作区后，客户端用当前会话在线读取账本。输入错误的密码不会撤销原令牌。旧会话失效时只清理该会话的数据，保留新会话的未决记账操作。最后一个会话清空后再删除共享密钥。验证范围见[在线客户端任务](../../openspec/changes/compose-online-client/tasks.md)。
+登录、注册或切换工作区后，客户端用当前会话在线读取账本。输入错误的密码不会撤销原令牌。[会话仓库](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/SessionCacheRepository.kt)将请求失败的原因交给登录页，网络请求无法发出时显示“网络异常”。旧会话失效时只清理该会话的数据，保留新会话的未决记账操作。最后一个会话清空后再删除共享密钥。验证范围见[在线客户端任务](../../openspec/changes/compose-online-client/tasks.md)。
 
 ### 实现与验证证据
 

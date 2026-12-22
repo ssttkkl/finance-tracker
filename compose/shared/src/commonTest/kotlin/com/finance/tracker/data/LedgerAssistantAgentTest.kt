@@ -1,5 +1,6 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.LedgerAssistantToolStatus
 import ai.koog.agents.core.tools.ToolDescriptor
 import ai.koog.prompt.Prompt
 import ai.koog.prompt.executor.model.PromptExecutor

@@ -5,7 +5,10 @@ import com.finance.tracker.core.DiagnosticLogger
 import com.finance.tracker.core.createDiagnosticLogger
 import com.finance.tracker.core.NoOpDiagnosticLogger
 import com.finance.tracker.data.onlineImportRepository
-import com.finance.tracker.data.LedgerAssistantWorkspace
+import com.finance.tracker.data.PlatformCashImportFileSource
+import com.finance.tracker.domain.AssistantSession
+import com.finance.tracker.domain.BoundedFileSource
+import io.github.vinceglb.filekit.PlatformFile
 import com.finance.tracker.domain.Session
 import com.finance.tracker.data.DemoCashImportLifecycleRepository
 import com.finance.tracker.domain.CashImportLifecycleRepository
@@ -32,6 +35,8 @@ import com.finance.tracker.domain.FinanceRepository
 import com.finance.tracker.domain.FileSource
 import com.finance.tracker.domain.SessionRepository
 
+internal val importFileSource: (PlatformFile) -> BoundedFileSource = ::PlatformCashImportFileSource
+
 data class FinanceTrackerGraph(
     val apiClient: FinanceApiClient?,
     val sessionRepository: SessionRepository,
@@ -42,10 +47,10 @@ data class FinanceTrackerGraph(
     val diagnosticLogger: DiagnosticLogger,
     val demoStatement: FileSource? = null,
 ) {
-    internal var assistantWorkspace: (suspend (Session) -> LedgerAssistantWorkspace)? = null
+    internal var assistantWorkspace: (suspend (Session) -> AssistantSession)? = null
         private set
 
-    internal fun withAssistant(open: suspend (Session) -> LedgerAssistantWorkspace): FinanceTrackerGraph =
+    internal fun withAssistant(open: suspend (Session) -> AssistantSession): FinanceTrackerGraph =
         apply { assistantWorkspace = open }
 }
 

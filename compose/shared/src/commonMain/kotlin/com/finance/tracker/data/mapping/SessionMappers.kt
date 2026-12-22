@@ -2,6 +2,7 @@ package com.finance.tracker.data
 
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
+import kotlinx.coroutines.CancellationException
 
 fun Role.toDomain(): WorkspaceRole = WorkspaceRole.valueOf(name)
 
@@ -61,10 +62,19 @@ fun Throwable.toDomainFailure(): DomainFailure {
         return DomainFailure(code, status ?: 0, FailureCategory.RECOVERABLE, receiptId = api?.receiptId,
             commitState = commitState, diagnostic = api?.diagnostic, cause = this)
     }
-    val isNetworkFailure = this is io.ktor.utils.io.errors.IOException || this is io.ktor.client.plugins.HttpRequestTimeoutException
+    val isNetworkFailure = this is com.finance.tracker.client.ClientNetworkUnavailable ||
+        this is io.ktor.utils.io.errors.IOException || this is io.ktor.client.plugins.HttpRequestTimeoutException
     return if (isNetworkFailure) {
         DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE, cause = this)
     } else {
         DomainFailure("unknown_error", 0, FailureCategory.UNKNOWN, cause = this)
     }
+}
+
+internal suspend fun <T> domainCall(operation: suspend () -> T): T = try {
+    operation()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (failure: Exception) {
+    throw failure.toDomainFailure()
 }

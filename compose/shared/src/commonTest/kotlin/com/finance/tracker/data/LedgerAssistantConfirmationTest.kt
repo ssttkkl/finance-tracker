@@ -1,5 +1,11 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.AssistantConversation
+import com.finance.tracker.business.contracts.CashMutationReceiptDto
+import com.finance.tracker.domain.AssistantWriteState
+import com.finance.tracker.client.ClientPendingCommand
+import com.finance.tracker.domain.LedgerAssistantToolStatus
+import com.finance.tracker.domain.validateAssistantCounterpartyAccount
 import com.finance.tracker.business.contracts.AccountReferenceDto
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -11,6 +17,38 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LedgerAssistantConfirmationTest {
+    @Test fun viewExposesPendingWriteWithoutChangingTheStoredConversation() {
+        val card = LedgerAssistantDraft("local", "call", JsonObject(mapOf("note" to JsonPrimitive("private"))))
+        val chat = LedgerAssistantConversation("chat", "now").withConfirmation(card)
+        assertEquals(AssistantWriteState.NOT_SUBMITTED, chat.toDomain().draft?.writeState)
+        val command = ClientPendingCommand("key", "cash_create_manual", "/", "body", listOf("1"))
+        val pending = chat.withConfirmation(card.copy(command = command))
+        val stored = Json.encodeToString(pending)
+        val display = pending.toDomain()
+        assertTrue(display.hasUnresolvedWrite)
+        assertEquals(AssistantWriteState.PENDING, display.messages.single().confirmation?.writeState)
+        assertEquals("private", display.draft?.fields?.get("note"))
+        assertEquals(stored, Json.encodeToString(pending))
+        assertTrue("display" !in stored && "private" !in display.messages.toString())
+        assertTrue(Json.decodeFromString<LedgerAssistantConversation>(stored).toDomain().hasUnresolvedWrite)
+
+        val receipt = CashMutationReceiptDto(
+            receiptId = "receipt", operationKind = command.kind, committed = true,
+            createdAt = "2026-10-10T00:00:00Z", ledgerSeq = "1", status = "success", retainedTransactionId = "2",
+        )
+        fun restored(result: CashMutationReceiptDto): AssistantConversation {
+            val saved = card.copy(command = command.copy(storedReceipt = result))
+            val encoded = Json.encodeToString(pending.withConfirmation(saved))
+            return Json.decodeFromString<LedgerAssistantConversation>(encoded).toDomain()
+        }
+        val success = restored(receipt)
+        assertEquals(AssistantWriteState.SAVED, success.draft?.writeState)
+        assertTrue(!success.hasUnresolvedWrite)
+        val conflict = restored(receipt.copy(committed = false))
+        assertEquals(AssistantWriteState.PENDING, conflict.draft?.writeState)
+        assertTrue(conflict.hasUnresolvedWrite)
+    }
+
     @Test fun topLevelDraftIsNotAnAuthorizedConversation() {
         assertFailsWith<kotlinx.serialization.SerializationException> {
             Json.decodeFromString<LedgerAssistantConversation>(

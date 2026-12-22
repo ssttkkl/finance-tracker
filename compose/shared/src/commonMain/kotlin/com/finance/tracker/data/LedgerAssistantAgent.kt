@@ -1,5 +1,6 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.LedgerAssistantToolStatus
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.execution.path
 import ai.koog.agents.core.dsl.builder.node

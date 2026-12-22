@@ -1,5 +1,6 @@
 package com.finance.tracker.presentation
 
+import com.finance.tracker.core.assistantMarkdownWebUrl
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue

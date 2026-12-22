@@ -1,7 +1,7 @@
 package com.finance.tracker.app
 
 import com.finance.tracker.core.*
-import com.finance.tracker.data.PlatformCashImportFileSource
+import com.finance.tracker.domain.AssistantConversation
 import com.finance.tracker.domain.*
 import com.finance.tracker.presentation.*
 import com.finance.tracker.resources.Res
@@ -431,7 +431,7 @@ private fun LedgerAssistantNavigation(
     }
     assistant.conversations
         .filter { !it.historyTitle.isNullOrEmpty() }
-        .sortedWith(compareByDescending<com.finance.tracker.data.LedgerAssistantConversation> { it.pinned }
+        .sortedWith(compareByDescending<AssistantConversation> { it.pinned }
             .thenByDescending { kotlin.time.Instant.parse(it.updatedAt) }.thenByDescending { it.id })
         .forEach { conversation ->
             key(conversation.id) {
@@ -1157,7 +1157,7 @@ internal fun DestinationScaffold(
         CashImportTaskScreen(state.cashImportRepository, state.financeRepository,
             importTask, accounts, state.session.activeWorkspaceId.orEmpty(),
             state.sizeClass, canWrite, state.registerImportExit, state.onCloseSecondaryPage, state.onImportDone,
-            state.onReviewImportPending, ::PlatformCashImportFileSource, state.demoStatement)
+            state.onReviewImportPending, importFileSource, state.demoStatement)
     }
 }
 
