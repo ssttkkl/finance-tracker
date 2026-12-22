@@ -966,10 +966,13 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
             let provider = document
                 .source_type
                 .ok_or_else(|| FtError::internal("import_source_invalid"))?;
-            let owner = line
-                .parts
-                .first()
-                .and_then(|part| data.scan.groups[part.group].identifier.as_deref());
+            let owner = if provider.is_bank() {
+                line.parts
+                    .first()
+                    .and_then(|part| data.scan.groups[part.group].identifier.as_deref())
+            } else {
+                document.owner.as_deref()
+            };
             planned.metadata = Some(ft_import::effects::initial(
                 provider,
                 &document.rows[line.row],

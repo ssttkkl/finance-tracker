@@ -89,7 +89,8 @@ pub fn source_note(source: &str, fields: &Fields) -> String {
     .unwrap_or_default()
 }
 
-const IDENTITY: [&str; 4] = [
+const IDENTITY: [&str; 5] = [
+    "platform_scope",
     "_source_account_identifier",
     "file_account_key",
     "card_number",
@@ -148,13 +149,20 @@ pub fn explain(
     explain_with_identity(source, fields, amount, metadata)
 }
 
-fn bank_identity(source: SourceType, owner: Option<&str>) -> Metadata {
+fn source_identity(source: SourceType, owner: Option<&str>) -> Metadata {
     let mut identity = Metadata::new();
     let bank = match source {
         SourceType::IcbcCredit => "工商银行信用卡",
         SourceType::IcbcDebit => "工商银行借记卡",
         SourceType::CcbDebit => "建设银行",
-        SourceType::Wechat | SourceType::Alipay => return identity,
+        SourceType::Wechat | SourceType::Alipay => {
+            // 只用账单头区分订单证据的来源，不改变跨文件交易身份。
+            if let Some(owner) = owner.filter(|s| !s.is_empty()) {
+                let scope = ft_core::json::canonical_digest(&serde_json::json!([source, owner]));
+                put(&mut identity, "platform_scope", &scope);
+            }
+            return identity;
+        }
     };
     let mut label = bank.to_owned();
     if let Some(account) = owner.and_then(crate::funding::card_number) {
@@ -185,7 +193,7 @@ pub fn initial(
         source.as_str(),
         &fields,
         Some(&amount),
-        bank_identity(source, owner),
+        source_identity(source, owner),
     );
     serde_json::value::to_raw_value(&metadata).map_err(|_| invalid())
 }

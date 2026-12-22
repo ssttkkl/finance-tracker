@@ -13,6 +13,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 mod decision;
+mod orders;
 mod transfers;
 pub use decision::decide;
 pub(crate) use decision::{merge, set_state};
@@ -21,6 +22,7 @@ struct Side {
     part: Part,
     source: String,
     record_id: String,
+    order: Option<orders::Order>,
     revision: i64,
     account_number: String,
     account_attrs: String,
@@ -35,7 +37,7 @@ const REFUND_WINDOW: i64 = 30 * DAY;
 const ELIGIBLE: &str = "SELECT CAST(t.id AS BIGINT), t.row_revision, t.record_type, t.record_subtype,
     CAST(t.amount AS TEXT), t.counterparty, CAST(t.occurred_at AS TEXT),
     CAST(c.id AS BIGINT), CAST(c.account_id AS BIGINT), c.currency, CAST(c.amount AS TEXT), t.source_type,
-      CASE WHEN t.record_type='refund' THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
+      CASE WHEN t.source_type IN ('wechat','alipay') AND t.record_type IN ('refund','consumption') THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
       t.counterparty_account, CAST(t.counterparty_account_attrs AS TEXT), t.record_id
     FROM cash_transactions t JOIN cash_transaction_components c
       ON c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.ordinal=0
@@ -107,20 +109,22 @@ fn decode(row: Row, update: Option<&Incoming<'_>>) -> FtResult<Option<Side>> {
     {
         return Ok(None);
     }
-    if record_type == "refund"
-        && amount.negative()
-        && !original_expense(
-            source.as_deref().unwrap_or_default(),
-            meta.as_deref().unwrap_or_default(),
-        )
-    {
+    let source = source.unwrap_or_default();
+    let metadata = meta
+        .as_deref()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .transpose()
+        .map_err(|_| FtError::internal("import_source_invalid"))?
+        .unwrap_or_default();
+    if record_type == "refund" && amount.negative() && !original_expense(&source, &metadata) {
         return Ok(None);
     }
     let Ok(occurred) = LedgerTime::parse_stored_text(&time) else {
         return Ok(None);
     };
     Ok(Some(Side {
-        source: source.unwrap_or_default(),
+        order: orders::Order::read(&source, &metadata),
+        source,
         record_id,
         part: Part {
             id,
@@ -140,14 +144,8 @@ fn decode(row: Row, update: Option<&Incoming<'_>>) -> FtResult<Option<Side>> {
 }
 
 // 仅微信明确标记为原支出的负向退款能作为自动发现的消费端。
-fn original_expense(source: &str, raw: &str) -> bool {
-    if source != "wechat" {
-        return false;
-    }
-    let Ok(meta) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return false;
-    };
-    if meta["_wechat_direction"] != "支出" {
+fn original_expense(source: &str, meta: &serde_json::Value) -> bool {
+    if source != "wechat" || meta["_wechat_direction"] != "支出" {
         return false;
     }
     let Some(status) = meta["platform_status"].as_str().map(str::trim) else {
@@ -568,7 +566,7 @@ async fn discover(
         return Ok(Vec::new());
     }
     sides.sort_unstable_by_key(|side| side.part.parent);
-    let ids: Vec<_> = sides.iter().map(|s| s.part.parent).collect();
+    let mut ids: Vec<_> = sides.iter().map(|s| s.part.parent).collect();
     let mut transfers = transfers::Transfers::default();
     let (anchors, mut index) = scan(
         tx,
@@ -580,6 +578,8 @@ async fn discover(
     )
     .await?;
     let mut created = transfers.suggest(tx, workspace).await?;
+    let preferred = orders::preferred(&index);
+    ids.sort_by_key(|id| !preferred.contains_key(id));
     for id in &ids {
         let Some((key, time)) = anchors.get(id) else {
             continue;
@@ -601,7 +601,9 @@ async fn discover(
         };
         let mut candidates = bucket.range((lo, i64::MIN)..=(hi, i64::MAX));
         // 延续单对建议的先后顺序。相同时间只按 ID 稳定排序，不据此自动确认。
-        let candidate = if key.negative {
+        let candidate = if let Some(position) = preferred.get(id) {
+            bucket.get_key_value(position)
+        } else if key.negative {
             candidates.next()
         } else {
             candidates
@@ -780,7 +782,7 @@ mod tests {
         let valid = |status: &str| {
             original_expense(
                 "wechat",
-                &json!({"platform_status":status,"_wechat_direction":"支出"}).to_string(),
+                &json!({"platform_status":status,"_wechat_direction":"支出"}),
             )
         };
         for status in [

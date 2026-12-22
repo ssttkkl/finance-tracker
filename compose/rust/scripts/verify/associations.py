@@ -1101,6 +1101,49 @@ with tempfile.TemporaryDirectory() as temp:
         bill.write_text(header+"\n".join(rows)+"\n")
         cli("import","run",str(bill),"--account-id",chosen)
 
+    # 同商户同额消费，原订单可能比另一笔消费更早。确认导入不代表接受建议。
+    def refund_order(label, first, later, refund, expected, *, sources=None, alipay=False):
+        def upload(suffix, rows, nickname):
+            path = Path(temp) / f"order-{label}-{suffix}.csv"
+            if alipay:
+                header = ((f"支付宝账号：{nickname}\n" if nickname else "") +
+                          "交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注\n")
+            else:
+                header = "微信支付账单明细\n"
+                if nickname:
+                    header += f"微信昵称：[{nickname}]\n"
+                header += "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+            path.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
+            cli("import", "run", str(path), "--account-id", account)
+
+        purchase, method, paid = ("购物", "余额", "交易成功") if alipay else ("商户消费", "零钱", "已支付")
+        expense = f"2026-06-01 08:00:00,{purchase},{label},早,支出,26,{method},{paid},{first},"
+        recent = f"2026-06-02 08:00:00,{purchase},{label},晚,支出,26,{method},{paid},{later},"
+        returned = f"2026-06-03 08:00:00,退款,{label},退,收入,26,{method},退款成功,{refund},"
+        if sources:
+            upload("a", [expense], sources[0])
+            upload("b", [recent, returned], sources[1])
+        else:
+            upload("both", [recent, expense, returned], "test@example.invalid" if alipay else None)
+        actual = sql(f"""SELECT a.note || ':' || r.state FROM transaction_relations r
+            JOIN cash_transactions a ON a.workspace_id=r.workspace_id AND a.id=r.primary_transaction_id
+            JOIN cash_transactions b ON b.workspace_id=r.workspace_id AND b.id=r.secondary_transaction_id
+            WHERE b.counterparty='{label}' AND r.kind='refund_offset' AND r.active""")
+        assert actual == expected + ":draft", (label, actual)
+
+    refund_order("微信原单", "WA1,OA1", "WA2,OA2", "RA1,OA1", "早")
+    refund_order("微信跨批", "WB1,RB1", "WB2,OB2", "RB1,OB1", "早", sources=("甲", "甲"))
+    refund_order("微信异源", "WC1,OC1", "WC2,OC2", "RC1,OC1", "晚", sources=("乙", "甲"))
+    refund_order("微信空号", "WD1,/", "WD2,OD2", "RD1,/", "晚")
+    refund_order("支付宝原单", "PAY01,A1", "PAY02,A2", "PAY01_1,R1", "早", alipay=True)
+    refund_order("支付宝前缀", "PAY03,A3", "PAY04,A4", "PAY031,R2", "晚", alipay=True)
+
+    refund_order("支付宝未知", "PAY05,A5", "PAY06,A6", "PAY05*1,R3", "晚", sources=(None, None), alipay=True)
+    refund_order("支付宝星号", "PAY07,A7", "PAY08,A8", "PAY07*1,R4", "早", alipay=True)
+    refund_order("微信缺来源", "WG1,OG1", "WG2,OG2", "RG1,OG1", "晚", sources=(None, "甲"))
+    refund_order("微信多单", "WE1,OE1", "WE2,OE1", "RE1,OE1", "晚")
+    refund_order("微信多证", "WF1,OF1", "WF2,RF1", "RF1,OF1", "晚")
+
     import_rows("ordinary",[
         "2026-07-01 08:00:00,商户消费,用例甲,点心,支出,39,零钱,已支付,CS1,M1,",
         "2026-07-01 08:01:00,其他收入,用例甲,奖励,收入,39,零钱,已收款,CS2,M2,",
