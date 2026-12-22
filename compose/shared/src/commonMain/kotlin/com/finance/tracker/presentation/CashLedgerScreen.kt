@@ -1318,7 +1318,7 @@ private fun CashDetailedFilters(
         )
     }
     val amountMinFilter: @Composable (Modifier) -> Unit = { fieldModifier ->
-        val invalid = value.amountMin != null && !isExactDecimalString(value.amountMin)
+        val invalid = value.amountMin != null && !isFilterAmount(value.amountMin)
         OutlinedTextField(
             value = value.amountMin.orEmpty(),
             onValueChange = { onChange(value.copy(amountMin = it.ifBlank { null })) },
@@ -1333,7 +1333,7 @@ private fun CashDetailedFilters(
         )
     }
     val amountMaxFilter: @Composable (Modifier) -> Unit = { fieldModifier ->
-        val invalid = value.amountMax != null && !isExactDecimalString(value.amountMax)
+        val invalid = value.amountMax != null && !isFilterAmount(value.amountMax)
         OutlinedTextField(
             value = value.amountMax.orEmpty(),
             onValueChange = { onChange(value.copy(amountMax = it.ifBlank { null })) },
@@ -1476,7 +1476,7 @@ private fun CashDetailedFilters(
             if (!compact) TextButton(onClick = onReset, modifier = Modifier.testTag("ledger.filter.reset")) { Text(localizedText("copy_7b15e5e8e7")) }
             if (!compact) Spacer(Modifier.width(8.dp))
             Button(onClick = onApply,
-                enabled = listOfNotNull(value.amountMin, value.amountMax).all(::isExactDecimalString),
+                enabled = listOfNotNull(value.amountMin, value.amountMax).all(::isFilterAmount),
                 modifier = Modifier.testTag("ledger.filter.apply")) { Text(localizedText("ledger_category_apply")) }
         }
     }

@@ -4,7 +4,8 @@ import { captureBrowserDiagnostics, clickStableComposeTarget, installComposeApiF
 const browserDiagnostics = new WeakMap<import("@playwright/test").Page, BrowserDiagnostics>();
 
 test.beforeEach(({ page }, testInfo) => {
-  const expectedErrorStatuses = testInfo.title.startsWith("viewer 登录遇到不可访问的 URL 工作区") ? [403] : [];
+  const expectedErrorStatuses = testInfo.title.startsWith("viewer 登录遇到不可访问的 URL 工作区") ? [403] :
+    testInfo.title.startsWith("重复注册") ? [409] : [];
   browserDiagnostics.set(page, captureBrowserDiagnostics(page, { expectedErrorStatuses }));
 });
 
@@ -204,6 +205,44 @@ test("Compose 认证页面匹配确认稿的布局、标题与校验", async ({ 
   await backButton.scrollIntoViewIfNeeded();
   await backButton.click({ force: true });
   await expect(page.locator('[id="auth.title"]').last()).toHaveText("登录");
+});
+
+test("重复注册提示直接登录，超长密码不提交", async ({ page }, info) => {
+  await installComposeApiFixtures(page, { seedToken: false, initialSession: null });
+  let submissions = 0;
+  await page.route("**/api/v1/auth/register", async route => {
+    submissions++;
+    await route.fulfill({ status: 409, json: { error: { code: "auth_email_unavailable" } } });
+  });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto("/");
+  await clickStableComposeTarget(page, page.locator('[id="auth.toggle-mode"]:visible').last());
+  await typeIntoComposeInput(page, '[id="auth.email"]', "qa@example.com");
+  const fill = async (value: string) => {
+    for (const id of ["auth.password", "auth.confirm-password"]) {
+      await typeIntoComposeInput(page, `[id="${id}"]`, value, { replace: true, masked: true });
+    }
+  };
+  const submit = page.getByRole("button", { name: "注册", exact: true });
+  await fill("x".repeat(257));
+  await expect(page.locator('[id="auth.password.validation"]').last()).toHaveAttribute("aria-label", "✕ 最多 256 个字符");
+  await clickStableComposeTarget(page, submit);
+  expect(submissions).toBe(0);
+  await fill("Sample-password-123");
+  await typeIntoComposeInput(page, '[id="auth.password"]', "Sample-password-456", { replace: true, masked: true });
+  await clickStableComposeTarget(page, submit);
+  await expect(page.locator('[id="auth.error"]').last()).toContainText("请确认两次输入的密码一致。");
+  expect(submissions).toBe(0);
+  await page.screenshot({ path: info.outputPath("confirmation-focus.png") });
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.insertText("Sample-password-456");
+  await expect(page.locator('[id="auth.confirm-password.validation"]').last()).toHaveAttribute("aria-label", "✓ 两次密码一致");
+  await clickStableComposeTarget(page, submit);
+  await expect(page.locator('[id="auth.error"]').last()).toContainText("该邮箱已注册，请直接登录。");
+  expect(submissions).toBe(1);
+  await page.screenshot({ path: info.outputPath("already-registered.png") });
+  await typeIntoComposeInput(page, '[id="auth.email"]', "another@example.com", { replace: true });
+  await expect(page.locator('[id="auth.error"]:visible')).toHaveCount(0);
 });
 
 test("Compose 注册成功并且请求不包含确认密码", async ({ page }) => {

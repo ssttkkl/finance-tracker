@@ -84,6 +84,8 @@ private fun accessErrorText(code: String): String = when (code) {
     "auth_input_invalid_emailrequired" -> localizedText("copy_a2789a9770")
     "auth_input_invalid_emailinvalid" -> localizedText("copy_dfa5e652bf")
     "auth_input_invalid_passwordrequired" -> localizedText("copy_727bbbf558")
+    "auth_email_unavailable" -> localizedText("auth_email_unavailable")
+    "auth_input_invalid_passwordtoolong" -> localizedText("auth_password_too_long")
     "auth_input_invalid_passwordtooshort" -> localizedText("copy_b806c505de")
     else -> localizedText("copy_4cd657fe7b")
 }

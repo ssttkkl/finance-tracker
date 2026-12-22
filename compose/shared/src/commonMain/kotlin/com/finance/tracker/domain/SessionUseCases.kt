@@ -6,7 +6,7 @@ class RestoreSessionUseCase(private val repository: SessionRepository) {
 
 class AuthenticateUserUseCase(private val repository: SessionRepository) {
     suspend operator fun invoke(email: String, password: String, registering: Boolean): Session {
-        val validation = validateCredentials(email, password)
+        val validation = validateCredentials(email, password, registering)
         if (validation != CredentialValidation.Valid) {
             throw DomainFailure("auth_input_invalid_${validation.name.lowercase()}", 400, FailureCategory.RECOVERABLE)
         }

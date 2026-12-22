@@ -87,6 +87,27 @@
 - [x] 6. 验证。2026-12-22 03:22 CST，比较基线 cdd08562e，HEAD 8094a4880 的银行分组修改未影响共享模型。隔离工作区 :shared:testAndroidHostTest 非投资 885 项通过，:shared:compileKotlinWasmJs 和 :shared:compileKotlinJs 通过。使用同版本本地 SQLCipher，:shared:compileKotlinIosArm64、:shared:compileKotlinIosSimulatorArm64 和 :shared:iosSimulatorArm64Test 的 FinanceModelMapperTest、FinanceApiClientTest、CashMaintenanceApiTest 共 45 项通过。标准 Xcode 26.2 目标仍待安装。
 - [x] 7. 收尾。仅替换测试样例，复核功能地图和协议，无文案、页面、配置或规范变化。不需浏览器或设备交互。可单独回退测试。
 
+## 金额筛选输入
+
+- [x] 1. 思考。C 类。三端表单仅检查十进制格式，超过整数 20 位或小数 18 位仍关闭弹窗。按 cash-ledger-browser 的金额输入边界修复。
+- [x] 2. 计划。仅在金额筛选处校验原文位数，保留原始输入，不改变通用金额或汇总精度。沿用既有错误位置和禁用态，重置只改草稿。
+- [x] 3. 拆分。测试前导零、负数、尾随零、指数、极值及浏览器重置和应用。
+- [x] 4. 构建。Web、Android 和 iOS 使用同一筛选校验。线上保留输入文本，演示账本只对通过校验的金额展开指数。
+- [x] 5. 审查。独立工程、契约、UI 复用及设计复核通过。全零指数上界和非默认条件重开均有测试。按用户明确决定，金额超限时保留原文、就地提示并禁用“应用”。此处不采用通用的点击定位错误，不推广到其他表单。
+- [x] 6. 验证。2026-12-22 10:00 CST，HEAD 与基线 39ac8a259。三端构建和共享测试见注册字段反馈。Chromium 151 在 http://127.0.0.1:29828/w/{id}/ 以 1440×1050 输入 21 位不发请求、20 位应用成功、重置后关闭再开保留原条件。截图 pairqa.mmPMQ 下 filter-too-long.png。
+- [x] 7. 收尾。用户已确认这一版。更新收支与总览地图，没有新配置、命令或通用规则。回退只涉及表单校验和演示数据的金额解析。
+
+## 注册字段反馈
+
+- [x] 1. 思考。C 类。三端共享入口未区分注册与登录密码长度要求，重复邮箱不能定位原因。确认密码不一致时缺少提交后的焦点。
+- [x] 2. 计划。沿用表单级错误位置、注册成功后直接登录和可识别的重复邮箱提示。输入不满足条件时提交按钮灰显，仍可定位首错。
+- [x] 3. 拆分。覆盖长度、登录短密码、注册冲突、清除过期提示和无需再次点击即可修改确认密码。
+- [x] 4. 构建。Web、Android 和 iOS 共用注册表单和输入校验。服务端及工作区路由不变。
+- [x] 5. 审查。独立 5a、5b 与 Hallmark 检查字段、首错焦点、通用错误位置及按钮样式。补齐注册确认密码聚焦与可修复输入的灰显，键盘测试先失败再通过。颜色、文字与错误提示沿用原组件和主题，复审无阻断。
+- [x] 6. 验证。2026-12-22 10:00 CST，HEAD 与基线 39ac8a259。隔离暂存内容联合验证，排除工作区回退、手动关联预览和投资改动。:shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDistribution、:shared:testAndroidHostTest 881 项、:client-operations:jvmTest 31 项通过。iOS 直连同版 SQLCipher，:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 的注册、访问、收支展示与状态、会话、接口、在线导入共 146 项通过。排除投资集成，未运行标准 SwiftPM 和真机交互。
+- [x] 6. 浏览器。Chromium 151 在 http://127.0.0.1:29828/ 检查 320 至 1440 宽布局。390×900 验证密码过长不提交、不一致时定位后键盘直接修正、预期 409 和修改邮箱清除旧错误、成功注册不发送确认密码。截图 pairqa.mmPMQ 下 register-validation-390.png、already-registered.png。首次字体回退加载时截图可能缺字，稳定布局后显示正常。
+- [x] 7. 收尾。用户确认保留重复注册提示，已更新认证规格和功能地图，无新通用规则。无新增权限、命令、持久化或部署配置。可回退表单和本地校验，保留服务端认证边界。
+
 ## 在线收据复查
 
 - [x] 1. 思考。B 类，复核收据数据模型、已用操作键和未决命令，三端共用。

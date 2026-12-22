@@ -33,6 +33,48 @@ async function setupTransfer(request: APIRequestContext, baseURL: string | undef
   return { token, headers, workspace, accounts };
 }
 
+test("金额筛选拒绝超限输入，重置只改草稿", async ({ page, request, baseURL }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  const { token, workspace } = await setupTransfer(request, baseURL);
+  await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
+  const queries: unknown[] = [];
+  page.on("request", req => {
+    if (req.url().endsWith("/cash-ledger/page")) queries.push(req.postDataJSON().filters);
+  });
+  await page.goto(`/w/${workspace}/`);
+  await expect.poll(() => queries.length).toBeGreaterThan(0);
+  const trigger = await stableComposeBounds(page, byId(page, "ledger.more-filters"));
+  // 弹窗销毁后，画布的筛选按钮位置不变，Web 语义节点可能尚未恢复。
+  const openFilters = () => page.mouse.click(trigger.x + trigger.width / 2, trigger.y + trigger.height / 2);
+  await openFilters();
+  const before = queries.length;
+  const field = '[id="ledger.filter.amount-minimum"]';
+  await typeIntoComposeInput(page, field, "9".repeat(21));
+  // Compose Web 的语义节点可能晚于画布更新。实际点击，检查弹窗仍在且没有发起查询。
+  await click(page, "ledger.filter.apply");
+  await expect(byId(page, "ledger.filter.reset")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("filter-too-long.png") });
+  await click(page, "ledger.filter.reset");
+  await expect(byId(page, "ledger.filter.apply")).toBeEnabled();
+  await typeIntoComposeInput(page, field, "9".repeat(20));
+  expect(queries).toHaveLength(before);
+  const applied = page.waitForResponse(r => r.url().endsWith("/cash-ledger/page"));
+  await click(page, "ledger.filter.apply");
+  expect((await applied).status()).toBe(200);
+  expect(queries.at(-1)).toMatchObject({ amount_min: "9".repeat(20) });
+  const count = queries.length;
+  await page.waitForTimeout(350); // 等待对话框退出动画释放画布点击。
+  await openFilters();
+  await expect(byId(page, "ledger.filter.amount-minimum")).toContainText("9".repeat(20));
+  await click(page, "ledger.filter.reset");
+  await expect(byId(page, "ledger.filter.amount-minimum")).toHaveText("");
+  await click(page, "ledger.filter.close");
+  await page.waitForTimeout(350); // 等待对话框退出动画释放画布点击。
+  await openFilters();
+  expect(queries).toHaveLength(count);
+  await expect(byId(page, "ledger.filter.amount-minimum")).toContainText("9".repeat(20));
+});
+
 test("工作区改名后会话刷新仍显示保存反馈", async ({ page, request, baseURL }, info) => {
   await page.setViewportSize({ width: 1440, height: 1050 });
   const { token, workspace } = await setupTransfer(request, baseURL);

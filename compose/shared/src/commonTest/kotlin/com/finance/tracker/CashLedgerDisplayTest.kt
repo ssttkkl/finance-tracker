@@ -13,6 +13,20 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CashLedgerDisplayTest {
+    @Test fun amountFilterChecksTheExpandedDigitsWithoutRounding() {
+        val boundary = "-000" + "9".repeat(20) + "." + "0".repeat(18)
+        for (text in listOf(boundary, "0", "+1", "1e19", "-1.00e-16", "001e-18", "0e999999999999999999")) {
+            assertTrue(isFilterAmount(text), text)
+        }
+        for (text in listOf(boundary + "0", "9".repeat(21), "1e20", "1.00e-17", "0e-19",
+            "0e1000000000000000000", "1e9223372036854775808", "0.1e-9223372036854775808", "1e", "1.2.3", "NaN")) {
+            assertFalse(isFilterAmount(text), text)
+        }
+        assertEquals("-0.00120", filterAmountText("-1.20e-3"))
+        assertEquals("10000000000000000000", filterAmountText("1e19"))
+        assertTrue(isExactDecimalString("9".repeat(40)))
+    }
+
     @Test fun internalTransferIsLabeledAsTransferRatherThanItsMergeState() {
         for (subtype in listOf("ordinary_transfer", "currency_exchange", "credit_repayment")) {
             assertEquals("ledger_quick_transfer", cashProjectionEconomicTypeResourceKey(

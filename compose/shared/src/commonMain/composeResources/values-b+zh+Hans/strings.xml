@@ -9,6 +9,8 @@
     <string name="auth_back_to_login">返回登录</string>
     <string name="auth_email_valid">✓ 邮箱格式正确</string>
     <string name="auth_email_invalid">✕ 邮箱格式不正确</string>
+    <string name="auth_email_unavailable">该邮箱已注册，请直接登录。</string>
+    <string name="auth_password_too_long">✕ 最多 256 个字符</string>
     <string name="auth_password_neutral">至少 12 个字符</string>
     <string name="auth_password_valid">✓ 至少 12 个字符</string>
     <string name="auth_password_invalid">✕ 至少 12 个字符</string>

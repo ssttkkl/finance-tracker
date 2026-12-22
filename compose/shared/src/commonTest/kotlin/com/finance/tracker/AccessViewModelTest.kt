@@ -106,6 +106,12 @@ class AccessViewModelTest {
         } finally { Dispatchers.resetMain() }
     }
 
+    @Test fun loginDoesNotReapplyRegistrationLengthRules() = runTest {
+        val repository = FakeSessionRepository()
+        val login = AuthenticateUserUseCase(repository)
+        assertEquals("workspace-1", login("user@example.com", "short", false).activeWorkspaceId)
+    }
+
     @Test
     fun restoresSessionAndHonorsWorkspaceFromDeepLink() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))

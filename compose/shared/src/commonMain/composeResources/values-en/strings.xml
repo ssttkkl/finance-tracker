@@ -9,6 +9,8 @@
     <string name="auth_back_to_login">Back to sign in</string>
     <string name="auth_email_valid">✓ Email format is valid</string>
     <string name="auth_email_invalid">✕ Enter a valid email address</string>
+    <string name="auth_email_unavailable">This email is already registered. Sign in to continue.</string>
+    <string name="auth_password_too_long">✕ At most 256 characters</string>
     <string name="auth_password_neutral">At least 12 characters</string>
     <string name="auth_password_valid">✓ At least 12 characters</string>
     <string name="auth_password_invalid">✕ At least 12 characters</string>

@@ -1,5 +1,7 @@
 # 现金账本模块
 
+金额筛选支持整数部分最多 20 位、小数部分最多 18 位。超限时保留输入、显示错误并禁用“应用”。重置只修改弹窗中的条件，关闭后仍使用上次应用的筛选。
+
 终端与三端应用使用同一个[收据查询接口](../../compose/rust/crates/ft-server/src/cash/receipts.rs)。终端在[记账、转账、提交编辑](../../compose/rust/crates/ft-cli/src/cash/receipt.rs)和[导入确认](../../compose/rust/crates/ft-cli/src/import_confirmation.rs)时共用这一接口。收到矛盾或不完整的结果时只查询一次原收据。仍不确定时返回原操作 ID，不自动重复提交。
 
 [转账建议](../../compose/rust/crates/ft-server/src/relation/transfers.rs)优先匹配已登记的本人账号。唯一命中时可在 7 天内跨币种匹配。没有可靠归属时只建议转出后 72 小时内同币种等额的合规流水。建议都需要本人确认。
