@@ -423,7 +423,7 @@ export async function installComposeApiFixtures(
       };
       return json(state.session);
     }
-    if ((pathname === "/api/v1/auth/workspace" || pathname === "/api/v1/auth/members") && method === "GET") return json(workspaceMembers());
+    if (pathname === "/api/v1/auth/members" && method === "GET") return json(workspaceMembers());
     if (pathname === "/api/v1/auth/workspace" && method === "PUT") {
       state.workspaceName = String(JSON.parse(body ?? "{}").name ?? state.workspaceName);
       const session = state.session ?? activeSession;

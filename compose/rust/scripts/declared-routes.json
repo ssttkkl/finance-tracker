@@ -55,6 +55,7 @@
   {
    "method": "GET",
    "path": "/api/v1/auth/workspace",
+   "retired": true,
    "source": "FinanceModule.kt"
   },
   {

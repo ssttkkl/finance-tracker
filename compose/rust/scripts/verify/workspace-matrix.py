@@ -53,15 +53,11 @@ def call(label, method, path, token=None, body=None):
     return result
 
 
-def check_member_read_after_logout(credentials, wid, path):
-    # 先通过身份检查，再阻塞成员查询，确保会话正好在读取期间失效。
-    login = call(None, "POST", "login", body=credentials)
-    token = login["token"]
-    call(None, "POST", f"workspaces/{wid}/select", token)
+def read_during_change(token, path, change, *, lock="LOCK TABLE workspaces IN ACCESS EXCLUSIVE MODE"):
     with ThreadPoolExecutor(max_workers=1) as pool, subprocess.Popen(
             ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", url],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as writer:
-        writer.stdin.write("BEGIN; LOCK TABLE workspaces IN ACCESS EXCLUSIVE MODE; SELECT 1;\n")
+        writer.stdin.write(f"BEGIN; {lock}; SELECT 1;\n")
         writer.stdin.flush()
         assert writer.stdout.readline().strip() == "1"
         pending = pool.submit(call, None, "GET", path, token)
@@ -72,17 +68,79 @@ def check_member_read_after_logout(credentials, wid, path):
                     break
                 time.sleep(0.02)
             else:
-                raise AssertionError("未观察到工作区成员读取阻塞")
-            call(None, "POST", "logout", token)
+                raise AssertionError("未观察到工作区读取阻塞")
+            change()
         finally:
             writer.communicate("ROLLBACK;\n", timeout=10)
-        try:
-            pending.result(timeout=10)
-        except urllib.error.HTTPError as error:
-            assert error.code in (401, 403)
-            assert {"members", "items"}.isdisjoint(json.load(error))
+        return pending.result(timeout=10)
+
+
+def check_read_after_logout(credentials, wid, path):
+    token = call(None, "POST", "login", body=credentials)["token"]
+    call(None, "POST", f"workspaces/{wid}/select", token)
+    try:
+        read_during_change(token, path, lambda: call(None, "POST", "logout", token))
+    except urllib.error.HTTPError as error:
+        assert error.code in (401, 403)
+        if path == "session":
+            assert error.code == 401
+        assert {"user", "members", "items", "workspace", "workspaces", "active_workspace_id"}.isdisjoint(json.load(error))
+    else:
+        raise AssertionError(f"退出后仍可读取 {path}")
+
+
+def check_logout_after_snapshot(credentials):
+    token = call(None, "POST", "login", body=credentials)["token"]
+    # 只在临时测试库用视图暂停已取得快照的查询，普通表锁会在取得快照前阻塞。
+    sql("""BEGIN;
+        ALTER TABLE workspaces RENAME TO workspace_fixture;
+        CREATE VIEW workspaces AS SELECT w.* FROM workspace_fixture w, pg_advisory_xact_lock(82351);
+        COMMIT;""")
+    try:
+        read_during_change(token, "session", lambda: call(None, "POST", "logout", token),
+                           lock="DO $$ BEGIN PERFORM pg_advisory_xact_lock(82351); END $$")
+    except urllib.error.HTTPError as error:
+        assert error.code == 401
+        assert {"user", "workspaces", "active_workspace_id"}.isdisjoint(json.load(error))
+    else:
+        raise AssertionError("已退出的会话仍返回查询开始时的工作区")
+    finally:
+        sql("BEGIN; DROP VIEW workspaces; ALTER TABLE workspace_fixture RENAME TO workspaces; COMMIT;")
+
+
+def check_session_expiry(credentials):
+    token = call(None, "POST", "login", body=credentials)["token"]
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    try:
+        if pg:
+            assert sql(f"""UPDATE user_sessions SET expires_at=clock_timestamp()+interval '1 second'
+                           WHERE token_digest='{digest}' RETURNING 1""") == "1"
+            read_during_change(token, "session", lambda: time.sleep(1.1))
         else:
-            raise AssertionError("已登出的会话仍可读取工作区成员")
+            sql(f"UPDATE user_sessions SET expires_at='2001-01-01T00:00:00' WHERE token_digest='{digest}'")
+            call(None, "GET", "session", token)
+    except urllib.error.HTTPError as error:
+        response = json.load(error)
+        assert error.code == 401 and response["error"]["code"] == "auth_session_invalid"
+        assert {"user", "workspaces", "active_workspace_id"}.isdisjoint(response)
+    else:
+        raise AssertionError("已过期的会话仍可读取工作区")
+    finally:
+        call(None, "POST", "logout", token)
+
+
+def check_session_roles(token, wid, user_id):
+    member = f"workspace_id='{wid}' AND user_id='{user_id}'"
+    def downgrade():
+        assert sql(f"UPDATE workspace_memberships SET role='viewer' WHERE {member} RETURNING 1") == "1"
+    def remove():
+        assert sql(f"DELETE FROM workspace_memberships WHERE {member} RETURNING 1") == "1"
+
+    current = read_during_change(token, "session", downgrade)
+    assert current["active_workspace_id"] == wid
+    assert current["workspaces"] == [{"id": wid, "name": "test", "role": "viewer"}]
+    current = read_during_change(token, "session", remove)
+    assert current.get("active_workspace_id") is None and current["workspaces"] == []
 
 
 def check_ledger_read(credentials, wid):
@@ -232,9 +290,11 @@ for i in range(22):
             else:
                 raise AssertionError("已过期邀请仍可使用")
         sql(f"UPDATE workspace_invitations SET expires_at='2099-01-01T00:00:00' WHERE workspace_id='{wid}'")
+        check_session_expiry(body)
         if pg:
-            for member_path in ("members", f"workspaces/{wid}/members"):
-                check_member_read_after_logout(body, wid, member_path)
+            check_logout_after_snapshot(body)
+            for read_path in ("session", "members", f"workspaces/{wid}/members"):
+                check_read_after_logout(body, wid, read_path)
             # 读会话时尚未过期，取得会话锁时已经过期。
             digest = hashlib.sha256(user["token"].encode()).hexdigest()
             with subprocess.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", url],
@@ -294,6 +354,9 @@ COMMIT;
     assert set(changed) == {"workspace","members","user_id","role"}
     assert changed["role"] == "editor" and changed["user_id"] == target
     assert [m["role"] for m in changed["members"] if m["user_id"] == target] == ["editor"]
+    if i == 0 and pg:
+        check_session_roles(guest["token"], wid, target)
+        call(None, "POST", endpoint, token, {"email": guest["user"]["email"], "role": "editor"})
     assert call("remove", "DELETE", path, token) == {"ok": True, "removed": target}
     # 登录和接受邀请的两个会话都指向本工作区。
     sql(f"""BEGIN;

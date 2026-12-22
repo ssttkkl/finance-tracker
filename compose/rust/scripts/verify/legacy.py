@@ -209,10 +209,10 @@ def batch_one(account_id):
     check("流水编号不能代替编辑上下文", (status, error_code(payload)), (410, "plan_expired"))
 
     # 工作区与成员
-    status, payload, _ = call("GET", "/api/v1/auth/workspace")
-    check("当前工作区", (status, payload.get("id")), (200, WORKSPACE))
-    check("工作区成员数", payload.get("members"), 1)
+    for path in ("workspace", "workspaces"):
+        check("工作区重复读取已移除 " + path, call("GET", "/api/v1/auth/" + path)[0], 405)
     status, payload, _ = call("GET", "/api/v1/auth/members")
+    check("当前工作区", (status, payload["workspace"]["id"]), (200, WORKSPACE))
     check("成员列表", (status, len(payload["members"])), (200, 1))
     status, payload, _ = json_call("POST", "/api/v1/auth/workspaces/%s/invitations" % WORKSPACE, {"role": "editor", "ttl_seconds": 600})
     check("建邀请", status, 200)
@@ -227,6 +227,8 @@ def batch_one(account_id):
     check("openapi 状态", status, 200)
     check("openapi 含账户路径", "/api/v1/accounts" in payload.get("paths", {}), True)
     check("openapi 方法", sorted(payload["paths"]["/api/v1/accounts"].keys()), ["get", "post"])
+    check("工作区管理方法", sorted(payload["paths"]["/api/v1/auth/workspace"]), ["delete", "put"])
+    check("工作区创建方法", sorted(payload["paths"]["/api/v1/auth/workspaces"]), ["post"])
     prefix = "/api/v1/cash-mutations/receipts/{receipt_id}/"
     check("收据明细只列分页路径", sorted(p.removeprefix(prefix) for p in payload["paths"] if p.startswith(prefix)), ["relations", "rows"])
 
@@ -364,14 +366,16 @@ def batch_two(account_id):
     check("旧路径邀请", (status, payload.get("role")), (200, "viewer"))
     status, payload, _ = json_call("PUT", "/api/v1/auth/workspace", {"name": "Legacy-改"})
     check("工作区改名", (status, payload.get("name")), (200, "Legacy-改"))
-    status, payload, _ = call("GET", "/api/v1/auth/workspace")
-    check("工作区改名生效", (status, payload.get("name")), (200, "Legacy-改"))
+    status, payload, _ = call("GET", "/api/v1/auth/members")
+    check("工作区改名生效", (status, payload["workspace"]["name"]), (200, "Legacy-改"))
     status, payload, _ = json_call("DELETE", "/api/v1/auth/workspace", {"name":"Legacy"})
     check("旧名称不能删除", (status, error_code(payload)), (409, "workspace_name_mismatch"))
     status, payload, _ = json_call("DELETE", "/api/v1/auth/workspace", {"name":"Legacy-改"})
     check("工作区删除", (status, payload.get("deleted")), (200, WORKSPACE))
-    status, payload, _ = call("GET", "/api/v1/auth/workspace")
-    check("删除后不可见", (status, error_code(payload)), (409, "workspace_not_selected"))
+    status, payload, _ = call("GET", "/api/v1/auth/session")
+    check("删除后不可见", (status, payload.get("active_workspace_id"), payload["workspaces"]), (200, None, []))
+    status, payload, _ = call("GET", "/api/v1/auth/members")
+    check("删除后不可读取成员", (status, error_code(payload)), (409, "workspace_not_selected"))
 
 
 # ---- 批次 3：解析入口、投资导入、同步与融资扫描 ----

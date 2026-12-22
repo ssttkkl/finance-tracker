@@ -358,9 +358,8 @@ impl WorkspaceTx {
         &mut self,
         user_id: &str,
     ) -> FtResult<Vec<ft_contracts::workspace::WorkspaceSummary>> {
-        const SQL: &str = "SELECT w.id, w.name, m.role FROM workspace_memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = $1 ORDER BY m.created_at, w.id";
         let workspaces = match self {
-            Self::Sqlite(tx) => sqlx::query(SQL)
+            Self::Sqlite(tx) => sqlx::query(auth::WORKSPACES)
                 .bind(user_id)
                 .fetch_all(&mut **tx)
                 .await
@@ -368,7 +367,7 @@ impl WorkspaceTx {
                 .iter()
                 .map(auth::map_workspace)
                 .collect::<FtResult<Vec<_>>>()?,
-            Self::Postgres(tx) => sqlx::query(SQL)
+            Self::Postgres(tx) => sqlx::query(auth::WORKSPACES)
                 .bind(user_id)
                 .fetch_all(&mut **tx)
                 .await

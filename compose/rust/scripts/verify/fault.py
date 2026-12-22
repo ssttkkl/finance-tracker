@@ -359,7 +359,7 @@ def main():
     assert call("POST", base + "/select", None, auth)[0] == 200
     grant("admin")
     check("提交前管理员降权", delayed_rename(guest, lambda: grant("viewer")), 403)
-    check("拒绝后名称不变", call("GET", "/api/v1/auth/workspace", None, auth)[1]["name"], "Fault")
+    check("拒绝后名称不变", call("GET", "/api/v1/auth/members", None, auth)[1]["workspace"]["name"], "Fault")
     for kind in ("xls", "pdf"):
         check("查看者不能解析 " + kind, call("POST", "/api/v1/cash-import/" + kind + "/parse", b"invalid", bound)[0], 403)
     check("只读成员可以看账本", call("GET", version_path, None, bound)[0], 200)
@@ -370,7 +370,8 @@ def main():
     check("拒绝写入后账本不变", call("GET", version_path, None, auth)[1], before)
     assert call("DELETE", base + "/members/" + uid, None, auth)[0] == 200
     check("移除成员后旧会话不能读账本", call("GET", version_path, None, bound)[0], 403)
-    check("移除成员后仍可列工作区", call("GET", "/api/v1/auth/workspaces", None, guest)[0], 200)
+    status, current = call("GET", "/api/v1/auth/session", None, guest)
+    check("移除成员后仍可列工作区", (status, current.get("active_workspace_id"), current["workspaces"]), (200, None, []))
 
     for path in ("/api/v1/auth/invitations", base + "/invitations"):
         for bad in ({}, {"role":None}, {"role":4}, {"role":"viewer","ttl_seconds":"600"}):
@@ -390,7 +391,7 @@ def main():
     check("两个账号只能有一个加入", sorted(outcomes), [200,409])
     (_, winner), (_, loser) = sorted(zip(outcomes, [(member, guest), (rival, competitor)]), key=lambda pair:pair[0])
     check("未加入的账号不能读账本", call("GET", version_path, None, loser[1])[0] in (403,409), True)
-    check("未加入的账号没有成员关系", call("GET", "/api/v1/auth/workspaces", None, loser[1])[1], [])
+    check("未加入的账号没有成员关系", call("GET", "/api/v1/auth/session", None, loser[1])[1]["workspaces"], [])
     assert call("DELETE", base + "/members/" + winner[0]["user"]["id"], None, auth)[0] == 200
     status, invite = call("POST", "/api/v1/auth/invitations", b'{"role":"viewer"}', json_auth)
     assert status == 200

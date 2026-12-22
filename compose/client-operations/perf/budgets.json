@@ -1279,21 +1279,9 @@
   },
   {
    "kind": "http",
-   "method": "GET",
-   "path": "/api/v1/auth/workspace",
-   "handler": "legacy_current_workspace"
-  },
-  {
-   "kind": "http",
    "method": "PUT",
    "path": "/api/v1/auth/workspace",
    "handler": "rename_workspace"
-  },
-  {
-   "kind": "http",
-   "method": "GET",
-   "path": "/api/v1/auth/workspaces",
-   "handler": "list_workspaces"
   },
   {
    "kind": "http",
@@ -2306,7 +2294,7 @@
  },
  "routes": {
   "note": "Rust 服务端路由清单：implemented 来自 main.rs 和生成合同，not_migrated 来自旧 Kotlin 后端声明。",
-  "declaredTotal": 59,
+  "declaredTotal": 58,
   "implemented": [
    {
     "method": "GET",
@@ -2394,19 +2382,9 @@
     "handler": "delete_workspace"
    },
    {
-    "method": "GET",
-    "path": "/api/v1/auth/workspace",
-    "handler": "legacy_current_workspace"
-   },
-   {
     "method": "PUT",
     "path": "/api/v1/auth/workspace",
     "handler": "rename_workspace"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/auth/workspaces",
-    "handler": "list_workspaces"
    },
    {
     "method": "POST",
@@ -2888,10 +2866,6 @@
    {
     "method": "DELETE",
     "path": "/api/v1/cash-projections"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/auth/workspaces"
    },
    {
     "method": "GET",

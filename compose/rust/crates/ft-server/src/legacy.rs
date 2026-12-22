@@ -1,4 +1,4 @@
-//! 账户、工作区与投资查询。
+//! 账户与投资查询。
 //!
 //! 这套入口只在 Compose 迁移完成前保留（D12），语义与分页读一致，不引入第二套事实来源。
 //! SQL 以 SQLite 结构书写，PostgreSQL 侧只把 `?` 换成 `$n`，两端共享同一份语句。
@@ -350,32 +350,4 @@ fn storage(error: sqlx::Error) -> FtError {
     let kind = error.as_database_error().map(|db| db.kind());
     tracing::error!(?kind, "storage error");
     FtError::internal("storage_unavailable")
-}
-
-/// 当前工作区：成员数、状态与版本，供旧客户端首屏。
-pub async fn current_workspace(state: &AppState, workspace: &str) -> FtResult<Value> {
-    let rows = select(
-        state,
-        "SELECT id, name, ledger_seq, cast(created_at AS TEXT) AS created_at FROM workspaces WHERE id = ?",
-        &[Bind::Text(workspace.to_string())],
-    )
-    .await?;
-    let Some(row) = rows.first() else {
-        return Err(FtError::not_found("workspace_not_found"));
-    };
-    let members = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM workspace_memberships WHERE workspace_id = ?",
-        &[Bind::Text(workspace.to_string())],
-    )
-    .await?
-    .unwrap_or(0);
-    Ok(json!({
-        "id": text_field(row, "id"),
-        "name": text_field(row, "name"),
-        "ledger_seq": row.get("ledger_seq").cloned().unwrap_or(Value::from(0)),
-        "rules_version": crate::ledger::RULES_VERSION,
-        "created_at": text_field(row, "created_at"),
-        "members": members,
-    }))
 }

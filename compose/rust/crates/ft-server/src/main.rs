@@ -49,7 +49,7 @@ use axum::{Json, Router};
 use ft_contracts::auth::{Acknowledgement, CreatedWorkspace, Credentials, SessionResponse, SessionState};
 use ft_contracts::ledger::{LedgerVersion, PageQuery};
 use ft_contracts::page::{Page, PageCursor, Section};
-use ft_contracts::workspace::{CreateWorkspaceRequest, WorkspaceSummary};
+use ft_contracts::workspace::CreateWorkspaceRequest;
 use ft_contracts::WireError;
 use ft_core::error::{FtError, FtResult};
 use ft_store::Db;
@@ -126,13 +126,8 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
 }
 
 async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<SessionState> {
-    let (_, principal) = principal(&state, &headers).await?;
-    Ok(Json(auth::session_state(&state, &principal).await?))
-}
-
-async fn list_workspaces(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Vec<WorkspaceSummary>> {
-    let (_, principal) = principal(&state, &headers).await?;
-    Ok(Json(auth::workspaces_of(&state.db, &principal.user_id).await?))
+    let token = auth::bearer_token(&headers).ok_or_else(|| FtError::unauthorized("auth_token_missing"))?;
+    Ok(Json(auth::session_state(&state.db, &token).await?))
 }
 
 async fn create_workspace(
@@ -862,10 +857,6 @@ async fn cash_edit_context_plan(
     Ok(Json(cash_page::draft::get(&state, &access, &edit_context_id, true).await?))
 }
 
-async fn legacy_current_workspace(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
-    Ok(Json(legacy::current_workspace(&state, &workspace).await?))
-}
-
 async fn list_members(State(state): State<AppState>, access: WorkspaceAccess) -> ApiResult<ft_contracts::auth::WorkspaceMembers> {
     Ok(Json(members::list_members(&state, &access).await?))
 }
@@ -1154,7 +1145,6 @@ fn router(state: AppState) -> Router {
         // QA 与旧反代探测的是 `/health`，保留别名。
         .route("/health", get(healthz))
         .route("/readyz", get(readyz))
-        .route("/api/v1/auth/workspaces", get(list_workspaces))
         .route("/api/v1/auth/workspaces/{workspace_id}/members", get(list_members_record).post(add_member))
         .route("/api/v1/auth/workspaces/{workspace_id}/members/{user_id}", delete(remove_member))
         .route("/api/v1/auth/workspaces/{workspace_id}/invitations", post(create_invitation))
@@ -1214,7 +1204,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-projections", delete(delete_entries))
         .route("/api/v1/cash-projections/categories", put(legacy_put_projection_categories))
         .route("/api/v1/cash-projections/{projection_id}/category", put(legacy_put_projection_category))
-        .route("/api/v1/auth/workspace", get(legacy_current_workspace))
         .route("/api/v1/cash-import/xls/parse", post(parse_workbook))
         .route("/api/v1/cash-import/pdf/parse", post(parse_pdf))
         .route("/api/v1/cash-import/accounts/currency-requirements", post(ensure_account_currencies))

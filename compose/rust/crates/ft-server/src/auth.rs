@@ -105,16 +105,17 @@ where
     })
 }
 
-pub async fn workspaces_of(db: &Db, user_id: &str) -> FtResult<Vec<WorkspaceSummary>> {
-    const SQL: &str = "SELECT w.id AS id, w.name AS name, m.role AS role FROM workspace_memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = ?1 ORDER BY m.created_at, w.id";
-    const SQL_PG: &str = "SELECT w.id AS id, w.name AS name, m.role AS role FROM workspace_memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = $1 ORDER BY m.created_at, w.id";
+pub(crate) const WORKSPACES: &str = "SELECT w.id, w.name, m.role FROM workspace_memberships m
+    JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = $1 ORDER BY m.created_at, w.id";
+
+async fn workspaces_of(db: &Db, user_id: &str) -> FtResult<Vec<WorkspaceSummary>> {
     match db {
         Db::Sqlite(pool) => {
-            let rows = sqlx::query(SQL).bind(user_id).fetch_all(pool).await.map_err(storage)?;
+            let rows = sqlx::query(WORKSPACES).bind(user_id).fetch_all(pool).await.map_err(storage)?;
             rows.iter().map(map_workspace).collect()
         }
         Db::Postgres(pool) => {
-            let rows = sqlx::query(SQL_PG).bind(user_id).fetch_all(pool).await.map_err(storage)?;
+            let rows = sqlx::query(WORKSPACES).bind(user_id).fetch_all(pool).await.map_err(storage)?;
             rows.iter().map(map_workspace).collect()
         }
     }
@@ -279,15 +280,60 @@ async fn finish_session(state: &AppState, user_id: String, email: String) -> FtR
     })
 }
 
-pub async fn session_state(state: &AppState, principal: &Principal) -> FtResult<SessionState> {
-    let workspaces = workspaces_of(&state.db, &principal.user_id).await?;
-    let active = principal
-        .workspace_id
-        .clone()
+pub async fn session_state(db: &Db, token: &str) -> FtResult<SessionState> {
+    // 同一次读取确定身份、当前工作区和角色。新用户可能还没有工作区。
+    const SQL: &str = "SELECT s.user_id, u.email, s.active_workspace_id,
+        w.id, w.name, m.role
+        FROM user_sessions s JOIN users u ON u.id=s.user_id
+        LEFT JOIN workspace_memberships m ON m.user_id=s.user_id
+        LEFT JOIN workspaces w ON w.id=m.workspace_id
+        WHERE s.token_digest=$1 ORDER BY m.created_at, w.id";
+    let digest = token_digest(token);
+    let session = match db {
+        Db::Sqlite(pool) => session_from_rows(
+            &sqlx::query(SQL).bind(&digest).fetch_all(pool).await.map_err(storage)?,
+        ),
+        Db::Postgres(pool) => session_from_rows(
+            &sqlx::query(SQL).bind(&digest).fetch_all(pool).await.map_err(storage)?,
+        ),
+    }?;
+
+    // 查询已取得快照后仍可能退出登录，必须从新快照读取原会话的有效期。
+    const EXPIRY: &str = "SELECT CAST(expires_at AS TEXT) FROM user_sessions
+        WHERE token_digest=$1 AND user_id=$2";
+    let expires: String = match db {
+        Db::Sqlite(pool) => sqlx::query_scalar(EXPIRY)
+            .bind(&digest).bind(&session.user.id).fetch_optional(pool).await,
+        Db::Postgres(pool) => sqlx::query_scalar(EXPIRY)
+            .bind(&digest).bind(&session.user.id).fetch_optional(pool).await,
+    }
+    .map_err(storage)?
+    .ok_or_else(|| FtError::unauthorized("auth_session_invalid"))?;
+    if LedgerTime::parse_stored_text(&expires)?.micros() <= LedgerTime::now().micros() {
+        return Err(FtError::unauthorized("auth_session_invalid"));
+    }
+    Ok(session)
+}
+
+fn session_from_rows<R: Row>(rows: &[R]) -> FtResult<SessionState>
+where
+    for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+    for<'a> Option<String>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+    for<'a> &'a str: sqlx::ColumnIndex<R>,
+{
+    use ft_store::rows::{get_opt_str, get_str};
+    let first = rows.first().ok_or_else(|| FtError::unauthorized("auth_session_invalid"))?;
+    let mut workspaces = Vec::with_capacity(rows.len());
+    for row in rows {
+        if get_opt_str(row, "id")?.is_some() {
+            workspaces.push(map_workspace(row)?);
+        }
+    }
+    let active_workspace_id = get_opt_str(first, "active_workspace_id")?
         .filter(|id| workspaces.iter().any(|item| &item.id == id));
     Ok(SessionState {
-        user: UserSummary { id: principal.user_id.clone(), email: principal.email.clone() },
-        active_workspace_id: active,
+        user: UserSummary { id: get_str(first, "user_id")?, email: get_str(first, "email")? },
+        active_workspace_id,
         workspaces,
     })
 }
