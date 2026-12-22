@@ -73,6 +73,7 @@ pub(crate) async fn apply(
         "relation_group_count":targets.related});
     if !deleting {
         tx.commit().await?;
+        access.recheck_read(state).await?;
         return Ok(result);
     }
     let next = version.checked_add(1).ok_or_else(conflict)?;

@@ -1,5 +1,16 @@
 # 任务
 
+## 收支查询期间切换工作区
+
+- [x] 1. 思考。B 类。收支目录、分类、删除影响、收支依据和编辑预览在同一读事务内取得一致结果，等待期间切换工作区可能继续返回原数据，涉及账单隐私。
+- [x] 2. 计划。按工作区隔离要求复用返回前的读权限检查。保持原快照、字段、正常权限、写入及确认条件，不改变客户端和投资流程。
+- [x] 3. 拆分。先在专用 PostgreSQL 库锁住实际读取的业务表，切换会话后检查所有入口。再修正读取，复查双库、性能和客户端调用。
+- [x] 4. 构建。PostgreSQL 锁住账户表，读取开始后清空当前工作区，修复前目录仍返回 200 和账户。复用收支分页的权限复验，账户引用及关联搜索也改用同一方法。
+- [x] 5. 审查。独立 5a 工程、安全、产品和差异复核及 5b 契约复核覆盖九个读取入口，未发现阻断。读事务已结束才复验，沿用已有错误，保留正常结果和写入边界。无 UI 修改。
+- [x] 6. 验证。2026-12-22 08:53 CST，HEAD 与基线 aa7b6fb7c 加本步。隔离副本 cargo build --locked -p ft-server -p ft-cli、cargo test --workspace --locked 通过 241 项，暂停范围的投资 PostgreSQL 忽略 1 项。SQLite 及 PostgreSQL 18 专用测试库通过 scripts/verify 下 FT_TEST_PDF=1 的 cash-page.py、category-cli.py、associations.py、workspace-matrix.py、legacy.sh 202 项、fault.sh 136 项，以及 scripts/e2e/cli-e2e.sh 150 项、scripts/corpus/run-corpus.sh 122 项。PostgreSQL 九个竞争场景均返回 403。openspec validate --all --strict 43 项及 git diff --check 通过。
+- [x] 6. 性能。SQLite、PostgreSQL 的千节点目录均为 5 条查询，P95 分别为 25.90、27.59 ms，RSS 增量 6640、7040 KiB。万笔分类删除影响均为 4 条查询，P95 分别为 18.33、86.36 ms，RSS 增量均为 0 KiB。
+- [x] 7. 收尾。复核主规格、功能地图、客户端及 CLI，用法和界面不变，沿用工作区隔离原则，无需新增通用规则。无需数据迁移，可整体回退本次提交。未发布。
+
 ## 工作区资料读取
 
 - [x] 1. 思考。B 类。三端和 CLI 使用会话与成员合同。独立的两个 GET 只剩测试调用，其中当前工作区查询分两次读名称和成员数，无法保证来自同一时刻。会话读取也可能在加载工作区期间失效。

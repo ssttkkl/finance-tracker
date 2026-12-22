@@ -390,7 +390,9 @@ pub async fn get(
         store::current(&mut tx, state, access, key).await?
     };
     tx.commit().await?;
-    pages::first_page(&plan.view)
+    let view = pages::first_page(&plan.view)?;
+    access.recheck_read(state).await?;
+    Ok(view)
 }
 
 pub async fn item(
@@ -402,11 +404,13 @@ pub async fn item(
     let (mut tx, _) = access.begin_read(state).await?;
     let plan = store::current(&mut tx, state, access, plan_id).await?;
     tx.commit().await?;
-    plan.detail
+    let detail = plan.detail
         .iter()
         .find(|detail| detail["preview_item_id"] == item)
         .cloned()
-        .ok_or_else(|| FtError::not_found("plan_item_not_found"))
+        .ok_or_else(|| FtError::not_found("plan_item_not_found"))?;
+    access.recheck_read(state).await?;
+    Ok(detail)
 }
 
 fn digest(plan: &str, revision: i64) -> String {

@@ -111,6 +111,7 @@ pub(crate) async fn impact(
     let (mut tx, _) = access.begin_read(state).await?;
     let result = read(&mut tx, &access.workspace, id).await?;
     tx.commit().await?;
+    access.recheck_read(state).await?;
     Ok(result.view(id))
 }
 

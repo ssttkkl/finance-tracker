@@ -13,8 +13,7 @@ pub(crate) async fn account_list(
         _ => return Err(ft_core::FtError::bad_request("invalid_filter")),
     };
     tx.commit().await?;
-    let (check, _) = access.begin_read(state).await?;
-    check.commit().await?;
+    access.recheck_read(state).await?;
     Ok(items)
 }
 
@@ -44,6 +43,7 @@ pub(crate) async fn cash_catalog(
             }
         })
         .collect();
+    access.recheck_read(&state).await?;
     Ok(Json(CashCatalog {
         accounts,
         categories: CatalogCategories { revision, items },

@@ -61,6 +61,7 @@ pub(crate) async fn cash_evidence(
         record.roles = Some(roles.iter().map(|r| r.to_string()).collect());
         members.push(record);
     }
+    access.recheck_read(&state).await?;
     Ok(Json(Evidence {
         projection_version: version,
         projection,

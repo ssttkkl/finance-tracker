@@ -267,6 +267,6 @@ pub(crate) async fn targets(
             ledger_seq: Some(version),
         });
     }
-    access.begin_read(state).await?.0.commit().await?;
+    access.recheck_read(state).await?;
     Ok(Page { items, next_cursor })
 }

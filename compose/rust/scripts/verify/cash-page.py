@@ -257,6 +257,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert [a["id"] for a in first_catalog["accounts"]] == [int(account)]
     account_path = f"accounts/by-id/{account}"
     if pg:
+        deny_during_read("accounts", lambda: catalog(403))
+        deny_during_read("cash_categories", lambda: catalog(403, path="cash-categories"))
         for path in (account_path+"?view=cash", account_path+"?view=cash-details",
                      "accounts?view=cash", "accounts", account_path):
             deny_during_read("accounts", lambda: catalog(403, path=path))
@@ -414,6 +416,8 @@ with tempfile.TemporaryDirectory() as temp:
     category_command(endpoint,"PATCH",name="餐",parent_id=None,description="")
     assert by_parent()[0]["category"]["path"][0] == dict(id=category,name="餐")
     impact = catalog(path=f"cash-categories/{grandchild}/deletion-impact")
+    if pg:
+        deny_during_read("cash_categories", lambda: catalog(403, path=f"cash-categories/{grandchild}/deletion-impact"))
     assert impact["transactions"] == 1, impact
     assert impact["direct_usage_count"] == 1, impact
     leaf_revision = sql(f"SELECT revision FROM cash_categories WHERE id='{grandchild}'")
@@ -2174,6 +2178,7 @@ with tempfile.TemporaryDirectory() as temp:
         projection = pending_batch(receipt)["items"][0]["projection_id"]
         deny_during_read("cash_entries",lambda: pending_batch(receipt,403))
         deny_during_read("cash_entries",lambda: members(projection,403))
+        deny_during_read("cash_entries",lambda: members(projection,403,path="evidence"))
         deny_during_read("cash_entries",lambda: sources(projection,403))
         deny_during_read("cash_entries",lambda: record(r1["items"][0]["transaction_id"],403))
     def only_detail(p):
@@ -2757,6 +2762,11 @@ with tempfile.TemporaryDirectory() as temp:
     plan = mutation("plans",update)
     assert plan["expires_at"] == initial["expires_at"] and plan["plan_revision"] == 2
     assert mutation("edit-contexts/"+plan["edit_context_id"]+"/plan") == plan
+    if pg:
+        plan_path = path_of(plan)
+        for route in (plan_path, "edit-contexts/"+plan["edit_context_id"]+"/plan",
+                      plan_path+"/items", plan_path+"/items/"+plan["items"][0]["preview_item_id"]):
+            deny_during_read("cash_mutation_plans", lambda: mutation(route, status=403))
     assert record(current["transaction_id"]) == current and int(sql("SELECT ledger_seq FROM workspaces")) == seq
     mutation("plans",update,status=409)
     def plan_sample(plan, request):
@@ -5178,6 +5188,8 @@ COMMIT;
     impact = dict(projection_count=1,transaction_count=2,relation_group_count=1)
     preview = deletion(target,version,preview=True)
     assert preview == impact
+    if pg:
+        deny_during_read("cash_entries", lambda: deletion(target,version,preview=True,status=403))
     capture_response("deletion-impact", ids=target, version=version, body=preview)
     assert deletion(target,version,confirm=False,status=400)["error"]["code"] == "projection.confirmation_required"
     deletion([],version,status=400)

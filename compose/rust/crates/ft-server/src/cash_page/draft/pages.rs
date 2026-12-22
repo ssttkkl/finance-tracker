@@ -30,12 +30,14 @@ pub async fn items(
         .get("confirmation_status")
         .map(String::as_str)
         .unwrap_or("all");
-    page(
+    let result = page(
         &plan.view,
         status,
         limit,
         query.get("cursor").map(String::as_str),
-    )
+    )?;
+    access.recheck_read(state).await?;
+    Ok(result)
 }
 
 fn page(view: &Value, status: &str, limit: i32, cursor: Option<&str>) -> FtResult<Value> {

@@ -89,6 +89,7 @@ pub(crate) async fn directory(state: &AppState, access: &WorkspaceAccess) -> FtR
         .iter()
         .map(|id| view(&tree.categories[id], revision))
         .collect();
+    access.recheck_read(state).await?;
     Ok(json!({"items":items, "count":items.len(), "revision":revision}))
 }
 
