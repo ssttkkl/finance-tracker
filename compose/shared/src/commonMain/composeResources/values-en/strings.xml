@@ -509,6 +509,7 @@
     <string name="cash_type_income">Income</string>
     <string name="cash_type_merged">Merged</string>
     <string name="cash_type_other">Other</string>
+    <string name="cash_relation_member_separator">and</string>
     <string name="cash_relation_other">Other relation</string>
     <string name="cash_record_consumption">Expense</string>
     <string name="cash_record_refund">Refund</string>

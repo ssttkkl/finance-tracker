@@ -56,7 +56,8 @@ private fun AssociationRelationSummary(relations: List<ImportPairRelation>, reco
     if (relations.isNotEmpty()) {
         relations.forEach { relation ->
             val names = relation.members.mapNotNull { ref -> records[ref.transactionId]?.fields?.fields?.get("counterparty").cashText() }
-            Text(cashRelationTypeLabel(relation.kind, options) + " · " + names.joinToString(" 与 "),
+            val separator = localizedText("cash_relation_member_separator")
+            Text(cashRelationTypeLabel(relation.kind, options) + " · " + names.joinToString(" $separator "),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

@@ -509,6 +509,7 @@
     <string name="cash_type_income">收入</string>
     <string name="cash_type_merged">已合并</string>
     <string name="cash_type_other">其他</string>
+    <string name="cash_relation_member_separator">与</string>
     <string name="cash_relation_other">其他关联</string>
     <string name="cash_record_consumption">消费</string>
     <string name="cash_record_refund">退款</string>

@@ -1,16 +1,21 @@
-package com.finance.tracker.presentation
-
-import com.finance.tracker.domain.ImportAccountListItem
+package com.finance.tracker.domain
 
 /** 目标账户下拉框的建议排序；只派生展示顺序，不改变账户或选择。 */
 internal data class ImportAccountSuggestion(val accountId: String, val rank: Int, val score: Double)
 
+private val loanAccountTerms = listOf(
+    "花呗", "信用卡", // i18n-allow: source-terms
+)
+
+internal fun cashImportAccountTypeForName(name: String): String =
+    if (loanAccountTerms.any(name::contains)) "loan" else "cash"
+
 private val accountProductWords = listOf(
-    "活期存折", "储蓄卡", "借记卡", "信用卡", "银行卡", "工资卡", "存折", "活期", "定期", "账户", "卡",
+    "活期存折", "储蓄卡", "借记卡", "信用卡", "银行卡", "工资卡", "存折", "活期", "定期", "账户", "卡", // i18n-allow: source-terms
 )
 // 银行名称里的通用词不参与模糊相似度，避免“中国银行/中国建设银行”因共享“中国/银行”误配。
 private val accountGenericWords = listOf(
-    "股份有限公司", "有限责任公司", "有限公司", "中国", "银行", "分行", "支行", "营业部", "储蓄所",
+    "股份有限公司", "有限责任公司", "有限公司", "中国", "银行", "分行", "支行", "营业部", "储蓄所", // i18n-allow: source-terms
 )
 private val accountParenthetical = Regex("\\(([^)]*)\\)")
 private val accountDigitRun = Regex("[0-9]{4,}")
