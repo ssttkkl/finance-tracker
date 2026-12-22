@@ -676,7 +676,7 @@ with tempfile.TemporaryDirectory() as temp:
         return row
     relation_history = [(relation_receipt, relation_result(relation_receipt))]
     related = pending_batch(relation_receipt,limit=20)
-    assert related["total_count"] == 2 and related["filters"]["import_receipt_id"] == relation_receipt
+    assert related["total_count"] == related["pending_relation_count"] == 2 and related["filters"]["import_receipt_id"] == relation_receipt
     pending = page(start_index=0, limit=20, filters={"confirmation_status": "pending"})
     for item in pending["items"]:
         current = record(item["transaction_id"])
@@ -761,7 +761,7 @@ with tempfile.TemporaryDirectory() as temp:
     page(409, start_index=1, filters={"confirmation_status": "pending"}, expected_snapshot=pending["snapshot"])
     merged = page(start_index=0, limit=20, filters={"hide_zero_amount": "false"})
     assert merged["total_count"] == 3 and merged["pending_item_count"] == 0
-    assert pending_batch(relation_receipt)["total_count"] == 0
+    assert pending_batch(relation_receipt)["pending_relation_count"] == 0
     refund = next(i for i in merged["items"] if i["composition"] == ["refund_offset"])
     group = members(refund["projection_id"])
     capture_response("merged-members", projection=refund["projection_id"], body=group)
@@ -2041,6 +2041,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert result["transaction_id"] is None
     pending = pending_batch(receipt)
     assert pending["pending_item_count"] == pending["total_count"] == 1
+    assert pending["pending_relation_count"] == 0
     assert pending["items"][0]["projection_id"] == results(first)["projection_refs"][0]["projection_id"]
     assert pending_batch(zero["receipt_id"])["total_count"] == 0
     pending_batch(zero["receipt_id"],409,expected_snapshot=pending["snapshot"])
@@ -2450,7 +2451,8 @@ with tempfile.TemporaryDirectory() as temp:
         saved = submit(deferred,"amend-later")
         assert saved["deferred_count"] == 1 and saved["posted_count"] == saved["updated_count"] == 0
         assert results(saved)["items"][0]["transaction_id"] == tid
-        assert pending_batch(saved["receipt_id"])["pending_item_count"] == 1
+        pending = pending_batch(saved["receipt_id"])
+        assert pending["pending_item_count"] == 1 and pending["pending_relation_count"] == 0
         assert sql(f"SELECT counterparty FROM cash_transactions WHERE id={tid}") == "商户"
         again = submit(later(start(incoming)),"amend-again")
         assert sql(f"SELECT count(*) FROM cash_transaction_issues WHERE transaction_id={tid}") == "1"
@@ -2495,7 +2497,9 @@ with tempfile.TemporaryDirectory() as temp:
         saved = submit(preview,"pending-refund")
         assert saved["posted_count"] == 2 and saved["draft_count"] == 0
         assert results(saved,kind="relation")["items"][0]["outcome"] == "draft"
-        assert pending_batch(saved["receipt_id"])["total_count"] == 2
+        related = pending_batch(saved["receipt_id"], limit=1)
+        assert related["total_count"] == related["pending_relation_count"] == 2
+        assert len(related["items"]) == 1
         assert sql("SELECT count(*) FROM cash_transaction_issues WHERE code='relation_pending'") == "0"
 
         previous = purchase.replace("paired01","prev01").replace("图书馆","花店").replace("18.00","27.00")
@@ -2504,7 +2508,8 @@ with tempfile.TemporaryDirectory() as temp:
         path.write_text(header+previous,encoding="utf-8")
         assert cli("import","run",str(path),"--account-id",account)["confirm"]["inserted"] == 1
         session = import_call("batches", {})["batch_id"]
-        view = add_file("pending-existing",1,session=session,payload=(header+returned).encode())
+        unrelated = purchase.replace("paired01","unrelated").replace("18.00","39.00")
+        view = add_file("pending-existing",1,session=session,payload=(header+returned+unrelated).encode())
         preview = import_call("plans",dict(session_id=session,expected_session_revision=view["session_revision"],
             account_selections=[target(s,account) for s in view["source_accounts"]]))
         current, = online_page(preview,limit=2,confirmation_status="pending")["items"]
@@ -2512,6 +2517,15 @@ with tempfile.TemporaryDirectory() as temp:
         assert peer["transaction_id"].isdigit() and peer["row_ref"] is None
         assert peer["counterparty"] == "花店" and peer["note"] == "图书" and peer["account_id"] == account
         detail(preview,current,status=403,scoped=False)
+        other, = online_page(preview,limit=2,confirmation_status="confirmed")["items"]
+        mixed = import_call("plans",dict(session_id=session,previous_plan_id=preview["plan_id"],
+            expected_session_revision=preview["session_revision"],
+            account_selections=[target(s,account) for s in view["source_accounts"]],
+            row_choices=[dict(row_ref=other["row_ref"],action="defer",patch={})]))
+        saved = submit(mixed,"refund-with-unrelated-draft")
+        assert saved["posted_count"] == saved["draft_count"] == 1
+        pending = pending_batch(saved["receipt_id"],limit=1)
+        assert pending["pending_item_count"] == 2 and pending["pending_relation_count"] == 1
     check_pending_pair()
 
     def check_relation_decisions():

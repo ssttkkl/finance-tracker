@@ -27,6 +27,15 @@ class CashLedgerDisplayTest {
         assertTrue(isExactDecimalString("9".repeat(40)))
     }
 
+    @Test fun pendingRelationHasItsOwnLabelWithoutDraftStatus() {
+        val tag = cashAttentionTags("posted", "pending", listOf("relation_pending")).single()
+        assertEquals("cash_pair_suggestion", tag.labelId)
+        val preview = cashAttentionTags("posted", "pending", listOf("relation_pending"), importPreview = true).single()
+        assertEquals("cash_detail_suggestion", preview.labelId)
+        assertEquals(tag.testKey, preview.testKey)
+        assertTrue(cashAttentionTags("posted", "confirmed", emptyList(), importPreview = true).isEmpty())
+    }
+
     @Test fun internalTransferIsLabeledAsTransferRatherThanItsMergeState() {
         for (subtype in listOf("ordinary_transfer", "currency_exchange", "credit_repayment")) {
             assertEquals("ledger_quick_transfer", cashProjectionEconomicTypeResourceKey(

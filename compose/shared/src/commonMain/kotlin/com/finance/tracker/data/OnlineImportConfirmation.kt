@@ -62,6 +62,7 @@ internal suspend fun FinanceApiClient.openOnlineImportResult(saved: OnlineImport
             "duplicate" to saved.duplicateCount.toLong(), "skipped" to saved.skippedCount.toLong(),
         ),
         needsAttentionCount = null, pendingItemCount = page.pendingItemCount,
+        pendingRelationCount = checkNotNull(page.pendingRelationCount),
         projectionVersion = page.projectionVersion, retainedTransactionId = null,
         accountId = null, accountRevision = null, account = null,
         commitOutcome = saved.commitOutcome.let { ImportCommitOutcome(it.hasNewFailures, it.hasBusinessWrites, it.reasonCodes) },

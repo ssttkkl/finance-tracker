@@ -342,11 +342,15 @@ class OnlineCashLedgerTest {
         val response = """{"items":[],"projection_version":4,"page_size":20,
             "filters":{"import_receipt_id":"receipt","confirmation_status":"pending"},
             "filter_options":{"categories":[],"currencies":[],"economic_types":[]},
-            "monthly_summaries":[],"pending_item_count":0,"month_positions":[],"start_index":0,
+            "monthly_summaries":[],"pending_relation_count":0,"pending_item_count":0,"month_positions":[],"start_index":0,
             "items_before":0,"items_after":0,"total_count":0,"snapshot":"new"}"""
         suspend fun read(json: String) = CashLedgerCalls { ClientHttpResponse(200, json) }.cashPage("t", "w", body)
         assertEquals(0, read(response).totalCount)
+        val relationCount = """"pending_relation_count":0,"""
         for (bad in listOf(response.replace("\"receipt\"", "\"other\""),
+            response.replace(relationCount, ""),
+            response.replace(relationCount, relationCount.replace("0", "-1")),
+            response.replace(relationCount, relationCount.replace("0", "1")),
             response.replace("\"import_receipt_id\":\"receipt\",", ""),
             response.replace("pending\"", "confirmed\""),
             response.replace("count\":0,\"month_positions", "count\":1,\"month_positions"))) {

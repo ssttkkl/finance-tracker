@@ -620,6 +620,8 @@
     <string name="ledger_relation_dissolve_confirm">Dissolve links</string>
     <string name="ledger_relation_dissolving">Dissolving links…</string>
     <string name="cash_pending_count">Needs review %1$s</string>
+    <string name="cash_import_pending_relations">Entries awaiting link confirmation: %1$s</string>
+    <string name="cash_import_pending_mixed">Needs review: %1$s, including %2$s awaiting link confirmation</string>
     <string name="cash_confirmation_filter">Review status</string>
     <string name="cash_confirmation_pending">Needs review</string>
     <string name="cash_confirmation_confirmed">Confirmed</string>
@@ -845,7 +847,6 @@
     <string name="cash_information_needs_review">Details to review</string>
     <string name="cash_import_draft_tag">Draft</string>
     <string name="cash_import_relation_pending">Relationship pending</string>
-    <string name="cash_import_relationship_summary">Relationship: %1$s</string>
     <string name="cash_import_attention_summary">Review: %1$s</string>
     <string name="cash_import_filter_scope">Filters only change the view</string>
     <string name="cash_import_pending_count">Needs review %1$s</string>

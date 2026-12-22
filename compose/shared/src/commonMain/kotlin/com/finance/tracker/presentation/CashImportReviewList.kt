@@ -104,30 +104,10 @@ internal fun CashImportReviewList(
                         val nextMonth = if (index == rows.itemCount - 1) null else rows.peek(index + 1)?.display?.occurredAt?.let(::localMonthKey)
                         val monthStart = month != previousMonth
                         val monthEnd = nextMonth?.let { it != month } ?: (index == rows.itemCount - 1)
-                        val detail = state.details[item.itemId]
-                        val relationPending = detail?.relationChoices?.any { it.action == "defer" } == true
                         val statusTags = cashAttentionTags(item.anticipatedState, item.confirmationStatus,
-                            item.attentionReasons.map(ImportIssue::code) + if (relationPending) listOf("relation_pending") else emptyList())
-                        val pairLabels = detail?.let { currentDetail -> currentDetail.relationChoices
-                            .filter { it.action in setOf("accept", "defer") }
-                            .map { group ->
-                                val kind = group.kind?.let { cashRelationTypeLabel(it, options) }.orEmpty()
-                                val refs = group.members.ifEmpty { group.candidates.flatMap { it.members }.distinct() }
-                                val members = importRelationMembers(refs, currentDetail.relationMembers + currentDetail.members)
-                                val sources = members?.map { member ->
-                                    listOfNotNull(
-                                        member.fields.fields["source_type"].cashText(),
-                                        member.fields.fields["account_name"].cashText(),
-                                        member.fields.fields["counterparty"].cashText(),
-                                    ).distinct().joinToString(" · ").ifEmpty { localizedText("display_not_provided") }
-                                }?.joinToString(" 与 ").orEmpty()
-                                listOf(kind, sources).filter(String::isNotBlank).joinToString(" · ")
-                            } }.orEmpty()
-                        val relationshipSummary = pairLabels.distinct().joinToString("；")
-                            .takeIf(String::isNotBlank)
-                            ?.let { localizedText("cash_import_relationship_summary", it) }
+                            item.attentionReasons.map(ImportIssue::code), importPreview = true)
                         val attentionSummary = if (item.isUpdate) {
-                            localizedText(if (item.confirmationStatus == "pending") "cash_import_defer" else "cash_import_apply_update")
+                            localizedText(if (item.attentionReasons.any { it.code == "source_update_pending" }) "cash_import_defer" else "cash_import_apply_update")
                         } else item.attentionReasons.map { it.message }
                             .filter(String::isNotBlank).distinct().joinToString("；")
                             .takeIf(String::isNotBlank)
@@ -163,7 +143,6 @@ internal fun CashImportReviewList(
                                         negative = item.display.amount?.startsWith("-") == true,
                                         statusTags = statusTags,
                                         showConfirmationStatus = false,
-                                        relationshipSummary = relationshipSummary,
                                         attentionSummary = attentionSummary,
                                         auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
                                         amountUnknown = item.display.amount == null,
@@ -177,7 +156,7 @@ internal fun CashImportReviewList(
                                     onOpen = { onOpen(item) },
                                     showSelection = false,
                                     fieldLabels = true,
-                                    attentionAction = !item.isUpdate,
+                                    attentionAction = item.anticipatedState == "draft",
                                 )
                             }
                         }

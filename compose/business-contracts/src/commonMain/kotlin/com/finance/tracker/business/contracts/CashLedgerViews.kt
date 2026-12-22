@@ -600,6 +600,7 @@ data class CashPageDto(
     @SerialName("filter_options") val filterOptions: CashFilterOptionsDto = CashFilterOptionsDto(),
     @SerialName("monthly_summaries") val monthlySummaries: List<CashMonthlySummaryDto> = emptyList(),
     @SerialName("pending_item_count") val pendingItemCount: Long = 0,
+    @SerialName("pending_relation_count") val pendingRelationCount: Long? = null,
     @SerialName("month_positions") val monthPositions: List<CashMonthPositionDto> = emptyList(),
     @SerialName("start_index") val startIndex: Int? = null,
     @SerialName("total_count") val totalCount: Int? = null,

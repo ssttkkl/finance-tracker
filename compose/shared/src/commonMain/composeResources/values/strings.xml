@@ -620,6 +620,8 @@
     <string name="ledger_relation_dissolve_confirm">解散关联</string>
     <string name="ledger_relation_dissolving">正在解散关联…</string>
     <string name="cash_pending_count">待确认 %1$s</string>
+    <string name="cash_import_pending_relations">%1$s 笔收支待确认关联</string>
+    <string name="cash_import_pending_mixed">待确认 %1$s 笔，其中 %2$s 笔收支待确认关联</string>
     <string name="cash_confirmation_filter">确认状态</string>
     <string name="cash_confirmation_pending">待确认</string>
     <string name="cash_confirmation_confirmed">已确认</string>
@@ -845,7 +847,6 @@
     <string name="cash_information_needs_review">信息待处理</string>
     <string name="cash_import_draft_tag">草稿</string>
     <string name="cash_import_relation_pending">关系待确认</string>
-    <string name="cash_import_relationship_summary">关联：%1$s</string>
     <string name="cash_import_attention_summary">待处理：%1$s</string>
     <string name="cash_import_filter_scope">筛选只改变查看范围</string>
     <string name="cash_import_pending_count">待确认 %1$s</string>

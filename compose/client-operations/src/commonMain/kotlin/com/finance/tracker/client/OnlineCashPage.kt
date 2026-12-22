@@ -67,6 +67,7 @@ internal fun readOnlineCashPage(request: CashPageRequestDto, response: ClientHtt
     }
     if (page.filters["import_receipt_id"] != request.filters.importReceiptId) throw ClientOperationFailure("protocol_error")
     if (request.filters.importReceiptId != null && (page.filters["confirmation_status"] != "pending" ||
+            page.pendingRelationCount?.let { it in 0L..page.pendingItemCount } != true ||
             page.items.any { it.confirmationStatus != "pending" } ||
             page.totalCount?.let { it.toLong() != page.pendingItemCount } == true)) {
         throw ClientOperationFailure("protocol_error")

@@ -142,8 +142,37 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
         ImportFieldDiff(row.rowRef, null, it.field, before, after,
             if (detail.plannedAction == "defer_update") before else after, detail.plannedAction, it.sourceField)
     }
-    return ImportItemDetail(selected.itemId, listOf(member), changes, selected.attentionReasons,
-        emptyList(), emptyList(), ImportEntryFields(common.toStructuredObject(), detail.entry.editableFields, detail.entry.editRef))
+    val entry = ImportEntryFields(common.toStructuredObject(), detail.entry.editableFields, detail.entry.editRef)
+    val current = ImportItemDetail(selected.itemId, listOf(member), changes, selected.attentionReasons,
+        emptyList(), emptyList(), entry)
+    val relation = detail.relation ?: return current
+    val peer = relation.peer
+    val peerFields = buildJsonObject {
+        put("account_id", peer.accountId)
+        put("amount", peer.amount)
+        put("currency", peer.currency)
+        put("occurred_at", peer.occurredAt)
+        put("counterparty", peer.counterparty)
+        put("note", peer.note)
+    }
+    val other = ImportMemberDetail(peer.rowRef, peer.transactionId, relation.action, peerFields.toStructuredObject(),
+        editableFields = emptyList(), allowedActions = emptyList(), rowRevision = null)
+    val projectedFields = buildJsonObject {
+        put("account_id", detail.accountId)
+        put("components", Json.encodeToJsonElement(detail.components))
+        put("amount", row.amount)
+        put("currency", row.currency)
+        put("occurred_at", row.occurredAt)
+        put("counterparty", row.counterparty)
+        put("note", row.note)
+    }
+    val selectedMember = member.copy(fields = projectedFields.toStructuredObject(),
+        editableFields = emptyList(), allowedActions = emptyList())
+    val members = if (relation.isPrimary) listOf(selectedMember, other) else listOf(other, selectedMember)
+    val option = ImportPairOption(relation.suggestionId, relation.kind, relation.action, candidateId = null,
+        candidates = emptyList(), members = members.map { ImportMemberRef(it.rowRef, it.transactionId) },
+        allowedActions = emptyList(), code = null)
+    return current.copy(relationChoices = listOf(option), relationMembers = members)
 }
 
 internal fun OnlineImportContextDto.toOnlineImportContext(names: Map<String,String>): ImportContext {

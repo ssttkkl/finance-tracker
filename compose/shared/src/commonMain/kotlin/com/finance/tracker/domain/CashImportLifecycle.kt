@@ -127,6 +127,7 @@ data class ImportReceipt(
     val pendingTransactionIds: List<String>? = null,
     val importSessionId: String? = null,
     val importSessionRevision: Long? = null,
+    val pendingRelationCount: Long = 0,
 )
 internal fun ImportReceipt.pendingCashFilters() = CashFilters(
     confirmationStatus = "pending",

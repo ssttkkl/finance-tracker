@@ -84,7 +84,10 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                 val relationChoices = detail.relationChoices.distinctBy { it.suggestionId }
                 val relationEffects = detail.relationEffects.distinctBy { it.relationId }
                 val hasAssociation = detail.members.size > 1 || relationChoices.isNotEmpty() || relationEffects.isNotEmpty()
-                if (hasAssociation) CashImportDisclosure(localizedText("copy_f46e36d281"), associationExpanded,
+                val suggestionsOnly = relationEffects.isEmpty() && detail.members.size == 1 &&
+                    relationChoices.isNotEmpty() && relationChoices.all { it.action == "defer" }
+                if (hasAssociation) CashImportDisclosure(
+                    localizedText(if (suggestionsOnly) "cash_detail_suggestion" else "copy_f46e36d281"), associationExpanded,
                     onClick = { associationExpanded = !associationExpanded },
                     modifier = Modifier.testTag("cash.import.associations-toggle")) {
                     val effectReferences = relationEffects.flatMap { it.members }.toSet()

@@ -687,7 +687,14 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
                         }
                     }
                     HorizontalDivider()
-                    receipt.pendingItemCount?.takeIf { it > 0 }?.let { Text(localizedText("cash_pending_count", it.toString())) }
+                    receipt.pendingItemCount?.takeIf { it > 0 }?.let { total ->
+                        val related = receipt.pendingRelationCount
+                        Text(when (related) {
+                            0L -> localizedText("cash_pending_count", total.toString())
+                            total -> localizedText("cash_import_pending_relations", related.toString())
+                            else -> localizedText("cash_import_pending_mixed", total.toString(), related.toString())
+                        })
+                    }
                 } else {
                     state.errorCode?.let { Text(cashImportTaskErrorText(it), color = MaterialTheme.colorScheme.error) }
                 }

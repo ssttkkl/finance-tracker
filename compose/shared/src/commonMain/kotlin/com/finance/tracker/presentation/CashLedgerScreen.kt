@@ -1504,7 +1504,7 @@ internal data class CashLedgerRowContent(
     val accountLabel: String, val categoryLabel: String, val economicLabel: String?, val sourceLabel: String?,
     val confirmationStatus: String, val amountLabel: String, val negative: Boolean,
     val statusTags: List<CashLedgerRowStatusTag> = emptyList(), val showConfirmationStatus: Boolean = false,
-    val relationshipSummary: String? = null, val attentionSummary: String? = null,
+    val attentionSummary: String? = null,
     val auxiliaryColumn: CashLedgerAuxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
     val businessLabel: String? = null,
     val amountUnknown: Boolean = false,
@@ -1514,13 +1514,18 @@ internal enum class CashLedgerRowStatusTag(val testKey: String, val labelId: Str
     DRAFT("draft", "cash_draft_needs_details"),
     NEEDS_REVIEW("needs-review", "cash_information_needs_review"),
     RELATION_PENDING("relation-pending", "cash_pair_suggestion"),
+    IMPORT_RELATION_PENDING("relation-pending", "cash_detail_suggestion"),
     SOURCE_UPDATE("source-update", "cash_source_update_needs_review"),
     SOURCE_IDENTITY("source-identity", "cash_source_identity_needs_review"),
 }
 
-internal fun cashAttentionTags(state: String, confirmationStatus: String, codes: List<String>): List<CashLedgerRowStatusTag> = buildList {
+internal fun cashAttentionTags(
+    state: String, confirmationStatus: String, codes: List<String>, importPreview: Boolean = false,
+): List<CashLedgerRowStatusTag> = buildList {
     if (state == "draft") add(CashLedgerRowStatusTag.DRAFT)
-    if ("relation_pending" in codes) add(CashLedgerRowStatusTag.RELATION_PENDING)
+    if ("relation_pending" in codes) {
+        add(if (importPreview) CashLedgerRowStatusTag.IMPORT_RELATION_PENDING else CashLedgerRowStatusTag.RELATION_PENDING)
+    }
     if ("source_update_pending" in codes) add(CashLedgerRowStatusTag.SOURCE_UPDATE)
     if ("source_identity_ambiguous" in codes) add(CashLedgerRowStatusTag.SOURCE_IDENTITY)
     if (confirmationStatus == "pending" && isEmpty()) add(CashLedgerRowStatusTag.NEEDS_REVIEW)
@@ -1579,10 +1584,6 @@ internal fun CashLedgerRow(
                     Text(item.counterparty.ifBlank { "—" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(item.note.ifBlank { "—" }, Modifier.testTag("ledger.note-${item.id}"), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    item.relationshipSummary?.let {
-                        Text(it, Modifier.testTag("ledger.relationship-${item.id}"), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
                     item.attentionSummary?.let {
                         Text(it, Modifier.testTag("ledger.attention-${item.id}"), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1674,10 +1675,6 @@ internal fun CashLedgerRow(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    item.relationshipSummary?.let {
-                        Text(it, Modifier.testTag("ledger.relationship-${item.id}"), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
                     item.attentionSummary?.let {
                         Text(it, Modifier.testTag("ledger.attention-${item.id}"), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1731,17 +1728,10 @@ private fun CashLedgerRowStatusTags(item: CashLedgerRowContent) {
     val colorRoles = LocalFinanceColorRoles.current
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         item.statusTags.forEach { tag ->
-            val (containerColor, contentColor) = when (tag) {
-                CashLedgerRowStatusTag.DRAFT -> colorRoles.warning to colorRoles.background
-                CashLedgerRowStatusTag.NEEDS_REVIEW,
-                CashLedgerRowStatusTag.RELATION_PENDING,
-                CashLedgerRowStatusTag.SOURCE_UPDATE,
-                CashLedgerRowStatusTag.SOURCE_IDENTITY -> colorRoles.warning to colorRoles.background
-            }
             Surface(
                 modifier = Modifier.testTag("ledger.status-tag-${item.id}-${tag.testKey}"),
-                color = containerColor,
-                contentColor = contentColor,
+                color = colorRoles.warning,
+                contentColor = colorRoles.background,
                 shape = MaterialTheme.shapes.small,
             ) {
                 Text(localizedText(tag.labelId), Modifier.padding(horizontal = 8.dp, vertical = 3.dp),

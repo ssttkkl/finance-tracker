@@ -120,6 +120,17 @@ fn build(
             matched.push(view);
         }
     }
+    let pending_relation_count = query.filters().contains_key("import_receipt_id").then(|| {
+        matched
+            .iter()
+            .filter(|view| {
+                view.projection
+                    .members
+                    .iter()
+                    .any(|id| data.records[id].codes.contains("relation_pending"))
+            })
+            .count() as i64
+    });
     let selection = scope.select(&entries, &page)?;
     let totals = selection.totals;
     let total = i32::try_from(totals.total).map_err(|_| snapshot::incomplete())?;
@@ -136,6 +147,7 @@ fn build(
         filter_options,
         monthly_summaries: monthly_views(totals.summaries),
         pending_item_count: totals.pending as i64,
+        pending_relation_count,
         month_positions: totals
             .positions
             .into_iter()

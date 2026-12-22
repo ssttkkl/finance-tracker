@@ -136,7 +136,8 @@ class FinanceApiClientTest {
         val engine = MockEngine { request ->
             requests += Json.decodeFromString<CashPageRequestDto>(request.body.toByteArray().decodeToString())
             if (requests.size == 2) respond("""{"error":{"code":"read_snapshot_changed"}}""", HttpStatusCode.Conflict)
-            else respondJson(onlinePage.replace("{}", """{"import_receipt_id":"receipt","confirmation_status":"pending"}"""))
+            else respondJson(onlinePage.replace("{}", """{"import_receipt_id":"receipt","confirmation_status":"pending"}""")
+                .replace("\"pending_item_count\"", """ "pending_relation_count":0,"pending_item_count" """))
         }
         val api = FinanceApiClient({ "https://test.invalid" }, MemoryTokenStore("token"), engine)
         try {
