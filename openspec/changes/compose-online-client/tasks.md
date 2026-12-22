@@ -1,5 +1,16 @@
 # Compose 在线迁移
 
+## 移除会话中不可达的离线状态
+
+- [x] 1. 思考。C 类。Web、Android、iOS 共用的正式会话始终传入在线状态，仍保留离线浏览文案和轮询分支。重试标志与错误是否存在完全相同。
+- [x] 2. 计划。按在线客户端合同移除不可达条件和未使用的资源。会话检查、请求失败、重试、前台轮询、工作区读写权限和加密恢复记录保持不变。不更改演示环境或投资能力。
+- [x] 3. 拆分。先在既有在线客户端检查中捕获残留，再清理共享状态、构造和引用。暂存副本独立验证，不含待确认的界面。
+- [x] 4. 构建。online-client.py 先检出两个 Kotlin 文件和四份资源，移除原来始终为假的 offline 和重复的 manualRetry 后通过。三端继续以就绪和检查状态决定提交资格。仅错误存在时提供原重试操作。
+- [x] 5. 审查。独立 5a 产品、工程和权限以及 5b 契约、复用与设计复核通过。唯一正式构造和默认值均无法进入离线分支。共享层已覆盖 Web 与原生端，页面、文字、行为及无障碍语义均无可达变化，无新界面演示。检查确认所有语言资源不再包含 session_offline。
+- [x] 6. 验证。2026-12-22 09:28 CST，HEAD 和基线 6d33120a4 加本步。隔离暂存内容，排除待确认界面。首次 Android 缺 FT_PAGE_FIXTURES，先用 Rust、SQLite 和 PostgreSQL 18 专用测试库运行 associations.py 和 FT_TEST_PDF=1 的 cash-page.py 后，用两库新响应通过 :shared:testAndroidHostTest 876 项，排除投资集成。:shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDistribution 通过。iOS 直连同版 SQLCipher，:shared:compileKotlinIosArm64、:shared:iosSimulatorArm64Test 中访问、收支展示、收支状态、会话共 81 项通过。标准 SwiftPM、原生设备未验证。OpenSpec 全量严格校验 43 项及 git diff --check 通过。
+- [x] 6. 浏览器。Chromium 151 访问 http://127.0.0.1:29828，390×844 等视口检查注册、首次工作区中英文预填、工作区重试和切换退出、助手断网重试、月度汇总、分类保存失败及改名。首次 en-US 出现 ERR_CONNECTION_CLOSED，原样重跑 9 项全部通过。额外执行 node --test compose/tools/*.node-test.mjs，原提交和暂存副本均通过 2 项、失败 4 项。命中相同的中文注释及固定文字、记账恢复序列化、展示层依赖等，单独复核。
+- [x] 7. 收尾。在线规格和功能地图已经说明三端行为，未改变功能、用语或恢复数据格式，无需新增通用规则。可整体回退，无数据迁移。未发布。
+
 ## 收支浏览器用例改用在线账本
 
 - [x] 1. 思考。C 级。月度汇总和流水详情用例只向停用的全量快照接口传样本，当前页面收到空列表。另有管理页测试用快照控制空分类。

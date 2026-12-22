@@ -3,6 +3,7 @@ from pathlib import Path
 
 compose = Path(__file__).resolve().parents[3]
 blocked = (
+    "connection.offline", "session_offline",
     "/api/v1/ledger/snapshot",
     "class LedgerSnapshotDto", "class SqlLedgerSnapshotStore", "class SqlLedgerSessionStore",
     "class CashLedgerOperations", "class LocalCashLedgerQuery", "class CashRelationCoreRules",
@@ -16,7 +17,8 @@ blocked = (
     "LedgerImportBatches", "SqlLedgerImportBatchStore", "openCashImportPreview(",
 )
 violations = []
-for pattern in ("*/src/*Main/**/*.kt", "*/src/main/**/*.kt", "iosApp/iosApp/**/*.swift"):
+for pattern in ("*/src/*Main/**/*.kt", "*/src/main/**/*.kt", "iosApp/iosApp/**/*.swift",
+                "shared/src/commonMain/composeResources/values*/strings.xml"):
     for path in compose.glob(pattern):
         text = path.read_text(encoding="utf-8")
         for marker in blocked:

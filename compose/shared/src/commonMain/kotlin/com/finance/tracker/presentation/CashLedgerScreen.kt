@@ -229,8 +229,8 @@ internal fun CashLedgerScreen(
 
     val connection = LocalSessionConnection.current
     val foreground = rememberPageVisible()
-    LaunchedEffect(viewModel, foreground, connection.offline, connection.checking) {
-        viewModel.setPolling(foreground && !connection.offline && !connection.checking)
+    LaunchedEffect(viewModel, foreground, connection.checking) {
+        viewModel.setPolling(foreground && !connection.checking)
     }
     DisposableEffect(viewModel) { onDispose { viewModel.setPolling(false) } }
     val canWrite = session.workspaces.firstOrNull { it.id == session.activeWorkspaceId }?.role?.canWrite == true

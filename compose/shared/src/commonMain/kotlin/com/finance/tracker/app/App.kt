@@ -372,10 +372,9 @@ private fun FinanceTrackerAppContent(
 
     FinanceTheme {
         CompositionLocalProvider(LocalSessionConnection provides SessionConnection(
-            offline = false, checking = accessBusy,
+            checking = accessBusy,
             ready = session?.activeWorkspaceId == null || ledgerSessionReady,
             error = accessError,
-            manualRetry = accessError != null,
             reconnect = { accessViewModel.retrySession(session?.activeWorkspaceId) },
         )) {
         BoxWithConstraints(
