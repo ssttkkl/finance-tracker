@@ -35,9 +35,9 @@ async fn selection(tx: &mut WorkspaceTx, w: &str, ids: &str) -> FtResult<Vec<Row
     macro_rules! select { ($keys:literal) => {concat!("SELECT e.id,CAST(e.root_transaction_id AS BIGINT),CAST(e.identity_transaction_id AS BIGINT),
         CAST(e.revision AS BIGINT),e.category_id,CAST(e.manual_fields AS TEXT),
         CAST(m.transaction_id AS BIGINT),CAST(m.standalone_values AS TEXT),CAST(m.standalone_manual_fields AS TEXT),
-        (t.id IS NOT NULL AND t.deleted_at IS NULL)
+        EXISTS (SELECT 1 FROM cash_transactions t
+                WHERE t.workspace_id=m.workspace_id AND t.id=m.transaction_id AND t.deleted_at IS NULL)
         FROM cash_entries e JOIN cash_entry_members m ON m.workspace_id=e.workspace_id AND m.entry_id=e.id
-        LEFT JOIN cash_transactions t ON t.workspace_id=m.workspace_id AND t.id=m.transaction_id
         WHERE e.workspace_id=$1 AND e.id IN ", $keys)}; }
     match tx {
         WorkspaceTx::Sqlite(db) => {

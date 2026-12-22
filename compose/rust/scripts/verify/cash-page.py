@@ -5214,6 +5214,14 @@ COMMIT;
     for stale in (version-1,str(version),True):
         deletion(target,stale,status=409)
     deletion(target+["cash-entry:missing"],version,status=409)
+    sql(f"UPDATE cash_transactions SET deleted_at=CURRENT_TIMESTAMP WHERE workspace_id='{workspace}' AND id={b}")
+    try:
+        for preview_only in (True, False):
+            rejected = deletion(target,version,preview=preview_only,status=409)
+            assert rejected["error"]["code"] == "projection.version_conflict"
+        assert sql(f"SELECT count(*) FROM cash_transactions WHERE id={a} AND deleted_at IS NULL") == "1"
+    finally:
+        sql(f"UPDATE cash_transactions SET deleted_at=NULL WHERE workspace_id='{workspace}' AND id={b}")
     assert page(start_index=0)["projection_version"] == version
     sql(f"""UPDATE cash_entry_members SET entry_id='{kept}' WHERE workspace_id='{workspace}' AND transaction_id={b}""")
     deletion(target,version,status=409)
