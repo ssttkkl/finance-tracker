@@ -2,13 +2,11 @@ package com.finance.tracker.data
 
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
-import com.finance.tracker.domain.CashCreationRecovery
 import com.finance.tracker.domain.LedgerCacheScope
-import kotlinx.serialization.json.Json
 
 internal class SqlCashCreationJournal private constructor(private val driver: SqlDriver) {
     suspend fun read(scope: LedgerCacheScope, tokenKey: String): CashCreationRecovery? =
-        readText(scope, tokenKey)?.let { Json.decodeFromString<CashCreationRecovery>(it) }
+        readText(scope, tokenKey)?.let(CashCreationRecovery::decode)
 
     private suspend fun readText(scope: LedgerCacheScope, tokenKey: String): String? =
         driver.executeQuery(null, """
@@ -76,8 +74,8 @@ internal class SqlCashCreationJournal private constructor(private val driver: Sq
     suspend fun swap(
         scope: LedgerCacheScope, tokenKey: String, previous: CashCreationRecovery?, next: CashCreationRecovery?,
     ): Boolean {
-        val encoded = next?.let { Json.encodeToString(it) }
-        val old = previous?.let { Json.encodeToString(it) }
+        val encoded = next?.encode()
+        val old = previous?.encode()
         if (old == null) {
             checkNotNull(encoded)
             driver.execute(null, """

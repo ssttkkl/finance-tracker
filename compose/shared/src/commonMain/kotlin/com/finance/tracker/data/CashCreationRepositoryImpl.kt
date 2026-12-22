@@ -14,39 +14,83 @@ import com.finance.tracker.client.ClientPendingCommand
 
 internal class KtorCashCreationRepository(
     private val operations: CashBusinessOperations,
-    private val journal: (suspend (FinanceApiClient) -> CashCreationJournal)? = null,
+    private val journal: suspend (FinanceApiClient) -> CashCreationJournal,
 ) : CashCreationRepository {
-    override val supportsIdempotentSave = true
-    override val supportsDurableRecovery: Boolean get() = journal != null
+    override val supportsRecovery = true
 
-    override suspend fun pending(workspaceId: String, principalEmail: String): CashCreationRecovery? =
-        bound(workspaceId, principalEmail) { fixed -> checkNotNull(journal).invoke(fixed).read() }
+    override suspend fun pending(workspaceId: String, principalEmail: String): CashCreationRequest.Pending? =
+        bound(workspaceId, principalEmail) { fixed ->
+            journal(fixed).read()?.let { CashCreationRequest.Pending(it.command.id, it.draft) }
+        }
 
     override suspend fun acknowledgeRecovery(commandId: String, workspaceId: String, principalEmail: String) {
         bound(workspaceId, principalEmail) { fixed ->
-            val storage = checkNotNull(journal).invoke(fixed)
+            val storage = journal(fixed)
             val saved = storage.read()
             if (saved != null && saved.command.id == commandId && saved.command.receipt != null) storage.swap(saved, null)
         }
     }
 
-    override suspend fun saveRecovery(recovery: CashCreationRecovery, workspaceId: String, principalEmail: String, lookupFirst: Boolean) {
-        bound(workspaceId, principalEmail, write = true) { fixed ->
-            val storage = checkNotNull(journal).invoke(fixed)
-            val saved = storage.read()
-            if (saved != null && saved.command.copy(storedReceipt = null) != recovery.command.copy(storedReceipt = null))
-                creationConflict()
-            if (saved == null && !storage.swap(null, recovery)) creationConflict()
-            val original = saved ?: recovery
-            val receipt = try {
-                fixed.executeFixedCashCommand(original.command, lookupFirst || saved != null)
-            } catch (failure: ClientOperationFailure) {
-                if (failure.commitState == "not_committed" && !storage.swap(original, null))
-                    throw ClientOperationFailure("result_unknown", cause = failure, commitState = "unknown", operationId = original.command.id)
-                throw failure
+    override suspend fun save(request: CashCreationRequest, workspaceId: String, principalEmail: String) {
+        var preparingNew = request is CashCreationRequest.New
+        try {
+            bound(workspaceId, principalEmail, write = true) { fixed ->
+                val storage = journal(fixed)
+                val original = when (request) {
+                    is CashCreationRequest.Pending -> storage.read()?.takeIf {
+                        it.command.id == request.id && it.draft == request.draft
+                    } ?: creationConflict()
+                    is CashCreationRequest.New -> storage.prepare(request)
+                }
+                preparingNew = false
+                submit(fixed, storage, original, lookupFirst = request is CashCreationRequest.Pending)
             }
-            if (original.command.receipt == null && !storage.swap(original, original.copy(command = original.command.copy(storedReceipt = receipt))))
-                throw ClientOperationFailure("result_unknown", commitState = "unknown", operationId = original.command.id)
+        } catch (failure: DomainFailure) {
+            if (!preparingNew || failure.code == "operation_conflict" || failure.commitState == "unknown") throw failure
+            throw DomainFailure(failure.code, failure.status, failure.category, commitState = "not_committed",
+                diagnostic = failure.diagnostic, cause = failure)
+        }
+    }
+
+    private suspend fun CashCreationJournal.prepare(request: CashCreationRequest.New): CashCreationRecovery {
+        if (read() != null) creationConflict()
+        val command = freezeComposeCashCreation(request.draft.mode, request.input, request.id, request.accountIds)
+        val pending = CashCreationRecovery(command, request.draft)
+        val saved = try {
+            swap(null, pending)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // 写入成功后的回读也可能失败。只有确认存储仍为空，才允许修改表单重新提交。
+            val current = try {
+                read()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (readFailure: Exception) {
+                throw ClientOperationFailure("result_unknown", cause = readFailure, commitState = "unknown", operationId = command.id)
+            }
+            if (current == null) throw failure
+            if (current.command.id != command.id || current.draft != request.draft) creationConflict()
+            throw ClientOperationFailure("result_unknown", cause = failure, commitState = "unknown", operationId = command.id)
+        }
+        if (!saved) creationConflict()
+        return pending
+    }
+
+    private suspend fun submit(
+        fixed: FinanceApiClient, storage: CashCreationJournal, original: CashCreationRecovery, lookupFirst: Boolean,
+    ) {
+        val command = original.command
+        val receipt = try {
+            fixed.executeFixedCashCommand(command, lookupFirst)
+        } catch (failure: ClientOperationFailure) {
+            if (failure.commitState == "not_committed" && !storage.swap(original, null)) {
+                throw ClientOperationFailure("result_unknown", cause = failure, commitState = "unknown", operationId = command.id)
+            }
+            throw failure
+        }
+        if (command.receipt == null && !storage.swap(original, original.copy(command = command.copy(storedReceipt = receipt)))) {
+            throw ClientOperationFailure("result_unknown", commitState = "unknown", operationId = command.id)
         }
     }
 
@@ -63,23 +107,9 @@ internal class KtorCashCreationRepository(
     }
 
     private fun creationConflict(): Nothing = throw DomainFailure("operation_conflict", 409, FailureCategory.RECOVERABLE)
-
-    override suspend fun save(mode: CashCreationMode, input: StructuredObject, key: String, accountIds: List<String>,
-        workspaceId: String, principalEmail: String) = save(mode, input, key, accountIds, workspaceId, principalEmail, lookupFirst = false)
-
-    override suspend fun resume(mode: CashCreationMode, input: StructuredObject, key: String, accountIds: List<String>,
-        workspaceId: String, principalEmail: String) = save(mode, input, key, accountIds, workspaceId, principalEmail, lookupFirst = true)
-
-    private suspend fun save(mode: CashCreationMode, input: StructuredObject, key: String, accountIds: List<String>,
-        workspaceId: String, principalEmail: String, lookupFirst: Boolean) {
-        bound(workspaceId, principalEmail, write = true) { fixed ->
-            val command = freezeComposeCashCreation(mode, input, key, accountIds)
-            fixed.executeFixedCashCommand(command, lookupFirst)
-        }
-    }
 }
 
-internal fun freezeComposeCashCreation(mode: CashCreationMode, input: StructuredObject, key: String, accountIds: List<String>): ClientPendingCommand {
+private fun freezeComposeCashCreation(mode: CashCreationMode, input: StructuredObject, key: String, accountIds: List<String>): ClientPendingCommand {
     val fields = input.toJsonObject()
     fun text(field: String) = fields[field]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content
     fun required(field: String) = checkNotNull(text(field)) { "cash_creation_input_missing" }

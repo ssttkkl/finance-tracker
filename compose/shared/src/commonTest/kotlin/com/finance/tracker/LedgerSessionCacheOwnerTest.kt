@@ -134,7 +134,7 @@ class LedgerSessionCacheOwnerTest {
         override suspend fun clearTokenRecords(token: String) = error("Unexpected token cleanup")
         override fun cashCreationJournal(token: String) = object : CashCreationJournal {
             override suspend fun read() = null
-            override suspend fun swap(previous: com.finance.tracker.domain.CashCreationRecovery?, next: com.finance.tracker.domain.CashCreationRecovery?) = error("unexpected swap")
+            override suspend fun swap(previous: com.finance.tracker.data.CashCreationRecovery?, next: com.finance.tracker.data.CashCreationRecovery?) = error("unexpected swap")
         }
         override suspend fun close() { closes++; beforeClose?.invoke() }
         override suspend fun clear(scope: LedgerCacheScope) { clears++ }

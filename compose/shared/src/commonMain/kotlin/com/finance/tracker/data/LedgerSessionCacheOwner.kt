@@ -39,7 +39,7 @@ internal class LedgerSessionCacheOwner(
         override suspend fun read() = withLedgerStorage { storage ->
             storage.journalForSession().read()
         }
-        override suspend fun swap(previous: com.finance.tracker.domain.CashCreationRecovery?, next: com.finance.tracker.domain.CashCreationRecovery?) =
+        override suspend fun swap(previous: CashCreationRecovery?, next: CashCreationRecovery?) =
             withLedgerStorage { storage ->
                 storage.journalForSession().swap(previous, next)
             }

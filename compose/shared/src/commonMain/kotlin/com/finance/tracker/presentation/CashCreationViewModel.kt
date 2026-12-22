@@ -2,7 +2,10 @@ package com.finance.tracker.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.finance.tracker.data.freezeComposeCashCreation
+import com.finance.tracker.core.DiagnosticAction
+import com.finance.tracker.core.DiagnosticFeature
+import com.finance.tracker.core.DiagnosticLogger
+import com.finance.tracker.core.NoOpDiagnosticLogger
 import com.finance.tracker.domain.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -17,10 +20,10 @@ data class CashCreationState(val draft: CashCreationDraft? = null, val baseline:
     val dirty: Boolean get() = draft?.copy(mode = CashCreationMode.ORDINARY) != baseline?.copy(mode = CashCreationMode.ORDINARY)
 }
 class CashCreationViewModel(private val repository: CashCreationRepository, private val workspaceId: String?,
-    private val principalEmail: String) : ViewModel() {
-    private data class Command(val mode: CashCreationMode, val input: StructuredObject?, val key: String, val accountIds: List<String>,
-        val recovery: CashCreationRecovery? = null)
-    private var original: Command? = null
+    private val principalEmail: String,
+    private val diagnostics: DiagnosticLogger = NoOpDiagnosticLogger,
+) : ViewModel() {
+    private var original: CashCreationRequest.Pending? = null
     private val mutableState = MutableStateFlow(CashCreationState())
     val state = mutableState.asStateFlow()
     fun open(accounts: List<Account>, occurredAt: String) {
@@ -37,7 +40,7 @@ class CashCreationViewModel(private val repository: CashCreationRepository, priv
             "counterparty_account_attrs" to "", "note" to "")),
             CashTransferInput(from?.id?.toString().orEmpty(), to?.id?.toString().orEmpty(), from?.currencies?.firstOrNull().orEmpty(),
                 to?.currencies?.firstOrNull().orEmpty(), occurredAt = occurredAt))
-        val durable = repository.supportsDurableRecovery && workspaceId != null
+        val durable = repository.supportsRecovery && workspaceId != null
         mutableState.value = state.value.copy(draft = draft, baseline = draft, errorCode = null, unknown = false, visible = true,
             busy = durable, fieldErrors = emptyList())
         if (durable) viewModelScope.launch {
@@ -45,8 +48,7 @@ class CashCreationViewModel(private val repository: CashCreationRepository, priv
                 val saved = repository.pending(requireNotNull(workspaceId), principalEmail)
                 if (saved == null) mutableState.value = state.value.copy(busy = false)
                 else {
-                    val command = saved.command
-                    original = Command(saved.draft.mode, null, command.id, command.accountIds, saved)
+                    original = saved
                     mutableState.value = state.value.copy(draft = saved.draft, baseline = saved.draft,
                         busy = false, unknown = true, canResumeSave = true)
                 }
@@ -91,8 +93,7 @@ class CashCreationViewModel(private val repository: CashCreationRepository, priv
         val draft = state.value.draft ?: return
         if (state.value.busy || state.value.unknown && !state.value.canResumeSave) return
         val workspace = workspaceId ?: return
-        val keyed = repository.supportsIdempotentSave
-        val durable = keyed && repository.supportsDurableRecovery
+        val recoverable = repository.supportsRecovery
         val transfer = draft.mode == CashCreationMode.TRANSFER
         val split = draft.ordinary.values["cash_granularity"] == "aggregate"
         if (original == null) {
@@ -109,8 +110,7 @@ class CashCreationViewModel(private val repository: CashCreationRepository, priv
             val accountIds = if (draft.mode == CashCreationMode.ORDINARY) listOf(draft.ordinary.values.getValue("account_id"))
                 else listOf(draft.transfer.fromAccountId, draft.transfer.toAccountId)
             val key = Random.nextBytes(24).toHexString()
-            val recovery = if (durable) CashCreationRecovery(freezeComposeCashCreation(draft.mode, input, key, accountIds), draft) else null
-            Command(draft.mode, input, key, accountIds, recovery)
+            CashCreationRequest.New(key, draft, input, accountIds)
         } catch (failure: DomainFailure) {
             val mapped = cashFieldErrorKeyFor(failure.code, transfer, split)
             mutableState.value = state.value.copy(
@@ -119,46 +119,36 @@ class CashCreationViewModel(private val repository: CashCreationRepository, priv
             )
             return
         }
-        val continuing = original != null
-        if (keyed) original = command
         mutableState.value = state.value.copy(busy = true, errorCode = null, fieldErrors = emptyList())
         viewModelScope.launch {
             try {
-                if (durable) {
-                    repository.saveRecovery(checkNotNull(command.recovery), workspace,
-                        principalEmail, lookupFirst = continuing)
-                } else {
-                    val input = checkNotNull(command.input)
-                    if (keyed && continuing) repository.resume(command.mode, input, command.key, command.accountIds,
-                        workspace, principalEmail)
-                    else repository.save(command.mode, input, command.key, command.accountIds,
-                        workspace, principalEmail)
-                }
-                original = null
-                mutableState.value = CashCreationState(savedRevision = state.value.savedRevision + 1)
-                if (durable) {
-                    try { repository.acknowledgeRecovery(command.key, workspace, principalEmail) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { }
-                }
+                repository.save(command, workspace, principalEmail)
             } catch (cancelled: CancellationException) {
-                mutableState.value = state.value.copy(busy = false, unknown = keyed, canResumeSave = keyed)
+                if (recoverable) original = CashCreationRequest.Pending(command.id, draft)
+                mutableState.value = state.value.copy(busy = false, unknown = recoverable, canResumeSave = recoverable)
                 throw cancelled
-            }
-            catch (failure: Exception) {
+            } catch (failure: Exception) {
                 val known = failure as? DomainFailure
-                val unknown = if (durable) {
-                    known?.commitState != "not_committed" && known?.code != "operation_conflict"
-                } else {
-                    known == null || known.commitState != "not_committed" && (continuing ||
-                        known.commitState == "unknown" || known.status == 0 || known.status == 408 ||
-                        known.status >= 500 || known.status in 200..299)
-                }
-                if (!unknown) original = null
+                val unknown = known == null || known.commitState != "not_committed" && (
+                    recoverable || known.commitState == "unknown" || known.status == 0 || known.status == 408 ||
+                        known.status >= 500 || known.status in 200..299
+                    )
+                val canResume = recoverable && unknown && known?.code != "operation_conflict"
+                original = if (canResume) CashCreationRequest.Pending(command.id, draft) else null
                 val mapped = known?.let { cashFieldErrorKeyFor(it.code, transfer, split) }
-                mutableState.value = state.value.copy(busy = false, unknown = unknown, canResumeSave = keyed && unknown,
+                mutableState.value = state.value.copy(busy = false, unknown = unknown, canResumeSave = canResume,
                     fieldErrors = mapped?.let { listOf(CashFormError(it.field, it.messageKey)) }.orEmpty(),
                     errorCode = (known?.code ?: "request_failed").takeIf { mapped == null })
+                return@launch
+            }
+            original = null
+            mutableState.value = CashCreationState(savedRevision = state.value.savedRevision + 1)
+            if (recoverable) {
+                try {
+                    repository.acknowledgeRecovery(command.id, workspace, principalEmail)
+                } catch (failure: DomainFailure) {
+                    failure.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_LEDGER, DiagnosticAction.CREATE)
+                }
             }
         }
     }

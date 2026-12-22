@@ -7,7 +7,6 @@ import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.core.TokenStore
 import com.finance.tracker.data.*
 import com.finance.tracker.domain.LedgerCacheScope
-import com.finance.tracker.domain.CashCreationRecovery
 import com.finance.tracker.domain.CashCreationDraft
 import com.finance.tracker.domain.CashOrdinaryInput
 import com.finance.tracker.domain.CashTransferInput

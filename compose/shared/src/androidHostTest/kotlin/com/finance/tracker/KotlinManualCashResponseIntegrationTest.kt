@@ -3,6 +3,7 @@ package com.finance.tracker
 import com.finance.tracker.data.*
 import com.finance.tracker.data.mapping.toStructuredObject
 import com.finance.tracker.domain.CashCreationMode
+import com.finance.tracker.domain.CashCreationRequest
 import com.finance.tracker.domain.DomainFailure
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -36,10 +37,13 @@ internal suspend fun verifyCreationCommands(mode: CashCreationMode, fixture: Str
             val status = source.getValue("status").jsonPrimitive.int
             val response = source.getValue("body").jsonObject
             val calls = mutableListOf<HttpMethod>()
+            val journal = MemoryCreationJournal()
+            var beforeResponse: CashCreationRecovery? = null
             val engine = MockEngine { call ->
                 assertEquals(workspace, call.headers["x-ft-workspace-id"])
                 calls += call.method
                 if (call.method == HttpMethod.Post) {
+                    beforeResponse = assertNotNull(journal.read())
                     assertEquals(endpoint, call.url.encodedPath)
                     assertEquals(key, call.headers["Idempotency-Key"])
                     assertEquals(ids.joinToString(","), call.headers["X-FT-Account-IDs"])
@@ -60,10 +64,13 @@ internal suspend fun verifyCreationCommands(mode: CashCreationMode, fixture: Str
                         return action(fixed)
                     }
                 }
-                val repository = KtorCashCreationRepository(operations)
-                val form = input.toStructuredObject()
-                suspend fun send() = repository.save(mode, form, key, ids, workspace, principal)
-                suspend fun resume() = repository.resume(mode, form, key, ids, workspace, principal)
+                val repository = KtorCashCreationRepository(operations) { journal }
+                val request = newCashRequest(mode, input.toStructuredObject(), key, ids)
+                suspend fun send() = repository.save(request, workspace, principal)
+                suspend fun resume() {
+                    assertTrue(journal.swap(journal.read(), assertNotNull(beforeResponse)))
+                    repository.save(CashCreationRequest.Pending(key, request.draft), workspace, principal)
+                }
                 if (status == 200 && response["status"] == JsonPrimitive("success")) {
                     send()
                     assertEquals(listOf(HttpMethod.Post), calls)

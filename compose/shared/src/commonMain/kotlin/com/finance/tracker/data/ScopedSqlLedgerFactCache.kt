@@ -2,7 +2,6 @@ package com.finance.tracker.data
 
 import app.cash.sqldelight.db.SqlDriver
 import com.finance.tracker.domain.LedgerCacheScope
-import com.finance.tracker.domain.CashCreationRecovery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext

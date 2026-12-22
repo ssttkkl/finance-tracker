@@ -158,7 +158,7 @@ internal fun CashLedgerScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val creationTask: CashCreationViewModel = viewModel(
         key = "cash-creation:${session.user.email}:${session.activeWorkspaceId}:${creationRepository.hashCode()}",
-        factory = viewModelFactory { initializer { CashCreationViewModel(creationRepository, session.activeWorkspaceId, session.user.email) } },
+        factory = viewModelFactory { initializer { CashCreationViewModel(creationRepository, session.activeWorkspaceId, session.user.email, diagnostics) } },
     )
     val creationState by creationTask.state.collectAsStateWithLifecycle()
     val accountTask: ImportAccountViewModel = viewModel(

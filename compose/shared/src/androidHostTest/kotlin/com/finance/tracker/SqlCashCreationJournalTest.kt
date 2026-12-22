@@ -6,7 +6,7 @@ import com.finance.tracker.client.freezeCashTransfer
 import com.finance.tracker.data.SqlCashCreationJournal
 import com.finance.tracker.domain.CashCreationDraft
 import com.finance.tracker.domain.CashCreationMode
-import com.finance.tracker.domain.CashCreationRecovery
+import com.finance.tracker.data.CashCreationRecovery
 import com.finance.tracker.domain.CashOrdinaryInput
 import com.finance.tracker.domain.CashTransferInput
 import com.finance.tracker.domain.LedgerCacheScope
@@ -23,10 +23,15 @@ class SqlCashCreationJournalTest {
     fun preservesOneExactPendingCommandAcrossConnectionsInItsOriginalScope() = runTest {
         val file = File.createTempFile("cash-creation-journal", ".db")
         val scope = LedgerCacheScope("https://ledger.example.invalid", "synthetic", "one")
-        val input = NewCashTransfer("1", "2", "0.123456789012345678", "CNY", "CNY", "2026-11-26", "12:00")
+        val input = NewCashTransfer("1", "2", "0.123456789012345678", "CNY", "USD", "2026-11-26", "12:00", "0.0170", "private-transfer")
         val command = freezeCashTransfer(input, "From", "To", "original")
-        val draft = CashCreationDraft(CashOrdinaryInput(emptyMap()), CashTransferInput(), CashCreationMode.TRANSFER)
+        val draft = CashCreationDraft(
+            CashOrdinaryInput(mapOf("note" to "private-ordinary", "amount" to "-1.20")),
+            CashTransferInput("1", "2", "CNY", "USD", input.amount, "0.0170", "2026-11-26T12:00", "private-transfer"),
+            CashCreationMode.TRANSFER,
+        )
         val original = CashCreationRecovery(command, draft)
+        assertFalse(original.toString().contains("private-"))
         val different = original.copy(command = command.copy(id = "different"))
         try {
             JdbcSqliteDriver("jdbc:sqlite:${file.absolutePath}").use { db ->

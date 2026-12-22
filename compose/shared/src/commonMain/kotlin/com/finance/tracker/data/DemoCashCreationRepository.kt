@@ -3,11 +3,11 @@ package com.finance.tracker.data
 import com.finance.tracker.domain.*
 
 class DemoCashCreationRepository(private val finance: DemoFinanceRepository) : CashCreationRepository {
-    override suspend fun save(mode: CashCreationMode, input: StructuredObject, key: String, accountIds: List<String>,
-        workspaceId: String, principalEmail: String) {
-        when (mode) {
-            CashCreationMode.ORDINARY -> createRecord(input)
-            CashCreationMode.TRANSFER -> createTransfer(input)
+    override suspend fun save(request: CashCreationRequest, workspaceId: String, principalEmail: String) {
+        require(request is CashCreationRequest.New)
+        when (request.draft.mode) {
+            CashCreationMode.ORDINARY -> createRecord(request.input)
+            CashCreationMode.TRANSFER -> createTransfer(request.input)
         }
     }
 

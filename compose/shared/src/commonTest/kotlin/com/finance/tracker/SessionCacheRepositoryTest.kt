@@ -216,10 +216,10 @@ class SessionCacheRepositoryTest {
             "occurred_at" to "2026-11-19T12:00:00Z", "record_type" to "consumption",
         )
         val ids = if (mode == CashCreationMode.TRANSFER) listOf("1", "2") else listOf("1")
-        save(mode, StructuredObject(fields.mapValues { StructuredText(it.value) }), "write", ids, "first", "first@example.test")
+        save(newCashRequest(mode, StructuredObject(fields.mapValues { StructuredText(it.value) }), "write", ids), "first", "first@example.test")
     }
 
-    @Test fun eachCashWriteAttemptsHttpAfterTransportFailure() = runTest {
+    @Test fun transportFailureAllowsIndependentWritesAndRecoveryButBlocksReplacingPendingCreation() = runTest {
         val f = Fixture(); f.seedScopes()
         val repository = f.repository(); repository.restoreSession()
         var requests = 0
@@ -232,16 +232,23 @@ class SessionCacheRepositoryTest {
         })
         try {
             val operations = repository.businessOperations(api)
-            val creation = KtorCashCreationRepository(operations)
+            val journal = MemoryCreationJournal()
+            val creation = KtorCashCreationRepository(operations) { journal }
+            suspend fun resume() {
+                val pending = checkNotNull(creation.pending("first", "first@example.test"))
+                creation.save(pending, "first", "first@example.test")
+            }
             val finance = KtorFinanceRepository(api, operations)
             assertEquals("result_unknown", assertFailsWith<DomainFailure> { creation.submitCreation(CashCreationMode.ORDINARY) }.code)
             assertEquals("network_unavailable", assertFailsWith<DomainFailure> { finance.classifyCashProjections(listOf("cash-entry:one"), 1, null) }.code)
             assertEquals(2, requests)
-            assertEquals("result_unknown", assertFailsWith<DomainFailure> { creation.submitCreation(CashCreationMode.TRANSFER) }.code)
+            assertEquals("operation_conflict", assertFailsWith<DomainFailure> { creation.submitCreation(CashCreationMode.TRANSFER) }.code)
+            assertEquals(2, requests)
+            assertEquals("result_unknown", assertFailsWith<DomainFailure> { resume() }.code)
             assertEquals(3, requests)
             val verified = repository.session()
             assertEquals(WorkspaceRole.ADMIN, verified.workspaces.single().role)
-            assertEquals("result_unknown", assertFailsWith<DomainFailure> { creation.submitCreation(CashCreationMode.ORDINARY) }.code)
+            assertEquals("result_unknown", assertFailsWith<DomainFailure> { resume() }.code)
             assertEquals(4, requests)
         } finally { api.close() }
     }
@@ -277,7 +284,9 @@ class SessionCacheRepositoryTest {
         })
         try {
             val oldWrite = async {
-                assertFailsWith<DomainFailure> { KtorCashCreationRepository(repository.businessOperations(api)).submitCreation(CashCreationMode.ORDINARY) }
+                val journal = MemoryCreationJournal()
+                val creation = KtorCashCreationRepository(repository.businessOperations(api)) { journal }
+                assertFailsWith<DomainFailure> { creation.submitCreation(CashCreationMode.ORDINARY) }
             }
             entered.await(); repository.restoreSession()
             release.complete(Unit); oldWrite.await()

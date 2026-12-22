@@ -54,6 +54,7 @@ class CashCreationViewModelTest {
     @Test fun originalSaveKeepsItsKeyAndBodyAfterClosingAndReopening() = runTest {
         task(keyed = true) { vm, repo ->
             vm.open(accounts, "2026-10-24T12:30")
+            advanceUntilIdle()
             val initial = vm.state.value.draft!!
             vm.update(initial.copy(mode = CashCreationMode.TRANSFER, transfer = initial.transfer.copy(amount = "9")))
             repo.failure = DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
@@ -72,6 +73,35 @@ class CashCreationViewModelTest {
             assertEquals(1, vm.state.value.savedRevision)
         }
     }
+    @Test fun aFailedLocalSaveAllowsEditingButALostOriginalCannotBeSentAsNew() = runTest {
+        task(keyed = true) { vm, repo ->
+            vm.open(accounts, "2026-10-24T12:30")
+            advanceUntilIdle()
+            val draft = assertNotNull(vm.state.value.draft)
+            fun amount(value: String) = draft.copy(mode = CashCreationMode.TRANSFER, transfer = draft.transfer.copy(amount = value))
+            vm.update(amount("9"))
+            repo.failure = DomainFailure("unknown_error", 0, FailureCategory.UNKNOWN, commitState = "not_committed")
+            vm.save(accounts, "UTC")
+            advanceUntilIdle()
+            assertFalse(vm.state.value.unknown)
+            vm.update(amount("10"))
+            assertEquals(amount("10"), vm.state.value.draft)
+            repo.failure = DomainFailure("result_unknown", 0, FailureCategory.RECOVERABLE, commitState = "unknown")
+            vm.save(accounts, "UTC")
+            advanceUntilIdle()
+            assertTrue(vm.state.value.canResumeSave)
+            repo.failure = DomainFailure("operation_conflict", 409, FailureCategory.RECOVERABLE)
+            vm.save(accounts, "UTC")
+            advanceUntilIdle()
+            assertTrue(vm.state.value.unknown)
+            assertFalse(vm.state.value.canResumeSave)
+            vm.save(accounts, "UTC")
+            advanceUntilIdle()
+            assertEquals(3, repo.keyedSaves.size)
+            assertNotEquals(repo.keyedSaves[0].first, repo.keyedSaves[1].first)
+            assertEquals(repo.keyedSaves[1], repo.keyedSaves[2])
+        }
+    }
     @Test fun savingCannotCloseChangeOrSubmitTwice() = runTest { task { vm, repo ->
         vm.open(accounts, "2026-10-24T12:30"); val initial = vm.state.value.draft!!
         vm.update(initial.copy(ordinary = CashOrdinaryInput(initial.ordinary.values + ("amount" to "1"))))
@@ -85,14 +115,21 @@ class CashCreationViewModelTest {
         try { val repo = CreationRepo(keyed); block(CashCreationViewModel(repo, "workspace", "user@example.invalid"), repo) } finally { Dispatchers.resetMain() }
     }
 }
-private class CreationRepo(override val supportsIdempotentSave: Boolean) : CashCreationRepository {
+private class CreationRepo(override val supportsRecovery: Boolean) : CashCreationRepository {
     val keyedSaves = mutableListOf<Triple<String, String, StructuredObject>>()
     val records = mutableListOf<StructuredObject>(); val transfers = mutableListOf<StructuredObject>()
     var gate: CompletableDeferred<Unit>? = null; var failure: DomainFailure? = null
-    override suspend fun save(mode: CashCreationMode, input: StructuredObject, key: String, accountIds: List<String>,
-        workspaceId: String, principalEmail: String) {
-        if (supportsIdempotentSave) keyedSaves += Triple(key, workspaceId, input)
-        if (mode == CashCreationMode.ORDINARY) records += input else transfers += input
+    private var pending: CashCreationRequest.New? = null
+    override suspend fun save(request: CashCreationRequest, workspaceId: String, principalEmail: String) {
+        val command = when (request) {
+            is CashCreationRequest.New -> request.also { pending = it }
+            is CashCreationRequest.Pending -> checkNotNull(pending).also {
+                assertEquals(it.id, request.id)
+                assertEquals(it.draft, request.draft)
+            }
+        }
+        if (supportsRecovery) keyedSaves += Triple(request.id, workspaceId, command.input)
+        if (request.draft.mode == CashCreationMode.ORDINARY) records += command.input else transfers += command.input
         gate?.await()
         failure?.let { throw it }
     }

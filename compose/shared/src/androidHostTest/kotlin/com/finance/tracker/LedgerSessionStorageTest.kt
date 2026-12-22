@@ -16,7 +16,7 @@ import com.finance.tracker.data.ledgerOfflinePrincipal
 import com.finance.tracker.data.LedgerSessionDirectory
 import com.finance.tracker.data.LedgerSessionLocatorStorage
 import com.finance.tracker.domain.LedgerCacheScope
-import com.finance.tracker.domain.CashCreationRecovery
+import com.finance.tracker.data.CashCreationRecovery
 import com.finance.tracker.domain.CashCreationDraft
 import com.finance.tracker.domain.CashOrdinaryInput
 import com.finance.tracker.domain.CashTransferInput
