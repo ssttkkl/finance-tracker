@@ -51,7 +51,9 @@ pub async fn register_alias(
         tx.advance(w).await?;
     }
     tx.commit().await?;
-    Ok(json!({"account_id":alias.account_id, "alias_type":alias.alias_type, "alias_value":value, "created":created}))
+    Ok(
+        json!({"account_id":alias.account_id, "alias_type":alias.alias_type, "alias_value":value, "created":created}),
+    )
 }
 
 mod balances;
@@ -64,7 +66,11 @@ pub(crate) fn invalid() -> FtError {
         .with_details(json!({"commit_state":"not_committed"}))
 }
 
-pub async fn read(state: &AppState, access: &WorkspaceAccess, id: i64) -> FtResult<CashAccountView> {
+pub async fn read(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    id: i64,
+) -> FtResult<CashAccountView> {
     let (mut tx, _, can_write) = access.begin_read_with_role(state).await?;
     let result = current(&mut tx, &access.workspace, id, can_write).await?;
     tx.commit().await?;
@@ -351,7 +357,10 @@ fn currency_batch(raw: &[u8]) -> FtResult<Vec<(i64, String, Change)>> {
     }
     // Serde 也允许按字段顺序解码数组。先检查对象结构，再从原文解码以拒绝重复字段。
     let body: Value = serde_json::from_slice(raw).map_err(|_| invalid())?;
-    let items = body.get("items").and_then(Value::as_array).ok_or_else(invalid)?;
+    let items = body
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid)?;
     if !(1..=100).contains(&items.len()) || !items.iter().all(Value::is_object) {
         return Err(invalid());
     }

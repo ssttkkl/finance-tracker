@@ -1,6 +1,8 @@
 //! 时间：统一 UTC 微秒；本地日期只在展示层按 `Asia/Shanghai` 换算。
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Timelike, Utc};
+use chrono::{
+    DateTime, Datelike, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Timelike, Utc,
+};
 use chrono_tz::Asia::Shanghai;
 
 use crate::error::{FtError, FtResult};
@@ -24,7 +26,10 @@ impl LedgerTime {
 
     pub fn now() -> Self {
         let now = Utc::now();
-        Self(now.with_nanosecond(now.timestamp_subsec_micros() * 1_000).unwrap_or(now))
+        Self(
+            now.with_nanosecond(now.timestamp_subsec_micros() * 1_000)
+                .unwrap_or(now),
+        )
     }
 
     pub fn micros(&self) -> i64 {
@@ -97,7 +102,13 @@ impl LedgerTime {
     /// 存储的 UTC 文本 → 本地墙钟（Asia/Shanghai），用于面向用户的呈现。
     pub fn utc_to_local_wall_clock(text: &str) -> Option<String> {
         let parsed = Self::parse_stored_text(text).ok()?;
-        Some(parsed.0.with_timezone(&DISPLAY_TZ).format("%Y-%m-%d %H:%M:%S").to_string())
+        Some(
+            parsed
+                .0
+                .with_timezone(&DISPLAY_TZ)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string(),
+        )
     }
 
     pub fn local_month_key(&self) -> String {
@@ -105,7 +116,6 @@ impl LedgerTime {
         format!("{:04}-{:02}", local.year(), local.month())
     }
 }
-
 
 /// 解析账单墙钟文本，秒缺失按 `:00` 补齐，纯日期按当日零点。
 fn parse_wall_clock(text: &str) -> Option<NaiveDateTime> {
@@ -126,11 +136,11 @@ fn parse_wall_clock(text: &str) -> Option<NaiveDateTime> {
         }
     }
     if let Ok(date) = NaiveDate::parse_from_str(&normalized, "%Y-%m-%d") {
-        return Some(date.and_hms_opt(0, 0, 0)?);
+        return date.and_hms_opt(0, 0, 0);
     }
     if trimmed.chars().count() == 8 && trimmed.chars().all(|ch| ch.is_ascii_digit()) {
         let date = NaiveDate::parse_from_str(trimmed, "%Y%m%d").ok()?;
-        return Some(date.and_hms_opt(0, 0, 0)?);
+        return date.and_hms_opt(0, 0, 0);
     }
     None
 }
@@ -143,7 +153,10 @@ mod tests {
     fn roundtrips_micros() {
         let time = LedgerTime::from_micros(1_700_000_000_123_456).unwrap();
         assert_eq!(time.micros(), 1_700_000_000_123_456);
-        assert_eq!(LedgerTime::parse_stored_text(&time.sqlite_text()).unwrap(), time);
+        assert_eq!(
+            LedgerTime::parse_stored_text(&time.sqlite_text()).unwrap(),
+            time
+        );
     }
 
     #[test]
@@ -165,7 +178,11 @@ mod tests {
         ] {
             assert_eq!(LedgerTime::parse_stored_text(raw).unwrap(), expected);
         }
-        for raw in ["2026-07-01T12:00:00+08:00Z", "2026-07-01T12:00:00+25:00", "时间1"] {
+        for raw in [
+            "2026-07-01T12:00:00+08:00Z",
+            "2026-07-01T12:00:00+25:00",
+            "时间1",
+        ] {
             assert!(LedgerTime::parse_stored_text(raw).is_err());
         }
     }
@@ -181,7 +198,10 @@ mod tests {
         }
         let time = LedgerTime::parse_stored_text("2027-01-01T00:30:00+01:00").unwrap();
         assert_eq!(time.wire_text(), "2026-12-31T23:30:00");
-        assert_eq!(LedgerTime::parse_stored_text(&time.sqlite_text()).unwrap(), time);
+        assert_eq!(
+            LedgerTime::parse_stored_text(&time.sqlite_text()).unwrap(),
+            time
+        );
     }
 
     #[test]

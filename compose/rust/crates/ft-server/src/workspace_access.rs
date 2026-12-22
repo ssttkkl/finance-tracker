@@ -54,7 +54,9 @@ impl FromRequestParts<AppState> for ReadWorkspace {
 
 impl WorkspaceAccess {
     pub(crate) fn same_session(&self, other: &Self) -> bool {
-        self.workspace == other.workspace && self.user_id == other.user_id && self.digest == other.digest
+        self.workspace == other.workspace
+            && self.user_id == other.user_id
+            && self.digest == other.digest
     }
 
     async fn extract(
@@ -174,11 +176,14 @@ impl WorkspaceAccess {
     }
 
     pub async fn begin_read(&self, state: &AppState) -> FtResult<(WorkspaceTx, i64)> {
-        let (tx,version,_) = self.begin_read_with_role(state).await?;
+        let (tx, version, _) = self.begin_read_with_role(state).await?;
         Ok((tx, version))
     }
 
-    pub async fn begin_read_with_role(&self, state: &AppState) -> FtResult<(WorkspaceTx,i64,bool)> {
+    pub async fn begin_read_with_role(
+        &self,
+        state: &AppState,
+    ) -> FtResult<(WorkspaceTx, i64, bool)> {
         const SCOPE: &str = "SELECT CAST(w.ledger_seq AS BIGINT), CAST(s.expires_at AS TEXT), m.role
             FROM user_sessions s JOIN workspaces w ON w.id=s.active_workspace_id
             JOIN workspace_memberships m ON m.user_id=s.user_id AND m.workspace_id=w.id
@@ -452,16 +457,21 @@ impl WorkspaceTx {
     }
 
     pub(crate) async fn advance(&mut self, workspace: &str) -> FtResult<i64> {
-        const QUERY: &str = "UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=$1 RETURNING ledger_seq";
+        const QUERY: &str =
+            "UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=$1 RETURNING ledger_seq";
         match self {
-            Self::Sqlite(tx) => sqlx::query_scalar(QUERY)
-                .bind(workspace)
-                .fetch_optional(&mut **tx)
-                .await,
-            Self::Postgres(tx) => sqlx::query_scalar(QUERY)
-                .bind(workspace)
-                .fetch_optional(&mut **tx)
-                .await,
+            Self::Sqlite(tx) => {
+                sqlx::query_scalar(QUERY)
+                    .bind(workspace)
+                    .fetch_optional(&mut **tx)
+                    .await
+            }
+            Self::Postgres(tx) => {
+                sqlx::query_scalar(QUERY)
+                    .bind(workspace)
+                    .fetch_optional(&mut **tx)
+                    .await
+            }
         }
         .map_err(storage)?
         .ok_or_else(|| FtError::conflict("workspace_not_selected"))

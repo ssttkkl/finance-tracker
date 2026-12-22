@@ -103,7 +103,11 @@ async fn decode(
         return Err(invalid());
     }
     use crate::worker::Kind;
-    let parsed = match name.rsplit_once('.').map(|(_,ext)|ext.to_ascii_lowercase()).as_deref() {
+    let parsed = match name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .as_deref()
+    {
         Some("pdf") => Some(input.parse(Kind::Pdf, &bytes, password, max_rows).await?),
         Some("xlsx") => Some(input.parse(Kind::Xlsx, &bytes, None, max_rows).await?),
         Some("xls") => Some(input.parse(Kind::Xls, &bytes, None, max_rows).await?),
@@ -172,17 +176,25 @@ pub(crate) async fn upload_file(
     let modified_at_ms = single_header(request.headers(), "x-ft-modified-at-ms")?
         .map(|value| value.parse::<u64>().map_err(|_| invalid()))
         .transpose()?;
-    let original = super::batch_for_write(&state, &access.workspace, &access.user_id, &batch).await?;
+    let original =
+        super::batch_for_write(&state, &access.workspace, &access.user_id, &batch).await?;
     let input = crate::worker::Input::reserve()?;
-    let bytes = input.read(request.into_body(), state.config.max_upload_bytes as usize).await?;
+    let bytes = input
+        .read(request.into_body(), state.config.max_upload_bytes as usize)
+        .await?;
     let file = decode(
         &input,
         state.config.max_rows,
         query.filename,
         password,
         bytes,
-        query.client_file_ref.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-        FileOrder { modified_at_ms, selection_order: None },
+        query
+            .client_file_ref
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        FileOrder {
+            modified_at_ms,
+            selection_order: None,
+        },
     )
     .await?;
     let warnings = file.document.warnings.clone();
@@ -278,7 +290,9 @@ async fn upload_import_file_request(
                 .iter()
                 .find(|file| file.reference == meta.client_file_ref)
             {
-                if original.order.modified_at_ms != order.modified_at_ms || original.digest != format!("{:x}", Sha256::digest(&content)) {
+                if original.order.modified_at_ms != order.modified_at_ms
+                    || original.digest != format!("{:x}", Sha256::digest(&content))
+                {
                     return Err(invalid().into());
                 }
                 let view = current.view(&mut tx, &access, Some(&old)).await?;
@@ -567,7 +581,9 @@ fn change_files(files: &mut Vec<Arc<File>>, session: &str, change: Change) -> Ft
                 .iter()
                 .find(|original| original.reference == file.reference)
             {
-                return if original.digest == file.digest && original.order.modified_at_ms == file.order.modified_at_ms {
+                return if original.digest == file.digest
+                    && original.order.modified_at_ms == file.order.modified_at_ms
+                {
                     Ok(false)
                 } else {
                     Err(invalid())
@@ -730,11 +746,11 @@ async fn modify(
     } else {
         None
     };
-    let pending=match next {
-        Some(entry)=>Some(state.staging.prepare(staged_key(&batch),entry).await?),
-        None=>None,
+    let pending = match next {
+        Some(entry) => Some(state.staging.prepare(staged_key(&batch), entry).await?),
+        None => None,
     };
-    let key=pending.as_ref().map(|item|item.key.as_str());
+    let key = pending.as_ref().map(|item| item.key.as_str());
     const SQL:&str="UPDATE cash_import_batches SET id=$1,session_revision=session_revision+1,source_type=$2,
         row_count=CAST($3 AS INTEGER),status=$4,staged_key=$5,preview_account_id=NULL,preview_ledger_seq=NULL
         WHERE id=$6 AND workspace_id=$7 AND user_id=$8 AND session_revision=$9";

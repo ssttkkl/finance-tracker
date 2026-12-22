@@ -192,7 +192,10 @@ async fn conditional_write_restart_and_expiry() {
     data.files.push(Arc::new(File {
         reference: "file".into(),
         digest: "digest".into(),
-        order: import::files::FileOrder { modified_at_ms: Some(123), selection_order: Some(7) },
+        order: import::files::FileOrder {
+            modified_at_ms: Some(123),
+            selection_order: Some(7),
+        },
         issue: None,
         document,
     }));
@@ -202,7 +205,10 @@ async fn conditional_write_restart_and_expiry() {
     entry.plan = Arc::new(Plan {
         preview_input_id: None,
         relations: Default::default(),
-        outcomes: vec![Outcome::Skipped(ft_import::RowIssue::Direction), Outcome::Posted],
+        outcomes: vec![
+            Outcome::Skipped(ft_import::RowIssue::Direction),
+            Outcome::Posted,
+        ],
         rows: vec![PlannedRow {
             update: None,
             coverage: None,

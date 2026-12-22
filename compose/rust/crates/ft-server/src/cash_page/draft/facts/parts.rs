@@ -37,18 +37,29 @@ pub(super) struct Posting<'a> {
     pub subtype: &'a str,
 }
 
+pub(super) struct Transaction<'a> {
+    pub id: i64,
+    pub account: Option<i64>,
+    pub granularity: &'a str,
+    pub amount: Option<&'a str>,
+    pub currency: Option<&'a str>,
+}
+
 pub(super) async fn prepare(
     tx: &mut WorkspaceTx,
     w: &str,
-    tid: i64,
-    account: Option<i64>,
-    granularity: &str,
-    amount: Option<&str>,
-    currency: Option<&str>,
+    transaction: Transaction<'_>,
     patch: Option<&Value>,
     draft: Option<&Change>,
     posting: Option<Posting<'_>>,
 ) -> FtResult<(Vec<Part>, Vec<String>, Value, Vec<funds::Problem>)> {
+    let Transaction {
+        id: tid,
+        account,
+        granularity,
+        amount,
+        currency,
+    } = transaction;
     let mut problems = Vec::new();
     let saved=rows!(tx,w,(i64,i64,Option<i64>,Text,Text),
         "SELECT CAST(id AS BIGINT),CAST(ordinal AS BIGINT),CAST(account_id AS BIGINT),amount,currency FROM cash_transaction_components

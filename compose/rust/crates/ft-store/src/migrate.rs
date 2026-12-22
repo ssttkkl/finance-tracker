@@ -49,7 +49,10 @@ pub async fn migrate(db: &Db) -> FtResult<()> {
                 if other_tables > 0 {
                     return Err(FtError::new(500, "storage_schema_mismatch"));
                 }
-                let mut tx = pool.begin().await.map_err(|_| FtError::new(500, "storage_unavailable"))?;
+                let mut tx = pool
+                    .begin()
+                    .await
+                    .map_err(|_| FtError::new(500, "storage_unavailable"))?;
                 sqlx::raw_sql(SCHEMA_SQLITE)
                     .execute(&mut *tx)
                     .await
@@ -63,7 +66,9 @@ pub async fn migrate(db: &Db) -> FtResult<()> {
                     .execute(&mut *tx)
                     .await
                     .map_err(|_| FtError::new(500, "storage_schema_init_failed"))?;
-                tx.commit().await.map_err(|_| FtError::new(500, "storage_unavailable"))?;
+                tx.commit()
+                    .await
+                    .map_err(|_| FtError::new(500, "storage_unavailable"))?;
                 return Ok(());
             }
             check_version_sqlite(pool).await
@@ -86,7 +91,10 @@ pub async fn migrate(db: &Db) -> FtResult<()> {
                 if other_tables > 0 {
                     return Err(FtError::new(500, "storage_schema_mismatch"));
                 }
-                let mut tx = pool.begin().await.map_err(|_| FtError::new(500, "storage_unavailable"))?;
+                let mut tx = pool
+                    .begin()
+                    .await
+                    .map_err(|_| FtError::new(500, "storage_unavailable"))?;
                 sqlx::raw_sql(SCHEMA_POSTGRES)
                     .execute(&mut *tx)
                     .await
@@ -100,13 +108,16 @@ pub async fn migrate(db: &Db) -> FtResult<()> {
                     .execute(&mut *tx)
                     .await
                     .map_err(|_| FtError::new(500, "storage_schema_init_failed"))?;
-                tx.commit().await.map_err(|_| FtError::new(500, "storage_unavailable"))?;
+                tx.commit()
+                    .await
+                    .map_err(|_| FtError::new(500, "storage_unavailable"))?;
                 return Ok(());
             }
-            let version: i64 = sqlx::query_scalar("SELECT version::bigint FROM ft_schema_version LIMIT 1")
-                .fetch_one(pool)
-                .await
-                .map_err(|_| FtError::new(500, "storage_schema_mismatch"))?;
+            let version: i64 =
+                sqlx::query_scalar("SELECT version::bigint FROM ft_schema_version LIMIT 1")
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|_| FtError::new(500, "storage_schema_mismatch"))?;
             if version != SCHEMA_VERSION {
                 return Err(FtError::new(500, "storage_schema_mismatch"));
             }
@@ -120,7 +131,9 @@ async fn check_version_sqlite(pool: &sqlx::SqlitePool) -> FtResult<()> {
         .fetch_one(pool)
         .await
         .map_err(|_| FtError::new(500, "storage_schema_mismatch"))?;
-    let version: i64 = row.try_get("version").map_err(|_| FtError::new(500, "storage_schema_mismatch"))?;
+    let version: i64 = row
+        .try_get("version")
+        .map_err(|_| FtError::new(500, "storage_schema_mismatch"))?;
     if version != SCHEMA_VERSION {
         return Err(FtError::new(500, "storage_schema_mismatch"));
     }
@@ -144,9 +157,15 @@ mod tests {
                 .into_iter()
                 .filter(|s| s.starts_with("CREATE TABLE"))
                 .collect();
-            assert!(!sql.contains("cash_import_confirmations"), "{name} 不能创建旧确认队列");
+            assert!(
+                !sql.contains("cash_import_confirmations"),
+                "{name} 不能创建旧确认队列"
+            );
             assert_eq!(tables.len(), 28, "{name} 表数");
-            let business = tables.iter().filter(|s| !s.contains("ft_schema_version")).count();
+            let business = tables
+                .iter()
+                .filter(|s| !s.contains("ft_schema_version"))
+                .count();
             assert_eq!(business, 27, "{name} 业务表数");
         }
     }

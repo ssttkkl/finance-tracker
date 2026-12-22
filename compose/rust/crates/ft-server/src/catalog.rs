@@ -1,8 +1,8 @@
 //! 账户与分类的写路径：CLI 与后续 Compose 建账户、维护分类树都用这里。
 
+use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 use ft_core::error::{FtError, FtResult};
 use ft_core::time::LedgerTime;
-use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 use serde_json::{json, Value};
 
 use crate::state::AppState;
@@ -15,15 +15,28 @@ struct AccountView {
 }
 
 pub(crate) async fn change_account(
-    tx: &mut WorkspaceTx, workspace: &str, id: i64, name: Option<&str>,
-    active: Option<bool>, currencies: Option<&[String]>,
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    id: i64,
+    name: Option<&str>,
+    active: Option<bool>,
+    currencies: Option<&[String]>,
 ) -> FtResult<()> {
     let now = LedgerTime::now();
     let currencies = currencies.map(|values| json!(values).to_string());
     macro_rules! update {
         ($db:expr, $sql:literal, $time:expr) => {
-            sqlx::query($sql).bind(name).bind(active).bind(currencies).bind($time)
-                .bind(workspace).bind(id).execute(&mut **$db).await.map_err(crate::ledger::account_error)?.rows_affected()
+            sqlx::query($sql)
+                .bind(name)
+                .bind(active)
+                .bind(currencies)
+                .bind($time)
+                .bind(workspace)
+                .bind(id)
+                .execute(&mut **$db)
+                .await
+                .map_err(crate::ledger::account_error)?
+                .rows_affected()
         };
     }
     let changed = match tx {
@@ -34,7 +47,9 @@ pub(crate) async fn change_account(
             active=COALESCE($2,active), currencies=COALESCE($3::json,currencies), updated_at=$4::timestamptz,
             revision=revision+1 WHERE workspace_id=$5 AND id=$6", now.wire_text()),
     };
-    if changed != 1 { return Err(FtError::not_found("account_not_found")); }
+    if changed != 1 {
+        return Err(FtError::not_found("account_not_found"));
+    }
     Ok(())
 }
 
@@ -132,7 +147,9 @@ pub(crate) async fn require_account(
 }
 
 async fn require_investment_account(
-    tx: &mut WorkspaceTx, workspace: &str, id: i64,
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    id: i64,
 ) -> FtResult<bool> {
     let (active, kind) = require_account(tx, workspace, id).await?;
     if !ft_contracts::investment::ACCOUNT_TYPES.contains(&kind.as_str()) {
@@ -154,7 +171,11 @@ pub async fn delete_investment_account(
     Ok(json!({"deleted":id}))
 }
 
-pub(crate) async fn account_usage(tx: &mut WorkspaceTx, workspace: &str, id: i64) -> FtResult<(i64,bool)> {
+pub(crate) async fn account_usage(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    id: i64,
+) -> FtResult<(i64, bool)> {
     const USAGE:&str="SELECT
         (SELECT count(*) FROM cash_transactions t WHERE t.workspace_id=$1 AND (t.account_id=$2 OR EXISTS
           (SELECT 1 FROM cash_transaction_components c WHERE c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.account_id=$2))) +
@@ -182,7 +203,12 @@ pub(crate) async fn account_usage(tx: &mut WorkspaceTx, workspace: &str, id: i64
     Ok(used)
 }
 
-pub(crate) async fn remove_account(tx: &mut WorkspaceTx, workspace: &str, id: i64, active: bool) -> FtResult<()> {
+pub(crate) async fn remove_account(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    id: i64,
+    active: bool,
+) -> FtResult<()> {
     let (used, linked) = account_usage(tx, workspace, id).await?;
     if used > 0 || linked {
         return Err(FtError::conflict("account_in_use").with_details(json!({"transactions":used})));
@@ -196,9 +222,9 @@ pub(crate) async fn remove_account(tx: &mut WorkspaceTx, workspace: &str, id: i6
 }
 
 pub(crate) mod classification;
+pub(crate) mod deletion;
 pub(crate) mod entry_deletion;
 mod selection;
-pub(crate) mod deletion;
 
 pub(crate) async fn publish_categories(mut tx: WorkspaceTx, workspace: &str) -> FtResult<()> {
     tx.execute(
@@ -207,6 +233,7 @@ pub(crate) async fn publish_categories(mut tx: WorkspaceTx, workspace: &str) -> 
          ON CONFLICT (workspace_id) DO UPDATE SET
          revision=cash_category_states.revision+1, updated_at=CURRENT_TIMESTAMP",
         &[workspace],
-    ).await?;
+    )
+    .await?;
     tx.publish(workspace).await
 }

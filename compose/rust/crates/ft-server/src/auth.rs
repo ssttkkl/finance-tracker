@@ -1,12 +1,14 @@
 //! 认证与会话：argon2id 口令、`sha256` 令牌摘要（D8）。
 
 use argon2::Argon2;
-use password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use ft_contracts::auth::{CreatedWorkspace, Credentials, Role, SessionResponse, SessionState, UserSummary};
+use ft_contracts::auth::{
+    CreatedWorkspace, Credentials, Role, SessionResponse, SessionState, UserSummary,
+};
 use ft_contracts::workspace::WorkspaceSummary;
 use ft_core::error::{FtError, FtResult};
 use ft_core::time::LedgerTime;
 use ft_store::{Db, Row};
+use password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use sha2::{Digest, Sha256};
 
 use crate::{state::AppState, workspace_access::WorkspaceTx};
@@ -44,17 +46,23 @@ async fn password_task<T: Send + 'static>(
     work: impl FnOnce() -> FtResult<T> + Send + 'static,
 ) -> FtResult<T> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-    let permit = SLOTS.acquire().await.map_err(|_| FtError::internal("auth_hash_failed"))?;
+    let permit = SLOTS
+        .acquire()
+        .await
+        .map_err(|_| FtError::internal("auth_hash_failed"))?;
     crate::diagnostics::blocking(move || {
         let _permit = permit;
         work()
-    }).await.map_err(|_| FtError::internal("auth_hash_failed"))?
+    })
+    .await
+    .map_err(|_| FtError::internal("auth_hash_failed"))?
 }
 
 fn hash_password(password: &str) -> FtResult<String> {
     // 盐取自 v4 UUID（122 位随机），避免再引入一个 RNG crate。
     let salt_bytes = *uuid::Uuid::new_v4().as_bytes();
-    let salt = SaltString::encode_b64(&salt_bytes).map_err(|_| FtError::internal("auth_hash_failed"))?;
+    let salt =
+        SaltString::encode_b64(&salt_bytes).map_err(|_| FtError::internal("auth_hash_failed"))?;
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
         .map(|hash| hash.to_string())
@@ -63,14 +71,20 @@ fn hash_password(password: &str) -> FtResult<String> {
 
 fn verify_password(hash: &str, password: &str) -> bool {
     match PasswordHash::new(hash) {
-        Ok(parsed) => Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok(),
+        Ok(parsed) => Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok(),
         Err(_) => false,
     }
 }
 
 /// 令牌：两个 v4 UUID 的十六进制拼接（244 位随机）。线上只出现一次，库里只存 SHA-256 摘要。
 pub fn new_token() -> String {
-    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 pub fn token_digest(token: &str) -> String {
@@ -80,7 +94,10 @@ pub fn token_digest(token: &str) -> String {
 }
 
 pub fn bearer_token(headers: &axum::http::HeaderMap) -> Option<String> {
-    let header = headers.get(axum::http::header::AUTHORIZATION)?.to_str().ok()?;
+    let header = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
     let (scheme, value) = header.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("bearer") {
         return None;
@@ -100,8 +117,10 @@ where
     Ok(WorkspaceSummary {
         id: ft_store::rows::get_str(row, "id")?,
         name: ft_store::rows::get_str(row, "name")?,
-        role: serde_json::from_value(serde_json::Value::String(ft_store::rows::get_str(row, "role")?))
-            .map_err(|_| FtError::internal("workspace_role_invalid"))?,
+        role: serde_json::from_value(serde_json::Value::String(ft_store::rows::get_str(
+            row, "role",
+        )?))
+        .map_err(|_| FtError::internal("workspace_role_invalid"))?,
     })
 }
 
@@ -111,11 +130,19 @@ pub(crate) const WORKSPACES: &str = "SELECT w.id, w.name, m.role FROM workspace_
 async fn workspaces_of(db: &Db, user_id: &str) -> FtResult<Vec<WorkspaceSummary>> {
     match db {
         Db::Sqlite(pool) => {
-            let rows = sqlx::query(WORKSPACES).bind(user_id).fetch_all(pool).await.map_err(storage)?;
+            let rows = sqlx::query(WORKSPACES)
+                .bind(user_id)
+                .fetch_all(pool)
+                .await
+                .map_err(storage)?;
             rows.iter().map(map_workspace).collect()
         }
         Db::Postgres(pool) => {
-            let rows = sqlx::query(WORKSPACES).bind(user_id).fetch_all(pool).await.map_err(storage)?;
+            let rows = sqlx::query(WORKSPACES)
+                .bind(user_id)
+                .fetch_all(pool)
+                .await
+                .map_err(storage)?;
             rows.iter().map(map_workspace).collect()
         }
     }
@@ -131,18 +158,35 @@ pub async fn resolve_principal(db: &Db, token: &str) -> FtResult<Principal> {
     const SQL_PG: &str = "SELECT s.user_id AS user_id, u.email AS email, s.active_workspace_id, m.role FROM user_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN workspace_memberships m ON m.user_id = s.user_id AND m.workspace_id = s.active_workspace_id WHERE s.token_digest = $1 AND s.expires_at > $2::timestamptz";
     let (user_id, email, active, role) = match db {
         Db::Sqlite(pool) => {
-            let row = sqlx::query(SQL).bind(&digest).bind(LedgerTime::now().sqlite_text()).fetch_optional(pool).await.map_err(storage)?;
+            let row = sqlx::query(SQL)
+                .bind(&digest)
+                .bind(LedgerTime::now().sqlite_text())
+                .fetch_optional(pool)
+                .await
+                .map_err(storage)?;
             decode_session_row(row.as_ref())?
         }
         Db::Postgres(pool) => {
-            let row = sqlx::query(SQL_PG).bind(&digest).bind(LedgerTime::now().sqlite_text()).fetch_optional(pool).await.map_err(storage)?;
+            let row = sqlx::query(SQL_PG)
+                .bind(&digest)
+                .bind(LedgerTime::now().sqlite_text())
+                .fetch_optional(pool)
+                .await
+                .map_err(storage)?;
             decode_session_row(row.as_ref())?
         }
     };
-    Ok(Principal { user_id, email, workspace_id: active, role })
+    Ok(Principal {
+        user_id,
+        email,
+        workspace_id: active,
+        role,
+    })
 }
 
-fn decode_session_row<R: Row>(row: Option<&R>) -> FtResult<(String, String, Option<String>, Option<String>)>
+fn decode_session_row<R: Row>(
+    row: Option<&R>,
+) -> FtResult<(String, String, Option<String>, Option<String>)>
 where
     for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> Option<String>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
@@ -174,7 +218,8 @@ async fn insert_session(
 ) -> FtResult<String> {
     let token = new_token();
     let now = LedgerTime::now();
-    let expires = LedgerTime::from_micros(now.micros() + state.config.session_ttl_seconds * 1_000_000)?;
+    let expires =
+        LedgerTime::from_micros(now.micros() + state.config.session_ttl_seconds * 1_000_000)?;
     let id = uuid::Uuid::new_v4().to_string();
     match tx {
         WorkspaceTx::Sqlite(db) => {
@@ -233,10 +278,15 @@ pub async fn register(state: &AppState, body: Credentials) -> FtResult<SessionRe
 pub async fn login(state: &AppState, body: Credentials) -> FtResult<SessionResponse> {
     let email = normalize_email(&body.email)?;
     const SQL: &str = "SELECT id AS id, password_hash AS password_hash FROM users WHERE email = ?1";
-    const SQL_PG: &str = "SELECT id AS id, password_hash AS password_hash FROM users WHERE email = $1";
+    const SQL_PG: &str =
+        "SELECT id AS id, password_hash AS password_hash FROM users WHERE email = $1";
     let found = match &state.db {
         Db::Sqlite(pool) => {
-            let row = sqlx::query(SQL).bind(&email).fetch_optional(pool).await.map_err(storage)?;
+            let row = sqlx::query(SQL)
+                .bind(&email)
+                .fetch_optional(pool)
+                .await
+                .map_err(storage)?;
             row.map(|row| {
                 (
                     ft_store::rows::get_str(&row, "id"),
@@ -245,7 +295,11 @@ pub async fn login(state: &AppState, body: Credentials) -> FtResult<SessionRespo
             })
         }
         Db::Postgres(pool) => {
-            let row = sqlx::query(SQL_PG).bind(&email).fetch_optional(pool).await.map_err(storage)?;
+            let row = sqlx::query(SQL_PG)
+                .bind(&email)
+                .fetch_optional(pool)
+                .await
+                .map_err(storage)?;
             row.map(|row| {
                 (
                     ft_store::rows::get_str(&row, "id"),
@@ -266,7 +320,11 @@ pub async fn login(state: &AppState, body: Credentials) -> FtResult<SessionRespo
     finish_session(state, user_id, email).await
 }
 
-async fn finish_session(state: &AppState, user_id: String, email: String) -> FtResult<SessionResponse> {
+async fn finish_session(
+    state: &AppState,
+    user_id: String,
+    email: String,
+) -> FtResult<SessionResponse> {
     let workspaces = workspaces_of(&state.db, &user_id).await?;
     let active = workspaces.first().map(|item| item.id.clone());
     let mut tx = session_transaction(state).await?;
@@ -291,10 +349,18 @@ pub async fn session_state(db: &Db, token: &str) -> FtResult<SessionState> {
     let digest = token_digest(token);
     let session = match db {
         Db::Sqlite(pool) => session_from_rows(
-            &sqlx::query(SQL).bind(&digest).fetch_all(pool).await.map_err(storage)?,
+            &sqlx::query(SQL)
+                .bind(&digest)
+                .fetch_all(pool)
+                .await
+                .map_err(storage)?,
         ),
         Db::Postgres(pool) => session_from_rows(
-            &sqlx::query(SQL).bind(&digest).fetch_all(pool).await.map_err(storage)?,
+            &sqlx::query(SQL)
+                .bind(&digest)
+                .fetch_all(pool)
+                .await
+                .map_err(storage)?,
         ),
     }?;
 
@@ -302,10 +368,20 @@ pub async fn session_state(db: &Db, token: &str) -> FtResult<SessionState> {
     const EXPIRY: &str = "SELECT CAST(expires_at AS TEXT) FROM user_sessions
         WHERE token_digest=$1 AND user_id=$2";
     let expires: String = match db {
-        Db::Sqlite(pool) => sqlx::query_scalar(EXPIRY)
-            .bind(&digest).bind(&session.user.id).fetch_optional(pool).await,
-        Db::Postgres(pool) => sqlx::query_scalar(EXPIRY)
-            .bind(&digest).bind(&session.user.id).fetch_optional(pool).await,
+        Db::Sqlite(pool) => {
+            sqlx::query_scalar(EXPIRY)
+                .bind(&digest)
+                .bind(&session.user.id)
+                .fetch_optional(pool)
+                .await
+        }
+        Db::Postgres(pool) => {
+            sqlx::query_scalar(EXPIRY)
+                .bind(&digest)
+                .bind(&session.user.id)
+                .fetch_optional(pool)
+                .await
+        }
     }
     .map_err(storage)?
     .ok_or_else(|| FtError::unauthorized("auth_session_invalid"))?;
@@ -322,7 +398,9 @@ where
     for<'a> &'a str: sqlx::ColumnIndex<R>,
 {
     use ft_store::rows::{get_opt_str, get_str};
-    let first = rows.first().ok_or_else(|| FtError::unauthorized("auth_session_invalid"))?;
+    let first = rows
+        .first()
+        .ok_or_else(|| FtError::unauthorized("auth_session_invalid"))?;
     let mut workspaces = Vec::with_capacity(rows.len());
     for row in rows {
         if get_opt_str(row, "id")?.is_some() {
@@ -332,7 +410,10 @@ where
     let active_workspace_id = get_opt_str(first, "active_workspace_id")?
         .filter(|id| workspaces.iter().any(|item| &item.id == id));
     Ok(SessionState {
-        user: UserSummary { id: get_str(first, "user_id")?, email: get_str(first, "email")? },
+        user: UserSummary {
+            id: get_str(first, "user_id")?,
+            email: get_str(first, "email")?,
+        },
         active_workspace_id,
         workspaces,
     })
@@ -367,23 +448,48 @@ pub(crate) fn workspace_name(name: &str) -> FtResult<&str> {
     Ok(name)
 }
 
-pub async fn create_workspace(state: &AppState, token: &str, principal: &Principal, name: &str) -> FtResult<CreatedWorkspace> {
+pub async fn create_workspace(
+    state: &AppState,
+    token: &str,
+    principal: &Principal,
+    name: &str,
+) -> FtResult<CreatedWorkspace> {
     let name = workspace_name(name)?;
     let id = uuid::Uuid::new_v4().to_string();
     let mut tx = crate::workspace_access::WorkspaceTx::begin(state, None, token).await?;
     let now = LedgerTime::now().sqlite_text();
     let sql = match tx {
-        crate::workspace_access::WorkspaceTx::Sqlite(_) => "INSERT INTO workspaces (id, name, created_at) VALUES ($1, $2, $3)",
-        crate::workspace_access::WorkspaceTx::Postgres(_) => "INSERT INTO workspaces (id, name, created_at) VALUES ($1, $2, $3::timestamptz)",
+        crate::workspace_access::WorkspaceTx::Sqlite(_) => {
+            "INSERT INTO workspaces (id, name, created_at) VALUES ($1, $2, $3)"
+        }
+        crate::workspace_access::WorkspaceTx::Postgres(_) => {
+            "INSERT INTO workspaces (id, name, created_at) VALUES ($1, $2, $3::timestamptz)"
+        }
     };
     tx.execute(sql, &[&id, name, &now]).await?;
     tx.join(&id, &principal.user_id, "admin", &now).await?;
-    let SessionState { user, active_workspace_id, workspaces } = tx.activate(token, principal, &id).await?;
+    let SessionState {
+        user,
+        active_workspace_id,
+        workspaces,
+    } = tx.activate(token, principal, &id).await?;
     tx.commit().await?;
-    Ok(CreatedWorkspace { id, name: name.to_owned(), role: Role::Admin, user, active_workspace_id, workspaces })
+    Ok(CreatedWorkspace {
+        id,
+        name: name.to_owned(),
+        role: Role::Admin,
+        user,
+        active_workspace_id,
+        workspaces,
+    })
 }
 
-pub async fn select_workspace(state: &AppState, token: &str, principal: &Principal, workspace: &str) -> FtResult<SessionState> {
+pub async fn select_workspace(
+    state: &AppState,
+    token: &str,
+    principal: &Principal,
+    workspace: &str,
+) -> FtResult<SessionState> {
     let mut tx = crate::workspace_access::WorkspaceTx::begin(state, Some(workspace), token).await?;
     let session = tx.activate(token, principal, workspace).await?;
     tx.commit().await?;

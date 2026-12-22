@@ -91,7 +91,9 @@ pub(crate) fn verify(doc: &mut ParsedDocument, header: &[Vec<String>]) {
         return;
     };
     for (index, row) in doc.rows.iter().enumerate() {
-        if row.skip_reason().is_some() { return; }
+        if row.skip_reason().is_some() {
+            return;
+        }
         let Some(day) = row.occurred_at.get(..10).and_then(date) else {
             return;
         };

@@ -89,7 +89,9 @@ async fn check_failure() {
             }),
         )
         .layer(middleware::from_fn(recover))
-        .layer(crate::cors(&[axum::http::HeaderValue::from_static("http://localhost:8081")]))
+        .layer(crate::cors(&[axum::http::HeaderValue::from_static(
+            "http://localhost:8081",
+        )]))
         .layer(middleware::from_fn_with_state(config, observe));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

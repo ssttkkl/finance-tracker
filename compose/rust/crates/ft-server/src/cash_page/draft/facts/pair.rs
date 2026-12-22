@@ -227,11 +227,13 @@ pub(super) async fn prepare(
         let (_, names, snapshot, _) = parts::prepare(
             tx,
             w,
-            leg.id,
-            Some(v.account),
-            "atomic",
-            Some(&v.amount),
-            Some(&v.currency),
+            parts::Transaction {
+                id: leg.id,
+                account: Some(v.account),
+                granularity: "atomic",
+                amount: Some(&v.amount),
+                currency: Some(&v.currency),
+            },
             None,
             None,
             submitted.then_some(parts::Posting {

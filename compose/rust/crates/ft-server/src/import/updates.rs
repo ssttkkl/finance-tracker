@@ -1,11 +1,11 @@
 //! 已入账订单的来源变化。入账事实、来源原文和手填的收支字段分开处理。
-use super::{AppState, Db, Entry, Outcome, PlannedRow, WorkspaceTx, storage};
+use super::{storage, AppState, Db, Entry, Outcome, PlannedRow, WorkspaceTx};
 use crate::cash::Standalone;
 use ft_contracts::cash_ledger::OnlineSourceChange;
 use ft_core::{FtError, FtResult};
 use ft_import::ParsedRow;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize, Deserialize)]
@@ -94,16 +94,25 @@ fn changes(
     result
 }
 
+pub(super) struct StoredStatement<'a> {
+    pub id: i64,
+    pub revision: i64,
+    pub original: &'a str,
+}
+
 pub(super) async fn prepare(
     state: &AppState,
     workspace: &str,
-    id: i64,
-    revision: i64,
-    previous: &str,
+    existing: StoredStatement<'_>,
     source: &str,
     row: &ParsedRow,
     planned: &mut PlannedRow,
 ) -> FtResult<Outcome> {
+    let StoredStatement {
+        id,
+        revision,
+        original: previous,
+    } = existing;
     let raw = row.original.json()?;
     if raw == previous {
         return Ok(Outcome::Existing);

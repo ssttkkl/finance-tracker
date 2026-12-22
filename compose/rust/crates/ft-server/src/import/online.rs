@@ -155,7 +155,7 @@ fn apply_rows(
             continue;
         };
         match (plan.outcomes[i], choice.action.as_str()) {
-            (Outcome::Updated, "apply" | "defer" | "keep_existing") if choice.patch.is_empty() => (),
+            (Outcome::Updated, "apply" | "defer" | "keep_existing") if choice.patch.is_empty() => {}
             (Outcome::Existing, "keep_existing") if choice.patch.is_empty() => (),
             (
                 Outcome::Repeated
@@ -203,7 +203,8 @@ fn apply_rows(
             plan.outcomes[row.index] = Outcome::Deferred;
         }
     }
-    plan.rows.retain(|r| !matches!(plan.outcomes[r.index], Outcome::Existing));
+    plan.rows
+        .retain(|r| !matches!(plan.outcomes[r.index], Outcome::Existing));
     Ok(())
 }
 
@@ -232,9 +233,11 @@ pub(crate) async fn create_online_plan(
         let Json(plan) = super::diagnostic::preparing(
             "row_planning",
             create_online_plan_request(state, access, input),
-        ).await?;
+        )
+        .await?;
         Ok(super::jobs::Preview::Plan(plan))
-    }).await
+    })
+    .await
 }
 
 async fn create_online_plan_request(

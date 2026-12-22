@@ -85,7 +85,8 @@ impl<R: Read> Strings<R> {
                     skip -= n;
                 }
             }
-            self.decoded.push(String::from_utf16(&chars).map_err(|_| invalid())?);
+            self.decoded
+                .push(String::from_utf16(&chars).map_err(|_| invalid())?);
         }
         Ok(&self.decoded[index])
     }
@@ -98,7 +99,10 @@ pub(super) fn probe(bytes: &[u8]) -> FtResult<(usize, usize, SourceType)> {
     } else {
         "/Book"
     };
-    let mut globals = file.open_stream(path).map_err(|_| invalid())?.take(HEADER_BYTES as u64);
+    let mut globals = file
+        .open_stream(path)
+        .map_err(|_| invalid())?
+        .take(HEADER_BYTES as u64);
     let mut offsets = Vec::new();
     let table = loop {
         let (tag, data) = record(&mut globals)?;
@@ -121,7 +125,9 @@ pub(super) fn probe(bytes: &[u8]) -> FtResult<(usize, usize, SourceType)> {
     let mut selected = None;
     for (index, offset) in offsets.into_iter().enumerate() {
         let Some(offset) = offset else { continue };
-        sheet.seek(SeekFrom::Start(offset.into())).map_err(|_| invalid())?;
+        sheet
+            .seek(SeekFrom::Start(offset.into()))
+            .map_err(|_| invalid())?;
         let mut input = (&mut sheet).take(HEADER_BYTES as u64);
         let mut line = 0;
         let mut labels = Vec::new();
@@ -172,7 +178,9 @@ pub(super) fn probe(bytes: &[u8]) -> FtResult<(usize, usize, SourceType)> {
                 };
                 inline.get(0)?
             };
-            remaining = remaining.checked_sub(value.len()).ok_or_else(unrecognized)?;
+            remaining = remaining
+                .checked_sub(value.len())
+                .ok_or_else(unrecognized)?;
             labels.push(value.to_owned());
         }
     }

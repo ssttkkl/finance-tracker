@@ -135,15 +135,23 @@ pub(super) fn refs(entry: &Entry, session: &str, index: usize) -> (String, Strin
     (canonical_digest(&json!([file, line.row])), file)
 }
 
-pub(super) fn display_fields<'a>(entry: &'a Entry, planned: &'a super::PlannedRow) -> Option<&'a crate::cash::Standalone> {
-    entry.edit(planned.index).map(|edit| &edit.fields).or_else(|| {
-        let update = planned.update.as_ref()?;
-        Some(if matches!(entry.plan.outcomes[planned.index], Outcome::Later) {
-            &update.current
-        } else {
-            &update.effective
+pub(super) fn display_fields<'a>(
+    entry: &'a Entry,
+    planned: &'a super::PlannedRow,
+) -> Option<&'a crate::cash::Standalone> {
+    entry
+        .edit(planned.index)
+        .map(|edit| &edit.fields)
+        .or_else(|| {
+            let update = planned.update.as_ref()?;
+            Some(
+                if matches!(entry.plan.outcomes[planned.index], Outcome::Later) {
+                    &update.current
+                } else {
+                    &update.effective
+                },
+            )
         })
-    })
 }
 
 pub(super) fn preview_time(time: LedgerTime) -> String {
@@ -330,7 +338,11 @@ fn summarize(
             attention: usize::from(needs_attention),
         };
         all.add_preview(&row)?;
-        let filtered = if needs_attention { &mut pending } else { &mut confirmed };
+        let filtered = if needs_attention {
+            &mut pending
+        } else {
+            &mut confirmed
+        };
         filtered.add_preview(&row)?;
     }
     let (duplicate_count, skipped_count) = entry.plan.excluded_counts();
@@ -403,22 +415,32 @@ pub(crate) async fn online_plan_detail(
         counterparty: item.counterparty.clone(),
         category_id: item.category_id.clone(),
         counterparty_account: fields
-            .map_or(&raw.counterparty_account, |e| &e.counterparty_account).clone(),
+            .map_or(&raw.counterparty_account, |e| &e.counterparty_account)
+            .clone(),
         counterparty_account_attrs: fields
-            .map_or(&raw.counterparty_account_attrs, |e| &e.counterparty_account_attrs).clone(),
+            .map_or(&raw.counterparty_account_attrs, |e| {
+                &e.counterparty_account_attrs
+            })
+            .clone(),
     };
-    let relation = super::pairing::detail(&state, &access, &entry, &input.session_id, planned).await?;
+    let relation =
+        super::pairing::detail(&state, &access, &entry, &input.session_id, planned).await?;
     access.recheck_editability(&state, writable).await?;
     Ok(Json(OnlinePlanDetail {
         relation,
-        changes: planned.update.as_ref().map(|u| u.changes.clone()).unwrap_or_default(),
+        changes: planned
+            .update
+            .as_ref()
+            .map(|u| u.changes.clone())
+            .unwrap_or_default(),
         source_note: raw.note.clone(),
         source_counterparty: raw.counterparty.clone(),
         session_id: input.session_id,
         plan_id: input.plan_id,
         item,
         entry: common,
-        editable_fields: if writable && planned.update.is_none() && planned.assigned.parts.len() > 1 {
+        editable_fields: if writable && planned.update.is_none() && planned.assigned.parts.len() > 1
+        {
             vec!["components".into()]
         } else {
             vec![]

@@ -67,22 +67,41 @@ impl Config {
         if staging_backend != "memory" && staging_backend != "r2" {
             return Err(FtError::new(500, "import_session_storage_config_invalid"));
         }
-        if staging_backend == "memory" && std::env::var("FT_IMPORT_STAGING_ALLOW_MEMORY").ok().as_deref() != Some("1") {
+        if staging_backend == "memory"
+            && std::env::var("FT_IMPORT_STAGING_ALLOW_MEMORY")
+                .ok()
+                .as_deref()
+                != Some("1")
+        {
             return Err(FtError::new(500, "import_session_storage_config_invalid"));
         }
         let r2 = (staging_backend == "r2")
-            .then(|| crate::import::R2::load(|name| std::env::var(name).ok()).map(std::sync::Arc::new))
+            .then(|| {
+                crate::import::R2::load(|name| std::env::var(name).ok()).map(std::sync::Arc::new)
+            })
             .transpose()?;
         let staging_ttl_seconds = parse_i64("FT_IMPORT_STAGING_TTL_SECONDS", 1_800)?;
         if !(1..=1_800).contains(&staging_ttl_seconds) {
             return Err(FtError::new(500, "import_session_storage_config_invalid"));
         }
         let invalid = || FtError::new(500, "import_session_storage_config_invalid");
-        let sweep = |name, default| parse_i64(name, default).ok().filter(|n| *n > 0).ok_or_else(invalid);
-        let sweep_interval = std::time::Duration::from_secs(sweep("FT_IMPORT_STAGING_SWEEP_SECONDS", 30)? as u64);
-        std::time::Instant::now().checked_add(sweep_interval).ok_or_else(invalid)?;
-        let sweep_page_size = usize::try_from(sweep("FT_IMPORT_STAGING_SWEEP_PAGE_SIZE", 100)?).map_err(|_| invalid())?;
-        let max_upload_bytes = parse_i64("FT_IMPORT_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES as i64)?;
+        let sweep = |name, default| {
+            parse_i64(name, default)
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(invalid)
+        };
+        let sweep_interval =
+            std::time::Duration::from_secs(sweep("FT_IMPORT_STAGING_SWEEP_SECONDS", 30)? as u64);
+        std::time::Instant::now()
+            .checked_add(sweep_interval)
+            .ok_or_else(invalid)?;
+        let sweep_page_size = usize::try_from(sweep("FT_IMPORT_STAGING_SWEEP_PAGE_SIZE", 100)?)
+            .map_err(|_| invalid())?;
+        let max_upload_bytes = parse_i64(
+            "FT_IMPORT_MAX_UPLOAD_BYTES",
+            DEFAULT_MAX_UPLOAD_BYTES as i64,
+        )?;
         if !(1_024..=256 * 1024 * 1024).contains(&max_upload_bytes) {
             return Err(FtError::new(500, "import_upload_limit_invalid"));
         }
@@ -103,7 +122,9 @@ impl Config {
             max_upload_bytes: max_upload_bytes as u64,
             max_rows: max_rows as usize,
             web_origins: match std::env::var("FT_WEB_ORIGIN") {
-                Ok(value) if !value.trim().is_empty() => value.split(',').map(web_origin).collect::<FtResult<_>>()?,
+                Ok(value) if !value.trim().is_empty() => {
+                    value.split(',').map(web_origin).collect::<FtResult<_>>()?
+                }
                 Err(std::env::VarError::NotUnicode(_)) => return Err(invalid_origin()),
                 _ => Vec::new(),
             },
@@ -122,17 +143,27 @@ fn https_host(host: &str) -> bool {
     }
     let domain = host.strip_suffix('.').unwrap_or(host);
     // 数字结尾的主机按浏览器规则属于 IPv4，只接受标准点分十进制。
-    let last = domain.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    let last = domain
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if last.bytes().all(|b| b.is_ascii_digit())
-        || last.strip_prefix("0x").is_some_and(|n| n.bytes().all(|b| b.is_ascii_hexdigit()))
+        || last
+            .strip_prefix("0x")
+            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_hexdigit()))
     {
         return host.parse::<Ipv4Addr>().is_ok();
     }
-    domain.len() <= 253 && domain.split('.').all(|label| {
-        (1..=63).contains(&label.len())
-            && !label.starts_with('-') && !label.ends_with('-')
-            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
+    domain.len() <= 253
+        && domain.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 fn web_origin(raw: &str) -> FtResult<HeaderValue> {
@@ -155,8 +186,12 @@ fn web_origin(raw: &str) -> FtResult<HeaderValue> {
     };
     let allowed = match scheme.to_ascii_lowercase().as_str() {
         "https" => https_host(host),
-        "http" if port.is_some() => host.eq_ignore_ascii_case("localhost")
-            || host.parse::<Ipv4Addr>().is_ok_and(|ip| ip == Ipv4Addr::LOCALHOST || ip.is_private()),
+        "http" if port.is_some() => {
+            host.eq_ignore_ascii_case("localhost")
+                || host
+                    .parse::<Ipv4Addr>()
+                    .is_ok_and(|ip| ip == Ipv4Addr::LOCALHOST || ip.is_private())
+        }
         _ => false,
     };
     if !allowed {
@@ -164,7 +199,10 @@ fn web_origin(raw: &str) -> FtResult<HeaderValue> {
     }
     // 浏览器发送的是序列化后的来源，域名转小写，省略默认端口。
     let url = reqwest::Url::parse(origin).map_err(|_| invalid_origin())?;
-    url.origin().ascii_serialization().parse().map_err(|_| invalid_origin())
+    url.origin()
+        .ascii_serialization()
+        .parse()
+        .map_err(|_| invalid_origin())
 }
 
 fn parse_i64(key: &str, default: i64) -> FtResult<i64> {

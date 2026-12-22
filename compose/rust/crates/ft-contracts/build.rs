@@ -108,14 +108,14 @@ fn generate(schema: &Value, module: &str) {
     }
     writeln!(
         out,
-        "#[macro_export] macro_rules! {module}_routes {{ () => {{ axum::Router::new()"
+        "#[macro_export] macro_rules! {module}_routes {{ ($handlers:ident) => {{ axum::Router::new()"
     )
     .unwrap();
     for (name, op) in schema["operations"].as_object().unwrap() {
         let method = op[0].as_str().unwrap().to_ascii_lowercase();
         writeln!(
             out,
-            ".route({}, axum::routing::{method}(crate::{name}))",
+            ".route({}, axum::routing::{method}($handlers::{name}))",
             op[1]
         )
         .unwrap();

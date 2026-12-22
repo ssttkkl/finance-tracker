@@ -615,11 +615,13 @@ async fn load(tx: &mut WorkspaceTx, w: &str, change: &Change) -> FtResult<Prepar
         parts::prepare(
             tx,
             w,
-            tid,
-            account_id,
-            &granularity,
-            amount.as_deref(),
-            currency.as_deref(),
+            parts::Transaction {
+                id: tid,
+                account: account_id,
+                granularity: &granularity,
+                amount: amount.as_deref(),
+                currency: currency.as_deref(),
+            },
             patch.get("components"),
             draft_funds.as_ref().map(|_| change),
             posting,

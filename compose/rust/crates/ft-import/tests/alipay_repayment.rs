@@ -17,7 +17,7 @@ fn credit_repayment_uses_funding_direction_and_preserves_statement() {
         assert_eq!(row.record_type, "repayment");
         assert_eq!(row.record_subtype, "credit_repayment");
         let payload: serde_json::Value =
-            serde_json::from_str(&row.original.json().unwrap()).unwrap();
+            serde_json::from_str(row.original.json().unwrap()).unwrap();
         assert_eq!(payload["金额"], raw);
         assert_eq!(payload["收/支"], "不计收支");
         assert_eq!(payload["交易状态"], "还款成功");

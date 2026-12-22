@@ -15,7 +15,11 @@ pub struct FtError {
 
 impl FtError {
     pub fn new(status: u16, code: &'static str) -> Self {
-        Self { status, code, details: None }
+        Self {
+            status,
+            code,
+            details: None,
+        }
     }
 
     pub fn bad_request(code: &'static str) -> Self {

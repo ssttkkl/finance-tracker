@@ -188,13 +188,22 @@ pub fn bank_owner(doc: &ParsedDocument) -> FtResult<Option<String>> {
 }
 
 pub fn scan(files: &[ParsedDocument]) -> FtResult<Scan> {
-    scan_files(files.iter().enumerate().map(|(index,file)|(index.to_string(),file)),files.len())
+    scan_files(
+        files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| (index.to_string(), file)),
+        files.len(),
+    )
 }
 
-pub fn scan_files<'a>(files: impl Iterator<Item=(String,&'a ParsedDocument)>, count:usize) -> FtResult<Scan> {
+pub fn scan_files<'a>(
+    files: impl Iterator<Item = (String, &'a ParsedDocument)>,
+    count: usize,
+) -> FtResult<Scan> {
     let mut scan = Scan::default();
     let mut groups = HashMap::new();
-    for (file, (reference,doc)) in files.enumerate() {
+    for (file, (reference, doc)) in files.enumerate() {
         let source = doc
             .source_type
             .ok_or_else(|| FtError::bad_request("import_channel_unrecognized"))?;
@@ -202,7 +211,10 @@ pub fn scan_files<'a>(files: impl Iterator<Item=(String,&'a ParsedDocument)>, co
         for (row, item) in doc.rows.iter().enumerate() {
             if item.issue.is_some() {
                 scan.lines.push(Line {
-                    file, row, parts: Vec::new(), issue: None,
+                    file,
+                    row,
+                    parts: Vec::new(),
+                    issue: None,
                 });
                 continue;
             }

@@ -8,6 +8,7 @@ if [ ! -x target/debug/ft-server ] || [ ! -x target/debug/ft-cli ]; then
     exit 1
 fi
 
+python3 -B scripts/test_rust_routes.py
 python3 -B scripts/verify/online-client.py
 python3 -B scripts/verify/web-origins.py
 python3 -B scripts/gate/test_statement_diff.py

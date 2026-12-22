@@ -158,24 +158,6 @@ fn password_from_filename(filename: &str) -> Option<String> {
     }
 }
 
-#[cfg(test)]
-mod password_tests {
-    use super::*;
-    #[test]
-    fn password_comes_from_filename() {
-        assert_eq!(
-            password_from_filename("工商银行历史明细（申请单号：1）密码013958.pdf").as_deref(),
-            Some("013958")
-        );
-        assert_eq!(
-            password_from_filename("202606130112316491068950-20260613_001密码349448.pdf")
-                .as_deref(),
-            Some("349448")
-        );
-        assert_eq!(password_from_filename("微信支付账单流水文件.xlsx"), None);
-    }
-}
-
 async fn upload_files(
     client: &reqwest::Client,
     base: &str,
@@ -332,4 +314,22 @@ async fn preview_import(
         uploaded,
         page,
     })
+}
+
+#[cfg(test)]
+mod password_tests {
+    use super::*;
+    #[test]
+    fn password_comes_from_filename() {
+        assert_eq!(
+            password_from_filename("工商银行历史明细（申请单号：1）密码013958.pdf").as_deref(),
+            Some("013958")
+        );
+        assert_eq!(
+            password_from_filename("202606130112316491068950-20260613_001密码349448.pdf")
+                .as_deref(),
+            Some("349448")
+        );
+        assert_eq!(password_from_filename("微信支付账单流水文件.xlsx"), None);
+    }
 }

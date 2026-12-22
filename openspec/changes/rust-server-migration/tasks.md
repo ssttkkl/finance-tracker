@@ -1,5 +1,16 @@
 # 任务
 
+## Rust 账单代码与静态检查
+
+- [x] 1. 思考。B 类内部整理。严格 Clippy 在生成路由和账单代码失败，rustfmt 会拆分路由声明，旧脚本按行提取后漏报。投资功能和在途市场数据改动不在范围内。
+- [x] 2. 计划。保留 HTTP 和 CLI 的输入输出、路由、金额精度及字符串流水标识。按用途整理账单更新与金额组成的参数，减少位置参数和重复转换。生成代码和清单应与实际调用一致。
+- [x] 3. 拆分。先用静态检查和多行路由反例复现，再验证生成清单、关联建议、导入、CLI 和双库回归。
+- [x] 4. 构建。按字段读取批次，归组已有流水和付款信息，预览保留字符串 ID。收支子命令使用同一分支分发。路由生成显式指定处理函数所在模块。格式化非投资代码，清单生成包含格式化。
+- [x] 5. 审查。独立 5a 工程、范围和 5b 防劣化、契约检查通过。多行、链式、模块路径和参数空格的路由反例先失败后通过。命令、字段、路由、数据库及跨端行为不变，无 UI 影响。
+- [x] 6. 验证。2026-12-22 13:46 CST，HEAD 和比较基线 1c84e0477。隔离副本 cargo build --locked --offline -p ft-server -p ft-cli、cargo test --workspace --locked --offline 241 项通过，默认忽略的 PostgreSQL 存储用例另用独立库执行通过。scripts/verify/run-all.sh --pg 双库各 13 组及 cash-page.py（含加密 PDF）、cash-atomic.py、associations.py、workspace-matrix.py 双库通过。万笔分类影响和删除 P95 分别为 SQLite 18.49 和 131.92 毫秒、PostgreSQL 114.24 和 615.02 毫秒。gen-routes.py --check、gen-entrypoints.py --check、OpenSpec 全部严格校验 43 项及 git diff --check 通过。
+- [ ] 6. 全仓检查。改动的 60 份 Rust 文件通过 rustfmt。cargo fmt --all -- --check 尚余投资相关 finance.rs、invest.rs、legacy.rs、legacy_write.rs。cargo clippy --workspace --all-targets --locked --offline -- -D warnings 尚余投资资金记录的两处参数数量、组合汇总类型及 Money 复制四项。ft-cli、ft-contracts、ft-import、ft-store 和 ft-core 严格检查通过。按用户暂停投资的要求保留上述代码和检查，恢复后补跑两条全仓命令。
+- [x] 7. 收尾。检查 README、命令和功能地图，现有接口、术语和操作步骤不变，无新规范。可整组回退源码、清单与生成器，未部署或归档。
+
 ## CLI 导入保留显式选择的账户
 
 - [x] 1. 思考。C 类。CLI 检查预览、映射和状态是否指向同一批次，却没有检查每个显式选择的账户是否与请求一致。三份响应一致时仍可能确认到其他账户。

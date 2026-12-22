@@ -1,15 +1,15 @@
 //! ft-cli：在线优先客户端。只做传输与呈现——不解析账单、不计算计划或写集。
 
-mod maintenance;
-mod currency;
-mod import_confirmation;
-mod import;
 mod accounts;
 mod cash;
+mod currency;
 mod edits;
+mod import;
+mod import_confirmation;
+mod maintenance;
 mod session;
 mod workspace;
-use workspace::{MemberCommand, InviteCommand};
+use workspace::{InviteCommand, MemberCommand};
 
 use std::path::PathBuf;
 
@@ -40,7 +40,7 @@ enum Command {
     #[command(subcommand)]
     Ledger(LedgerCommand),
     #[command(subcommand)]
-    Cash(CashCommand),
+    Cash(Box<CashCommand>),
     /// 管理收支分类
     Category(maintenance::Category),
     #[command(subcommand)]
@@ -87,11 +87,26 @@ enum AuthCommand {
 #[derive(Subcommand, Debug)]
 enum WorkspaceCommand {
     List,
-    Create { #[arg(long)] name: String },
-    Use { workspace_id: String },
+    Create {
+        #[arg(long)]
+        name: String,
+    },
+    Use {
+        workspace_id: String,
+    },
     Current,
-    Rename { #[arg(long)] name: String, #[arg(long)] workspace: Option<String> },
-    Delete { #[arg(long)] confirm_name: String, #[arg(long)] workspace: Option<String> },
+    Rename {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        workspace: Option<String>,
+    },
+    Delete {
+        #[arg(long)]
+        confirm_name: String,
+        #[arg(long)]
+        workspace: Option<String>,
+    },
     #[command(subcommand)]
     Member(MemberCommand),
     #[command(subcommand)]
@@ -102,10 +117,14 @@ enum WorkspaceCommand {
 enum LedgerCommand {
     Version,
     Pages {
-        #[arg(long)] section: String,
-        #[arg(long)] limit: Option<usize>,
-        #[arg(long)] cursor: Option<String>,
-        #[arg(long)] ledger_seq: Option<i64>,
+        #[arg(long)]
+        section: String,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long)]
+        ledger_seq: Option<i64>,
     },
 }
 
@@ -156,7 +175,10 @@ enum AccountCommand {
         currency: String,
     },
     /// 列出所有现金、借入和借出账户
-    List { #[arg(long)] workspace: Option<String> },
+    List {
+        #[arg(long)]
+        workspace: Option<String>,
+    },
     /// 查看账户和分币种余额
     Show {
         #[arg(value_parser = clap::value_parser!(i64).range(1..))]
@@ -200,15 +222,26 @@ fn parse_import_id(input: &str) -> Result<String, String> {
 
 fn parse_account_mapping(input: &str) -> Result<(String, i64), String> {
     let (source, id) = input.split_once('=').ok_or("请使用 --map s1=12 指定账户")?;
-    let id = id.parse::<i64>().ok().filter(|v| *v > 0).ok_or("账户 ID 无效")?;
+    let id = id
+        .parse::<i64>()
+        .ok()
+        .filter(|v| *v > 0)
+        .ok_or("账户 ID 无效")?;
     Ok((source.to_owned(), id))
 }
 
 fn parse_relation_choice(value: &str) -> Result<ft_contracts::ImportRelationChoice, String> {
-    let (id, action) = value.split_once('=').filter(|(id, _)| !id.trim().is_empty())
+    let (id, action) = value
+        .split_once('=')
+        .filter(|(id, _)| !id.trim().is_empty())
         .ok_or("请使用 建议ID=accept、建议ID=defer 或 建议ID=ignore")?;
-    let action = action.parse().map_err(|_| "请选择 accept、defer 或 ignore")?;
-    Ok(ft_contracts::ImportRelationChoice { suggestion_id: id.into(), action })
+    let action = action
+        .parse()
+        .map_err(|_| "请选择 accept、defer 或 ignore")?;
+    Ok(ft_contracts::ImportRelationChoice {
+        suggestion_id: id.into(),
+        action,
+    })
 }
 
 #[derive(Subcommand, Debug)]
@@ -316,7 +349,12 @@ async fn run() -> Result<(), String> {
             } else {
                 error
             };
-            if matches!(error.kind(), ErrorKind::DisplayVersion | ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand) {
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayVersion
+                    | ErrorKind::DisplayHelp
+                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            ) {
                 println!("{}", serde_json::json!({"help":error.to_string()}));
                 std::process::exit(0);
             }
@@ -324,18 +362,28 @@ async fn run() -> Result<(), String> {
             let prior = error.get(ContextKind::PriorArg).map(ToString::to_string);
             let code = match error.kind() {
                 ErrorKind::MissingRequiredArgument => "missing_parameter",
-                ErrorKind::InvalidValue if error.get(ContextKind::InvalidValue).is_some_and(|v| v.to_string().is_empty()) => "missing_parameter",
+                ErrorKind::InvalidValue
+                    if error
+                        .get(ContextKind::InvalidValue)
+                        .is_some_and(|v| v.to_string().is_empty()) =>
+                {
+                    "missing_parameter"
+                }
                 ErrorKind::UnknownArgument => "unknown_option",
                 ErrorKind::ArgumentConflict if arg.is_some() && arg == prior => "duplicate_option",
                 ErrorKind::InvalidSubcommand => "unknown_command",
                 _ => "invalid_parameter",
             };
             let mut detail = serde_json::json!({"code":code});
-            if code != "unknown_option" && (error.kind() != ErrorKind::ArgumentConflict || code == "duplicate_option") {
+            if code != "unknown_option"
+                && (error.kind() != ErrorKind::ArgumentConflict || code == "duplicate_option")
+            {
                 if let Some(name) = arg.as_deref().and_then(|s| s.split_whitespace().next()) {
                     if name.starts_with("--") {
                         detail["parameter"] = Value::String(name.to_owned());
-                    } else if let Some((key, _)) = name.strip_prefix('<').and_then(|s| s.split_once('>')) {
+                    } else if let Some((key, _)) =
+                        name.strip_prefix('<').and_then(|s| s.split_once('>'))
+                    {
                         if key.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
                             detail["parameter"] = Value::String(key.into());
                         }
@@ -359,36 +407,65 @@ async fn run() -> Result<(), String> {
         Err(reason) => return print_result(Err(reason), cli.json),
     };
 
-    let maintenance = maintenance::Output { client: &client, base: &base, state: &state, machine: cli.json };
+    let maintenance = maintenance::Output {
+        client: &client,
+        base: &base,
+        state: &state,
+        machine: cli.json,
+    };
     match cli.command {
+        Command::Cash(action) => match *action {
+            CashCommand::List(args) => maintenance.read_cash(args.filters, Some(args.page)).await?,
+            CashCommand::Summary(filters) => maintenance.read_cash(filters, None).await?,
+            CashCommand::Edit(args) => maintenance.edit(args).await?,
+            CashCommand::Plan(args) => maintenance.plan(args).await?,
+            CashCommand::Candidates(args) => maintenance.candidates(args).await?,
+            CashCommand::Commit(args) => maintenance.commit(args).await?,
+            CashCommand::Categorize(args) => maintenance.categorize(args).await?,
+            CashCommand::Delete(args) => maintenance.delete(args).await?,
+            CashCommand::Transfer(args) => maintenance.transfer(args).await?,
+            CashCommand::Add(args) => maintenance.add_cash(args).await?,
+            CashCommand::Show(args) => maintenance.show_cash(args).await?,
+            CashCommand::Record(args) => maintenance.record(args).await?,
+        },
         Command::Category(args) => maintenance.category(args).await?,
-        Command::Cash(CashCommand::List(args)) => maintenance.read_cash(args.filters, Some(args.page)).await?,
-        Command::Cash(CashCommand::Summary(filters)) => maintenance.read_cash(filters, None).await?,
-        Command::Cash(CashCommand::Edit(args)) => maintenance.edit(args).await?,
-        Command::Cash(CashCommand::Plan(args)) => maintenance.plan(args).await?,
-        Command::Cash(CashCommand::Candidates(args)) => maintenance.candidates(args).await?,
-        Command::Cash(CashCommand::Commit(args)) => maintenance.commit(args).await?,
-        Command::Cash(CashCommand::Categorize(args)) => maintenance.categorize(args).await?,
-        Command::Cash(CashCommand::Delete(args)) => maintenance.delete(args).await?,
-        Command::Auth(action) => print_result(session::authenticate(&client, &base, &mut state, action).await, cli.json)?,
-        Command::Workspace(action) => print_result(workspace::execute(&client, &base, &mut state, action).await, cli.json)?,
+        Command::Auth(action) => print_result(
+            session::authenticate(&client, &base, &mut state, action).await,
+            cli.json,
+        )?,
+        Command::Workspace(action) => print_result(
+            workspace::execute(&client, &base, &mut state, action).await,
+            cli.json,
+        )?,
         Command::Ledger(action) => {
             print_result(read_ledger(&client, &base, &state, action).await, cli.json)?;
         }
-        Command::Cash(CashCommand::Transfer(args)) => maintenance.transfer(args).await?,
-        Command::Cash(CashCommand::Add(args)) => maintenance.add_cash(args).await?,
-        Command::Cash(CashCommand::Show(args)) => maintenance.show_cash(args).await?,
-        Command::Cash(CashCommand::Record(args)) => maintenance.record(args).await?,
-        Command::Account(AccountCommand::Create { name, account_type, currencies }) => {
-            maintenance.create_account(name, account_type, currencies).await?;
+        Command::Account(AccountCommand::Create {
+            name,
+            account_type,
+            currencies,
+        }) => {
+            maintenance
+                .create_account(name, account_type, currencies)
+                .await?;
         }
         Command::Account(AccountCommand::AddCurrency { id, currency }) => {
             maintenance.append_currency(id, currency).await?;
         }
-        Command::Account(AccountCommand::List { workspace }) => maintenance.account_list(workspace).await?,
-        Command::Account(AccountCommand::Show { workspace, account_id }) => maintenance.account_details(workspace, account_id).await?,
-        Command::Import(action) => import::execute(&client, &base, &state, action, cli.json).await?,
-        Command::Investment(InvestmentCommand::Import { path, idempotency_key }) => {
+        Command::Account(AccountCommand::List { workspace }) => {
+            maintenance.account_list(workspace).await?
+        }
+        Command::Account(AccountCommand::Show {
+            workspace,
+            account_id,
+        }) => maintenance.account_details(workspace, account_id).await?,
+        Command::Import(action) => {
+            import::execute(&client, &base, &state, action, cli.json).await?
+        }
+        Command::Investment(InvestmentCommand::Import {
+            path,
+            idempotency_key,
+        }) => {
             let token = require_token(&state)?;
             let key = idempotency_key.unwrap_or_else(new_idempotency_key);
             let body = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
@@ -406,7 +483,11 @@ async fn run() -> Result<(), String> {
         }
         Command::Investment(InvestmentCommand::Portfolio) => {
             let token = require_token(&state)?;
-            let value = send(client.get(format!("{base}/api/v1/investment-portfolio")), Some(&token)).await?;
+            let value = send(
+                client.get(format!("{base}/api/v1/investment-portfolio")),
+                Some(&token),
+            )
+            .await?;
             print_value(&value)?;
         }
         Command::Investment(InvestmentCommand::Refresh) => {
@@ -420,7 +501,11 @@ async fn run() -> Result<(), String> {
         }
         Command::Investment(InvestmentCommand::Events) => {
             let token = require_token(&state)?;
-            let value = send(client.get(format!("{base}/api/v1/investment-events")), Some(&token)).await?;
+            let value = send(
+                client.get(format!("{base}/api/v1/investment-events")),
+                Some(&token),
+            )
+            .await?;
             print_value(&value)?;
         }
         Command::Assistant(AssistantCommand::Policy) => {
@@ -428,53 +513,6 @@ async fn run() -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod workspace_tests {
-    use super::*;
-
-    #[test]
-    fn identity_rejects_positional_members_and_workspaces() {
-        for value in [
-            serde_json::json!({"workspace":["a","家庭"]}),
-            serde_json::json!({"members":[["uid","mail","viewer",true,"date"]]}),
-        ] {
-            assert!(decode_identity::<Value>(value).is_err());
-        }
-    }
-
-    #[test]
-    fn array_response_cannot_activate_a_workspace() {
-        let user = serde_json::json!({"email":"u@example.invalid","id":"u"});
-        let list = serde_json::json!([{"id":"a","name":"家庭","role":"admin"}]);
-        assert!(decode_identity::<auth::SessionState>(serde_json::json!([user,"a",list])).is_err());
-        assert!(decode_identity::<auth::CreatedWorkspace>(serde_json::json!([user,"a",list,"a","家庭","admin"])).is_err());
-        assert!(decode_identity::<auth::SessionState>(serde_json::json!({
-            "user":user, "active_workspace_id":"a", "workspaces":[["a","家庭","admin"]]
-        })).is_err());
-    }
-
-    #[test]
-    fn selection_encodes_one_path_segment() {
-        let url = workspace_selection_url("https://example.invalid/prefix", "a/b ?#").unwrap();
-        assert_eq!(url.path(), "/prefix/api/v1/auth/workspaces/a%2Fb%20%3F%23/select");
-    }
-
-    #[test]
-    fn created_workspace_must_match_the_active_membership() {
-        let mut value: auth::CreatedWorkspace = serde_json::from_value(serde_json::json!({
-            "user":{"email":"test@example.invalid","id":"u"},"active_workspace_id":"a",
-            "workspaces":[{"id":"a","name":"家庭","role":"admin"}],
-            "id":"a","name":"家庭","role":"admin"
-        })).unwrap();
-        assert_eq!(created_workspace_id(&value).unwrap(), "a");
-        value.active_workspace_id = Some("b".into());
-        assert!(created_workspace_id(&value).is_err());
-        value.active_workspace_id = Some("a".into());
-        value.workspaces[0].role = auth::Role::Viewer;
-        assert!(created_workspace_id(&value).is_err());
-    }
 }
 
 fn client_for(command: &Command, state: &State, base: &str) -> Result<reqwest::Client, String> {
@@ -491,12 +529,16 @@ fn client_for(command: &Command, state: &State, base: &str) -> Result<reqwest::C
     }
     let mut headers = reqwest::header::HeaderMap::new();
     if !matches!(command, Command::Auth(_) | Command::Workspace(_)) && state.token.is_some() {
-        let id = state.active_workspace_id.as_deref()
+        let id = state
+            .active_workspace_id
+            .as_deref()
             .ok_or("workspace_not_selected 请先用 ft workspace use 选择工作区")?;
         if id.is_empty() || id.trim() != id {
             return Err("workspace_id_invalid 工作区 ID 无效".into());
         }
-        let value = id.parse().map_err(|_| "workspace_id_invalid 工作区 ID 无效")?;
+        let value = id
+            .parse()
+            .map_err(|_| "workspace_id_invalid 工作区 ID 无效")?;
         headers.insert(ft_contracts::workspace::WORKSPACE_HEADER, value);
     }
     reqwest::Client::builder()
@@ -507,9 +549,17 @@ fn client_for(command: &Command, state: &State, base: &str) -> Result<reqwest::C
         .map_err(|_| "client_init_failed".into())
 }
 
-async fn assistant_policy(client: &reqwest::Client, base: &str, state: &State) -> Result<Value, String> {
+async fn assistant_policy(
+    client: &reqwest::Client,
+    base: &str,
+    state: &State,
+) -> Result<Value, String> {
     let token = require_token(state)?;
-    send(client.get(format!("{base}/api/v1/ledger-assistant/inference")), Some(&token)).await
+    send(
+        client.get(format!("{base}/api/v1/ledger-assistant/inference")),
+        Some(&token),
+    )
+    .await
 }
 
 async fn read_ledger(
@@ -521,11 +571,19 @@ async fn read_ledger(
     let token = require_token(state)?;
     let request = match action {
         LedgerCommand::Version => client.get(format!("{base}/api/v1/ledger/version")),
-        LedgerCommand::Pages { section, limit, cursor, ledger_seq } => {
-            client.get(format!("{base}/api/v1/ledger/pages")).query(&ft_contracts::ledger::PageQuery {
-                section, limit, cursor, ledger_seq,
-            })
-        }
+        LedgerCommand::Pages {
+            section,
+            limit,
+            cursor,
+            ledger_seq,
+        } => client.get(format!("{base}/api/v1/ledger/pages")).query(
+            &ft_contracts::ledger::PageQuery {
+                section,
+                limit,
+                cursor,
+                ledger_seq,
+            },
+        ),
     };
     send(request, Some(&token)).await
 }
@@ -544,16 +602,27 @@ async fn identity<I: Serialize, O: serde::de::DeserializeOwned>(
     input: Option<&I>,
     token: Option<&str>,
 ) -> Result<O, String> {
-    identity_at(client, format!("{base}{}", operation.path), operation, input, token).await
+    identity_at(
+        client,
+        format!("{base}{}", operation.path),
+        operation,
+        input,
+        token,
+    )
+    .await
 }
 
 fn created_workspace_id(value: &auth::CreatedWorkspace) -> Result<&str, String> {
     let mut matches = value.workspaces.iter().filter(|w| w.id == value.id);
     let workspace = matches.next().ok_or("protocol_error")?;
-    if value.id.trim().is_empty() || matches.next().is_some()
+    if value.id.trim().is_empty()
+        || matches.next().is_some()
         || value.active_workspace_id.as_deref() != Some(&value.id)
         || workspace.name != value.name
-        || !matches!((&workspace.role, &value.role), (auth::Role::Admin, auth::Role::Admin))
+        || !matches!(
+            (&workspace.role, &value.role),
+            (auth::Role::Admin, auth::Role::Admin)
+        )
     {
         return Err("protocol_error".into());
     }
@@ -561,10 +630,16 @@ fn created_workspace_id(value: &auth::CreatedWorkspace) -> Result<&str, String> 
 }
 
 fn workspace_selection_url(base: &str, id: &str) -> Result<reqwest::Url, String> {
-    let (prefix, suffix) = auth::SELECT_WORKSPACE.path.split_once("{workspace_id}").ok_or("protocol_error")?;
+    let (prefix, suffix) = auth::SELECT_WORKSPACE
+        .path
+        .split_once("{workspace_id}")
+        .ok_or("protocol_error")?;
     let mut url = reqwest::Url::parse(&format!("{base}{prefix}")).map_err(|_| "protocol_error")?;
-    url.path_segments_mut().map_err(|_| "protocol_error")?
-        .pop_if_empty().push(id).extend(suffix.split('/').filter(|part| !part.is_empty()));
+    url.path_segments_mut()
+        .map_err(|_| "protocol_error")?
+        .pop_if_empty()
+        .push(id)
+        .extend(suffix.split('/').filter(|part| !part.is_empty()));
     Ok(url)
 }
 
@@ -575,7 +650,8 @@ async fn identity_at<I: Serialize, O: serde::de::DeserializeOwned>(
     input: Option<&I>,
     token: Option<&str>,
 ) -> Result<O, String> {
-    let method = reqwest::Method::from_bytes(operation.method.as_bytes()).map_err(|_| "protocol_error")?;
+    let method =
+        reqwest::Method::from_bytes(operation.method.as_bytes()).map_err(|_| "protocol_error")?;
     let mut request = client.request(method, url);
     if let Some(body) = input {
         request = request.json(body);
@@ -585,9 +661,15 @@ async fn identity_at<I: Serialize, O: serde::de::DeserializeOwned>(
 
 fn decode_identity<O: serde::de::DeserializeOwned>(value: Value) -> Result<O, String> {
     if !value.is_object()
-        || ["user", "workspace"].iter().any(|k| value.get(*k).is_some_and(|v| !v.is_object()))
-        || ["workspaces", "members"].iter().any(|k| value.get(*k)
-            .is_some_and(|v| v.as_array().is_none_or(|list| list.iter().any(|w| !w.is_object()))))
+        || ["user", "workspace"]
+            .iter()
+            .any(|k| value.get(*k).is_some_and(|v| !v.is_object()))
+        || ["workspaces", "members"].iter().any(|k| {
+            value.get(*k).is_some_and(|v| {
+                v.as_array()
+                    .is_none_or(|list| list.iter().any(|w| !w.is_object()))
+            })
+        })
     {
         return Err("protocol_error".into());
     }
@@ -596,7 +678,11 @@ fn decode_identity<O: serde::de::DeserializeOwned>(value: Value) -> Result<O, St
 
 async fn send(request: reqwest::RequestBuilder, token: Option<&str>) -> Result<Value, String> {
     let (status, value) = send_with_status(request, token).await.map_err(|code| {
-        if code == "network_unavailable" { "network_unavailable 网络异常" } else { code }
+        if code == "network_unavailable" {
+            "network_unavailable 网络异常"
+        } else {
+            code
+        }
     })?;
     if !status.is_success() {
         return Err(format!("{} (HTTP {})", error_code(&value), status.as_u16()));
@@ -605,10 +691,16 @@ async fn send(request: reqwest::RequestBuilder, token: Option<&str>) -> Result<V
 }
 
 fn error_code(value: &Value) -> &str {
-    value["error"]["code"].as_str().filter(|code| maintenance::safe_code(code)).unwrap_or("request_failed")
+    value["error"]["code"]
+        .as_str()
+        .filter(|code| maintenance::safe_code(code))
+        .unwrap_or("request_failed")
 }
 
-async fn send_with_status(request: reqwest::RequestBuilder, token: Option<&str>) -> Result<(reqwest::StatusCode, Value), &'static str> {
+async fn send_with_status(
+    request: reqwest::RequestBuilder,
+    token: Option<&str>,
+) -> Result<(reqwest::StatusCode, Value), &'static str> {
     let request = match token {
         Some(token) => request.bearer_auth(token),
         None => request,
@@ -645,6 +737,68 @@ fn print_result(result: Result<Value, String>, machine: bool) -> Result<(), Stri
 }
 
 fn print_value(value: &impl serde::Serialize) -> Result<(), String> {
-    println!("{}", serde_json::to_string_pretty(value).map_err(|error| error.to_string())?);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).map_err(|error| error.to_string())?
+    );
     Ok(())
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn identity_rejects_positional_members_and_workspaces() {
+        for value in [
+            serde_json::json!({"workspace":["a","家庭"]}),
+            serde_json::json!({"members":[["uid","mail","viewer",true,"date"]]}),
+        ] {
+            assert!(decode_identity::<Value>(value).is_err());
+        }
+    }
+
+    #[test]
+    fn array_response_cannot_activate_a_workspace() {
+        let user = serde_json::json!({"email":"u@example.invalid","id":"u"});
+        let list = serde_json::json!([{"id":"a","name":"家庭","role":"admin"}]);
+        assert!(
+            decode_identity::<auth::SessionState>(serde_json::json!([user, "a", list])).is_err()
+        );
+        assert!(
+            decode_identity::<auth::CreatedWorkspace>(serde_json::json!([
+                user, "a", list, "a", "家庭", "admin"
+            ]))
+            .is_err()
+        );
+        assert!(decode_identity::<auth::SessionState>(serde_json::json!({
+            "user":user, "active_workspace_id":"a", "workspaces":[["a","家庭","admin"]]
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn selection_encodes_one_path_segment() {
+        let url = workspace_selection_url("https://example.invalid/prefix", "a/b ?#").unwrap();
+        assert_eq!(
+            url.path(),
+            "/prefix/api/v1/auth/workspaces/a%2Fb%20%3F%23/select"
+        );
+    }
+
+    #[test]
+    fn created_workspace_must_match_the_active_membership() {
+        let mut value: auth::CreatedWorkspace = serde_json::from_value(serde_json::json!({
+            "user":{"email":"test@example.invalid","id":"u"},"active_workspace_id":"a",
+            "workspaces":[{"id":"a","name":"家庭","role":"admin"}],
+            "id":"a","name":"家庭","role":"admin"
+        }))
+        .unwrap();
+        assert_eq!(created_workspace_id(&value).unwrap(), "a");
+        value.active_workspace_id = Some("b".into());
+        assert!(created_workspace_id(&value).is_err());
+        value.active_workspace_id = Some("a".into());
+        value.workspaces[0].role = auth::Role::Viewer;
+        assert!(created_workspace_id(&value).is_err());
+    }
 }

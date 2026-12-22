@@ -46,10 +46,16 @@ async fn import_ids(
         .map(|(id,)| id)
         .collect());
     }
-    let matches=rows!(tx,w,(i64,String,String,String,Option<String>),
+    let matches = rows!(
+        tx,
+        w,
+        (i64, String, String, String, Option<String>),
         "SELECT CAST(id AS BIGINT),counterparty,note,record_id,relation_metadata ->> 'txn_id'
          FROM cash_transactions WHERE workspace_id=$1 AND deleted_at IS NULL
-         AND record_origin='import' AND (id=$2 OR id>$3)",anchor,criteria.after);
+         AND record_origin='import' AND (id=$2 OR id>$3)",
+        anchor,
+        criteria.after
+    );
     Ok(matches
         .into_iter()
         .filter_map(|(id, party, note, record_id, order)| {
@@ -187,7 +193,9 @@ fn select(
         for a in &left {
             for b in &right {
                 for &kind in &criteria.kinds {
-                    if data.requires_group(kind,a.id,b.id) {continue;}
+                    if data.requires_group(kind, a.id, b.id) {
+                        continue;
+                    }
                     let Ok(edge) = graph::propose(kind, a, b) else {
                         continue;
                     };

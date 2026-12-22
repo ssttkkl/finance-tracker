@@ -51,7 +51,7 @@ fn segment(base: &str, template: &str, field: &str, value: &str) -> Result<reqwe
     Ok(url)
 }
 
-fn scope<'a>(state: &'a State, expected: Option<String>) -> Result<&'a str, String> {
+fn scope(state: &State, expected: Option<String>) -> Result<&str, String> {
     let active = state
         .active_workspace_id
         .as_deref()

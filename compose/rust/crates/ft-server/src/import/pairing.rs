@@ -82,7 +82,12 @@ pub(super) async fn prepare(
     }
     Arc::get_mut(&mut entry.plan)
         .ok_or_else(|| FtError::internal("import_plan_failed"))?
-        .relations = Suggestions { pairs, by_row, conflicts, decisions: BTreeMap::new() };
+        .relations = Suggestions {
+        pairs,
+        by_row,
+        conflicts,
+        decisions: BTreeMap::new(),
+    };
     Ok(())
 }
 
@@ -109,12 +114,17 @@ pub(super) fn choose(
     choices: Vec<ImportRelationChoice>,
 ) -> FtResult<()> {
     let invalid = || FtError::bad_request("plan_input_invalid");
-    if entry.plan.relations.pairs != previous.pairs || entry.plan.relations.conflicts != previous.conflicts {
+    if entry.plan.relations.pairs != previous.pairs
+        || entry.plan.relations.conflicts != previous.conflicts
+    {
         return Err(FtError::conflict("plan_changed"));
     }
     let mut requested = BTreeMap::new();
     for choice in choices {
-        if requested.insert(choice.suggestion_id, choice.action).is_some() {
+        if requested
+            .insert(choice.suggestion_id, choice.action)
+            .is_some()
+        {
             return Err(invalid());
         }
     }
@@ -138,16 +148,26 @@ pub(super) fn choose(
     }
     Arc::get_mut(&mut entry.plan)
         .ok_or_else(|| FtError::internal("import_plan_failed"))?
-        .relations.decisions = decisions;
+        .relations
+        .decisions = decisions;
     Ok(())
 }
 
-pub(super) fn describe(entry: &Entry, session: &str, planned: &PlannedRow, item: &mut Value) -> FtResult<()> {
+pub(super) fn describe(
+    entry: &Entry,
+    session: &str,
+    planned: &PlannedRow,
+    item: &mut Value,
+) -> FtResult<()> {
     let suggestions = &entry.plan.relations;
     let Some(&(position, _)) = suggestions.by_row.get(&planned.index) else {
         return Ok(());
     };
-    let action = suggestions.decisions.get(&position).copied().unwrap_or(Action::Defer);
+    let action = suggestions
+        .decisions
+        .get(&position)
+        .copied()
+        .unwrap_or(Action::Defer);
     let pair = &suggestions.pairs[position];
     let (id, members) = references(entry, session, pair);
     item["row_ref"] = json!(super::pages::refs(entry, session, planned.index).0);

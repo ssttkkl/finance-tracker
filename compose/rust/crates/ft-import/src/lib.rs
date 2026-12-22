@@ -1,12 +1,12 @@
 //! 导入链路的解析与规范化：只产出结构化的 `ParsedDocument`，不产出写集。
 
-pub mod csv_source;
 mod coverage;
+pub mod csv_source;
 pub use coverage::Coverage;
+pub mod effects;
 pub mod funding;
 pub mod identity;
 mod original;
-pub mod effects;
 pub use original::OriginalRow;
 pub mod pdf_source;
 pub mod record_type;
@@ -124,9 +124,15 @@ impl ParsedRow {
             return;
         }
         let attr = if value.bytes().all(|b| b.is_ascii_digit()) {
-            if value.len() == 4 { "tail" } else { "full" }
-        } else if value.contains('*') && value.bytes().any(|b| b.is_ascii_digit())
-            && value.bytes().all(|b| b.is_ascii_digit() || b == b'*') {
+            if value.len() == 4 {
+                "tail"
+            } else {
+                "full"
+            }
+        } else if value.contains('*')
+            && value.bytes().any(|b| b.is_ascii_digit())
+            && value.bytes().all(|b| b.is_ascii_digit() || b == b'*')
+        {
             "masked"
         } else {
             return;
@@ -147,7 +153,6 @@ impl ParsedRow {
             ..Self::default()
         }
     }
-
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -198,10 +203,14 @@ pub fn classify_rows(source: SourceType, document: &mut ParsedDocument) {
 
 pub fn drop_unpaid(source: SourceType, document: &mut ParsedDocument) {
     let before = document.rows.len();
-    document.rows.retain(|row| row.issue.is_some() || !skip_unpaid_row(source, row));
+    document
+        .rows
+        .retain(|row| row.issue.is_some() || !skip_unpaid_row(source, row));
     let dropped = before - document.rows.len();
     if dropped > 0 {
-        document.warnings.push(format!("skipped_unpaid_rows:{dropped}"));
+        document
+            .warnings
+            .push(format!("skipped_unpaid_rows:{dropped}"));
     }
 }
 
@@ -243,7 +252,12 @@ pub fn normalize_wall_clock(text: &str) -> Option<String> {
     if matches!(trimmed.len(), 8 | 14) && trimmed.bytes().all(|b| b.is_ascii_digit()) {
         let date = format!("{}-{}-{}", &trimmed[..4], &trimmed[4..6], &trimmed[6..8]);
         return Some(if trimmed.len() == 14 {
-            format!("{date} {}:{}:{}", &trimmed[8..10], &trimmed[10..12], &trimmed[12..])
+            format!(
+                "{date} {}:{}:{}",
+                &trimmed[8..10],
+                &trimmed[10..12],
+                &trimmed[12..]
+            )
         } else {
             format!("{date} 00:00:00")
         });
@@ -253,8 +267,15 @@ pub fn normalize_wall_clock(text: &str) -> Option<String> {
         r"^([0-9]{4})[-/]([0-9]{1,2})[-/]([0-9]{1,2})(?:(?:T|\s+)([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?:\.[0-9]+)?)?)?$",
     ).expect("statement date")).captures(trimmed)?;
     let part = |i| fields.get(i).map(|v| v.as_str()).unwrap_or("0");
-    Some(format!("{}-{:0>2}-{:0>2} {:0>2}:{:0>2}:{:0>2}",
-        &fields[1], &fields[2], &fields[3], part(4), part(5), part(6)))
+    Some(format!(
+        "{}-{:0>2}-{:0>2} {:0>2}:{:0>2}:{:0>2}",
+        &fields[1],
+        &fields[2],
+        &fields[3],
+        part(4),
+        part(5),
+        part(6)
+    ))
 }
 
 /// 账单金额：`¥1,234.56` / `-12.30` / `12.30元` 统一成 `Money` 的规范文本。
@@ -265,7 +286,9 @@ pub fn parse_amount(text: &str) -> Option<String> {
     let fields = AMOUNT.get_or_init(|| regex_lite::Regex::new(
         r"^(?:[¥￥$]\s*)?([+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\s*元?$",
     ).expect("statement amount")).captures(raw)?;
-    Money::parse(&fields[1].replace(',', "")).ok().map(|money| money.canonical_text())
+    Money::parse(&fields[1].replace(',', ""))
+        .ok()
+        .map(|money| money.canonical_text())
 }
 
 #[cfg(test)]
@@ -300,7 +323,9 @@ pub fn split_ccb_counterparty(source: SourceType, document: &mut ParsedDocument)
     }
     for row in &mut document.rows {
         let value = row.counterparty.trim();
-        let name = value.rsplit_once('/').map_or(value, |(_, name)| name.trim());
+        let name = value
+            .rsplit_once('/')
+            .map_or(value, |(_, name)| name.trim());
         if name.chars().all(|ch| ch.is_ascii_digit() || ch == '*') {
             row.counterparty.clear();
         } else if name != row.counterparty {
@@ -343,7 +368,13 @@ mod counterparty_tests {
             position: None,
             coverage: None,
             source_type: Some(SourceType::CcbDebit),
-            rows: vec![row("6222021001099998888/张三"), row("7399/***知非"), row("仅账号 6222"),row("12345678/"),row("1234/***")],
+            rows: vec![
+                row("6222021001099998888/张三"),
+                row("7399/***知非"),
+                row("仅账号 6222"),
+                row("12345678/"),
+                row("1234/***"),
+            ],
             warnings: Vec::new(),
             owner: None,
         };
@@ -352,6 +383,9 @@ mod counterparty_tests {
         assert_eq!(document.rows[1].counterparty, "***知非");
         assert_eq!(document.rows[2].counterparty, "仅账号 6222");
         assert!(document.rows[3..].iter().all(|r| r.counterparty.is_empty()));
-        assert_eq!(crate::tabular::display_columns(&["对方账号".into()], "icbc_debit").0, None);
+        assert_eq!(
+            crate::tabular::display_columns(&["对方账号".into()], "icbc_debit").0,
+            None
+        );
     }
 }

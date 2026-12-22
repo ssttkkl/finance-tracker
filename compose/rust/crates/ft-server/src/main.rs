@@ -14,20 +14,20 @@ use import::{
     context::import_context,
     files::{cancel_import, remove_import_file, upload_file, upload_import_file},
     jobs::poll_preview,
-    parse::{parse_pdf, parse_workbook},
     online::create_online_plan,
     pages::{online_plan_detail, online_plan_items, online_plan_processing, online_plan_summary},
+    parse::{parse_pdf, parse_workbook},
 };
 mod catalog;
 mod config;
 mod diagnostics;
 mod import;
-mod plan_page;
 mod invest;
 mod ledger;
 mod legacy;
 mod legacy_write;
 mod members;
+mod plan_page;
 mod relation;
 mod route_inventory;
 mod sections;
@@ -46,7 +46,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
-use ft_contracts::auth::{Acknowledgement, CreatedWorkspace, Credentials, SessionResponse, SessionState};
+use ft_contracts::auth::{
+    Acknowledgement, CreatedWorkspace, Credentials, SessionResponse, SessionState,
+};
 use ft_contracts::ledger::{LedgerVersion, PageQuery};
 use ft_contracts::page::{Page, PageCursor, Section};
 use ft_contracts::workspace::CreateWorkspaceRequest;
@@ -72,8 +74,12 @@ impl From<FtError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let status = StatusCode::from_u16(self.0.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let body = WireError { code: self.0.code.to_string(), details: self.0.details };
+        let status =
+            StatusCode::from_u16(self.0.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let body = WireError {
+            code: self.0.code.to_string(),
+            details: self.0.details,
+        };
         let mut response = json!({ "error": body });
         if let Some(state @ ("not_committed" | "unknown")) =
             response["error"]["details"]["commit_state"].as_str()
@@ -94,7 +100,8 @@ impl IntoResponse for ApiError {
 type ApiResult<T> = Result<Json<T>, ApiError>;
 
 async fn principal(state: &AppState, headers: &HeaderMap) -> FtResult<(String, Principal)> {
-    let token = auth::bearer_token(headers).ok_or_else(|| FtError::unauthorized("auth_token_missing"))?;
+    let token =
+        auth::bearer_token(headers).ok_or_else(|| FtError::unauthorized("auth_token_missing"))?;
     let principal = auth::resolve_principal(&state.db, &token).await?;
     Ok((token, principal))
 }
@@ -111,7 +118,10 @@ fn credentials(input: CredentialInput) -> FtResult<Credentials> {
     })
 }
 
-async fn register(State(state): State<AppState>, body: CredentialInput) -> ApiResult<SessionResponse> {
+async fn register(
+    State(state): State<AppState>,
+    body: CredentialInput,
+) -> ApiResult<SessionResponse> {
     Ok(Json(auth::register(&state, credentials(body)?).await?))
 }
 
@@ -120,13 +130,15 @@ async fn login(State(state): State<AppState>, body: CredentialInput) -> ApiResul
 }
 
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Acknowledgement> {
-    let token = auth::bearer_token(&headers).ok_or_else(|| FtError::unauthorized("auth_token_missing"))?;
+    let token =
+        auth::bearer_token(&headers).ok_or_else(|| FtError::unauthorized("auth_token_missing"))?;
     auth::logout(&state, &token).await?;
     Ok(Json(Acknowledgement { ok: true }))
 }
 
 async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<SessionState> {
-    let token = auth::bearer_token(&headers).ok_or_else(|| FtError::unauthorized("auth_token_missing"))?;
+    let token =
+        auth::bearer_token(&headers).ok_or_else(|| FtError::unauthorized("auth_token_missing"))?;
     Ok(Json(auth::session_state(&state.db, &token).await?))
 }
 
@@ -136,7 +148,9 @@ async fn create_workspace(
     Json(body): Json<CreateWorkspaceRequest>,
 ) -> ApiResult<CreatedWorkspace> {
     let (token, principal) = principal(&state, &headers).await?;
-    Ok(Json(auth::create_workspace(&state, &token, &principal, &body.name).await?))
+    Ok(Json(
+        auth::create_workspace(&state, &token, &principal, &body.name).await?,
+    ))
 }
 
 async fn select_workspace(
@@ -145,7 +159,9 @@ async fn select_workspace(
     Path(workspace): Path<String>,
 ) -> ApiResult<SessionState> {
     let (token, principal) = principal(&state, &headers).await?;
-    Ok(Json(auth::select_workspace(&state, &token, &principal, &workspace).await?))
+    Ok(Json(
+        auth::select_workspace(&state, &token, &principal, &workspace).await?,
+    ))
 }
 
 async fn ledger_version(
@@ -163,11 +179,15 @@ async fn ledger_pages(
     let section = Section::parse(&query.section)
         .ok_or_else(|| FtError::bad_request("ledger_section_unknown"))?;
     let cursor = match &query.cursor {
-        Some(raw) => Some(PageCursor::decode(raw).ok_or_else(|| FtError::bad_request("ledger_cursor_invalid"))?),
+        Some(raw) => Some(
+            PageCursor::decode(raw).ok_or_else(|| FtError::bad_request("ledger_cursor_invalid"))?,
+        ),
         None => None,
     };
     let limit = query.limit.unwrap_or(state.config.page_limit);
-    Ok(Json(ledger::page(&state, &access, section, cursor, query.ledger_seq, limit).await?))
+    Ok(Json(
+        ledger::page(&state, &access, section, cursor, query.ledger_seq, limit).await?,
+    ))
 }
 
 fn require_account_workspace(headers: &HeaderMap) -> Result<(), ApiError> {
@@ -194,7 +214,9 @@ async fn ensure_account_currencies(
     if query.iter().any(|(key, _)| key != "workspace_id") {
         return Err(account::invalid().into());
     }
-    Ok(Json(account::ensure_currencies(&state, &access, &bytes).await?))
+    Ok(Json(
+        account::ensure_currencies(&state, &access, &bytes).await?,
+    ))
 }
 
 async fn create_account(
@@ -206,7 +228,9 @@ async fn create_account(
     if raw.get("account_type").is_some() {
         let input: ft_contracts::investment::CreateInvestmentAccount =
             serde_json::from_value(raw).map_err(|_| account::invalid())?;
-        return Ok(Json(ledger::create_investment_account(&state, &access, input).await?));
+        return Ok(Json(
+            ledger::create_investment_account(&state, &access, input).await?,
+        ));
     }
     let key = account_key(&headers)?;
     Ok(Json(account::create(&state, &access, &key, raw).await?))
@@ -219,7 +243,14 @@ async fn update_investment_account(
     Json(body): Json<UpdateAccountBody>,
 ) -> ApiResult<Value> {
     Ok(Json(
-        catalog::update_investment_account(&state, &access, account_id, body.name.as_deref(), body.active).await?,
+        catalog::update_investment_account(
+            &state,
+            &access,
+            account_id,
+            body.name.as_deref(),
+            body.active,
+        )
+        .await?,
     ))
 }
 
@@ -235,7 +266,9 @@ async fn create_category(
     access: WorkspaceAccess,
     body: cash_page::category_write::EditInput,
 ) -> ApiResult<Value> {
-    Ok(Json(cash_page::category_write::save(&state, &access, None, body).await?))
+    Ok(Json(
+        cash_page::category_write::save(&state, &access, None, body).await?,
+    ))
 }
 
 async fn update_category(
@@ -244,7 +277,9 @@ async fn update_category(
     Path(category_id): Path<String>,
     body: cash_page::category_write::EditInput,
 ) -> ApiResult<Value> {
-    Ok(Json(cash_page::category_write::save(&state, &access, Some(&category_id), body).await?))
+    Ok(Json(
+        cash_page::category_write::save(&state, &access, Some(&category_id), body).await?,
+    ))
 }
 
 async fn create_investment_cash_record(
@@ -254,7 +289,9 @@ async fn create_investment_cash_record(
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
-    Ok(Json(cash::create_investment(&state, &access, &key, body).await?))
+    Ok(Json(
+        cash::create_investment(&state, &access, &key, body).await?,
+    ))
 }
 
 async fn receipt_by_key(
@@ -263,7 +300,9 @@ async fn receipt_by_key(
     Query(query): Query<Vec<(String, String)>>,
 ) -> ApiResult<Value> {
     let key = match query.as_slice() {
-        [(name, key)] if name == "key" && normalized_idempotency_key(key) == Some(key.as_str()) => key,
+        [(name, key)] if name == "key" && normalized_idempotency_key(key) == Some(key.as_str()) => {
+            key
+        }
         _ => return Err(FtError::bad_request("receipt_key_required").into()),
     };
     Ok(Json(cash::receipt_by_key(&state, &access, key).await?))
@@ -274,7 +313,9 @@ async fn receipt_by_id(
     access: WorkspaceAccess,
     Path(receipt_id): Path<String>,
 ) -> ApiResult<Value> {
-    Ok(Json(cash::receipt_by_id(&state, &access, &receipt_id).await?))
+    Ok(Json(
+        cash::receipt_by_id(&state, &access, &receipt_id).await?,
+    ))
 }
 
 async fn receipt_rows(
@@ -283,7 +324,9 @@ async fn receipt_rows(
     Path(receipt_id): Path<String>,
     Query(query): Query<Vec<(String, String)>>,
 ) -> ApiResult<Value> {
-    Ok(Json(cash::result_page(&state, &access, &receipt_id, "row", query).await?))
+    Ok(Json(
+        cash::result_page(&state, &access, &receipt_id, "row", query).await?,
+    ))
 }
 
 async fn receipt_relations(
@@ -292,11 +335,22 @@ async fn receipt_relations(
     Path(receipt_id): Path<String>,
     Query(query): Query<Vec<(String, String)>>,
 ) -> ApiResult<Value> {
-    Ok(Json(cash::result_page(&state, &access, &receipt_id, "relation", query).await?))
+    Ok(Json(
+        cash::result_page(&state, &access, &receipt_id, "relation", query).await?,
+    ))
 }
 
-async fn create_batch(State(state): State<AppState>, WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess) -> ApiResult<Value> {
-    Ok(Json(import::create_batch(&state, &workspace, &actor).await?))
+async fn create_batch(
+    State(state): State<AppState>,
+    WorkspaceAccess {
+        workspace,
+        user_id: actor,
+        ..
+    }: WorkspaceAccess,
+) -> ApiResult<Value> {
+    Ok(Json(
+        import::create_batch(&state, &workspace, &actor).await?,
+    ))
 }
 
 async fn get_batch(
@@ -310,7 +364,9 @@ async fn get_batch(
 }
 
 async fn import_sources(
-    State(state): State<AppState>, access: WorkspaceAccess, Path(batch_id): Path<String>,
+    State(state): State<AppState>,
+    access: WorkspaceAccess,
+    Path(batch_id): Path<String>,
 ) -> ApiResult<ft_contracts::ImportPreparation> {
     let result = import::preparation(&state, &access.workspace, &access.user_id, &batch_id).await;
     access.recheck_read(&state).await?;
@@ -340,12 +396,16 @@ async fn import_preview(
     Path(batch_id): Path<String>,
     request: axum::extract::Request,
 ) -> Result<Response, ApiError> {
-    let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024).await
+    let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+        .await
         .map_err(|_| FtError::new(413, "import_payload_invalid"))?;
     let body = import::files::object(&bytes)?;
     import::jobs::schedule(state, access, move |state, access| async move {
-        Ok(import::jobs::Preview::Page(import::preview(&state, &access, &batch_id, body, 200).await?))
-    }).await
+        Ok(import::jobs::Preview::Page(
+            import::preview(&state, &access, &batch_id, body, 200).await?,
+        ))
+    })
+    .await
 }
 
 async fn import_processing(
@@ -354,8 +414,15 @@ async fn import_processing(
     Path(batch_id): Path<String>,
     Query(query): Query<ImportPaging>,
 ) -> ApiResult<Value> {
-    let result = import::processing(&state, &access.workspace, &access.user_id, &batch_id,
-        query.after.unwrap_or(0), query.limit.unwrap_or(200)).await;
+    let result = import::processing(
+        &state,
+        &access.workspace,
+        &access.user_id,
+        &batch_id,
+        query.after.unwrap_or(0),
+        query.limit.unwrap_or(200),
+    )
+    .await;
     access.recheck_read(&state).await?;
     Ok(Json(result?))
 }
@@ -366,8 +433,15 @@ async fn import_review(
     Path(batch_id): Path<String>,
     Query(query): Query<ImportPaging>,
 ) -> ApiResult<ft_contracts::ImportPage> {
-    let result = import::review(&state, &access.workspace, &access.user_id, &batch_id,
-        query.after.unwrap_or(0), query.limit.unwrap_or(200)).await;
+    let result = import::review(
+        &state,
+        &access.workspace,
+        &access.user_id,
+        &batch_id,
+        query.after.unwrap_or(0),
+        query.limit.unwrap_or(200),
+    )
+    .await;
     access.recheck_read(&state).await?;
     Ok(Json(result?))
 }
@@ -381,7 +455,9 @@ async fn import_confirm(
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
     let Json(_) = body.map_err(|_| ApiError(FtError::bad_request("import_confirm_invalid")))?;
-    Ok(Json(import::confirm(&state, &access, &batch_id, &key).await?))
+    Ok(Json(
+        import::confirm(&state, &access, &batch_id, &key).await?,
+    ))
 }
 
 /// 路由清单：已实现与未移植分开列，未移植的入口由兜底 handler 返回 501。
@@ -393,7 +469,10 @@ async fn diagnostics_routes(State(state): State<AppState>, headers: HeaderMap) -
             serde_json::json!({ "method": method, "path": path, "state": "implemented" })
         })
         .collect::<Vec<_>>();
-    let migrated: std::collections::HashSet<&str> = route_inventory::IMPLEMENTED.iter().map(|entry| entry.1).collect();
+    let migrated: std::collections::HashSet<&str> = route_inventory::IMPLEMENTED
+        .iter()
+        .map(|entry| entry.1)
+        .collect();
     let pending = route_inventory::NOT_MIGRATED
         .iter()
         .filter(|entry| !migrated.contains(entry.1))
@@ -408,13 +487,10 @@ async fn diagnostics_routes(State(state): State<AppState>, headers: HeaderMap) -
     })))
 }
 
-
 fn normalized_idempotency_key(value: &str) -> Option<&str> {
     let key = value.trim();
-    (!key.is_empty()
-        && key.len() <= 255
-        && key.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
-    .then_some(key)
+    (!key.is_empty() && key.len() <= 255 && key.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+        .then_some(key)
 }
 
 fn idempotency_key(headers: &HeaderMap) -> Result<String, ApiError> {
@@ -491,7 +567,9 @@ async fn update_investment_event(
         .get("note")
         .and_then(Value::as_str)
         .ok_or_else(|| ApiError(FtError::bad_request("investment_patch_empty")))?;
-    Ok(Json(invest::update_event_note(&state, &access, event_id, note).await?))
+    Ok(Json(
+        invest::update_event_note(&state, &access, event_id, note).await?,
+    ))
 }
 
 async fn list_sync_cursors(
@@ -499,8 +577,12 @@ async fn list_sync_cursors(
     WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<Value> {
-    let account_id = query.get("account_id").and_then(|value| value.parse::<i64>().ok());
-    Ok(Json(invest::list_cursors(&state, &workspace, account_id).await?))
+    let account_id = query
+        .get("account_id")
+        .and_then(|value| value.parse::<i64>().ok());
+    Ok(Json(
+        invest::list_cursors(&state, &workspace, account_id).await?,
+    ))
 }
 
 async fn put_sync_cursor(
@@ -509,7 +591,14 @@ async fn put_sync_cursor(
     Json(body): Json<SyncCursorBody>,
 ) -> ApiResult<Value> {
     Ok(Json(
-        invest::put_cursor(&state, &workspace, body.account_id, &body.source_type, &body.cursor_value).await?,
+        invest::put_cursor(
+            &state,
+            &workspace,
+            body.account_id,
+            &body.source_type,
+            &body.cursor_value,
+        )
+        .await?,
     ))
 }
 
@@ -559,7 +648,8 @@ async fn add_member(
     admin: AdminWorkspace,
     Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<Value> {
-    let body: MemberBody = object_input(&body).ok_or_else(|| FtError::new(422, "payload_invalid"))?;
+    let body: MemberBody =
+        object_input(&body).ok_or_else(|| FtError::new(422, "payload_invalid"))?;
     Ok(Json(
         members::add_member(&state, &admin, &body.email, &body.role).await?,
     ))
@@ -587,7 +677,9 @@ async fn create_invitation(
     Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<ft_contracts::auth::CreatedInvitation> {
     let request = object_input(&body).ok_or_else(|| FtError::new(422, "payload_invalid"))?;
-    Ok(Json(members::create_invitation(&state, &admin, request).await?))
+    Ok(Json(
+        members::create_invitation(&state, &admin, request).await?,
+    ))
 }
 
 async fn accept_invitation(
@@ -596,7 +688,9 @@ async fn accept_invitation(
     Path(token): Path<String>,
 ) -> ApiResult<SessionState> {
     let (session, principal) = principal(&state, &headers).await?;
-    Ok(Json(members::accept_invitation(&state, &principal, &session, &token).await?))
+    Ok(Json(
+        members::accept_invitation(&state, &principal, &session, &token).await?,
+    ))
 }
 
 async fn create_funding_relation(
@@ -649,7 +743,9 @@ async fn list_funding_relations(
     State(state): State<AppState>,
     WorkspaceAccess { workspace, .. }: WorkspaceAccess,
 ) -> ApiResult<Value> {
-    Ok(Json(finance::list_funding_relations(&state, &workspace).await?))
+    Ok(Json(
+        finance::list_funding_relations(&state, &workspace).await?,
+    ))
 }
 
 async fn portfolio_summary(
@@ -668,7 +764,7 @@ async fn portfolio_summary(
     ))
 }
 
-use assistant::{assistant_policy, assistant_inference};
+use assistant::{assistant_inference, assistant_policy};
 
 async fn healthz() -> Json<Value> {
     Json(json!({ "status": "ok" }))
@@ -677,16 +773,16 @@ async fn healthz() -> Json<Value> {
 async fn readyz(State(state): State<AppState>) -> ApiResult<Value> {
     state.db.ping().await?;
     worker::probe().await?;
-    Ok(Json(json!({ "status": "ready", "schema_version": ft_store::migrate::SCHEMA_VERSION })))
+    Ok(Json(
+        json!({ "status": "ready", "schema_version": ft_store::migrate::SCHEMA_VERSION }),
+    ))
 }
 
 async fn not_migrated(request: axum::http::request::Request<axum::body::Body>) -> ApiError {
-    ApiError(
-        FtError::new(501, "not_migrated").with_details(json!({
-            "method": request.method().to_string(),
-            "path": request.uri().path(),
-        })),
-    )
+    ApiError(FtError::new(501, "not_migrated").with_details(json!({
+        "method": request.method().to_string(),
+        "path": request.uri().path(),
+    })))
 }
 
 /// 站点跨源：只放行 `FT_WEB_ORIGIN` 列出的来源，方法覆盖账本读写的全部动词。
@@ -702,20 +798,25 @@ fn cors(origins: &[axum::http::HeaderValue]) -> CorsLayer {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([AUTHORIZATION, CONTENT_TYPE, axum::http::HeaderName::from_static("idempotency-key"),
+        .allow_headers([
+            AUTHORIZATION,
+            CONTENT_TYPE,
+            axum::http::HeaderName::from_static("idempotency-key"),
             axum::http::header::CONTENT_ENCODING,
             axum::http::HeaderName::from_static("x-ft-account-ids"),
             axum::http::HeaderName::from_static("x-ft-read-page-bundle"),
             axum::http::HeaderName::from_static(ft_contracts::workspace::WORKSPACE_HEADER),
         ])
-        .expose_headers([axum::http::HeaderName::from_static(assistant::ROUND_HEADER), diagnostics::REQUEST_ID])
+        .expose_headers([
+            axum::http::HeaderName::from_static(assistant::ROUND_HEADER),
+            diagnostics::REQUEST_ID,
+        ])
         .allow_credentials(true);
     if origins.is_empty() {
         return layer;
     }
     layer.allow_origin(AllowOrigin::list(origins.iter().cloned()))
 }
-
 
 // ---- 账户、关联候选、分类和账本选项 ----
 
@@ -748,7 +849,9 @@ async fn get_account(
     query: Result<Query<AccountQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<Value> {
     let Query(query) = query.map_err(|_| FtError::bad_request("invalid_filter"))?;
-    let id = account_id.parse().map_err(|_| FtError::not_found("account_not_found"))?;
+    let id = account_id
+        .parse()
+        .map_err(|_| FtError::not_found("account_not_found"))?;
     let result = match query.view.as_deref() {
         Some("cash-details") => json!(account::details(&state, &access, id).await?),
         Some("cash") => json!(account::read(&state, &access, id).await?),
@@ -768,11 +871,18 @@ async fn legacy_association_targets(
     Path(transaction_id): Path<String>,
     Query(query): Query<cash_page::association::Search>,
 ) -> ApiResult<cash_page::association::Page> {
-    Ok(Json(cash_page::association::targets(&state, &access, &transaction_id, query).await?))
+    Ok(Json(
+        cash_page::association::targets(&state, &access, &transaction_id, query).await?,
+    ))
 }
 
-async fn legacy_cash_categories(State(state): State<AppState>, access: WorkspaceAccess) -> ApiResult<Value> {
-    Ok(Json(cash_page::category_write::directory(&state, &access).await?))
+async fn legacy_cash_categories(
+    State(state): State<AppState>,
+    access: WorkspaceAccess,
+) -> ApiResult<Value> {
+    Ok(Json(
+        cash_page::category_write::directory(&state, &access).await?,
+    ))
 }
 
 async fn legacy_category_impact(
@@ -780,7 +890,9 @@ async fn legacy_category_impact(
     access: WorkspaceAccess,
     Path(category_id): Path<String>,
 ) -> ApiResult<Value> {
-    Ok(Json(catalog::deletion::impact(&state, &access, &category_id).await?))
+    Ok(Json(
+        catalog::deletion::impact(&state, &access, &category_id).await?,
+    ))
 }
 
 async fn legacy_investment_events(
@@ -788,13 +900,27 @@ async fn legacy_investment_events(
     WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Value> {
-    let after = query.get("after").and_then(|value| value.parse().ok()).unwrap_or(0);
-    let limit = query.get("limit").and_then(|value| value.parse().ok()).unwrap_or(200usize).min(1000);
-    Ok(Json(legacy::list_investment_events(&state, &workspace, after, limit).await?))
+    let after = query
+        .get("after")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let limit = query
+        .get("limit")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(200usize)
+        .min(1000);
+    Ok(Json(
+        legacy::list_investment_events(&state, &workspace, after, limit).await?,
+    ))
 }
 
-async fn legacy_investment_portfolio(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
-    Ok(Json(legacy::investment_portfolio(&state, &workspace).await?))
+async fn legacy_investment_portfolio(
+    State(state): State<AppState>,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+) -> ApiResult<Value> {
+    Ok(Json(
+        legacy::investment_portfolio(&state, &workspace).await?,
+    ))
 }
 
 /// 组合流：旧客户端按 SSE 订阅，这里推一次当前聚合并立即收尾。
@@ -803,7 +929,10 @@ async fn legacy_investment_portfolio_stream(
     WorkspaceAccess { workspace, .. }: WorkspaceAccess,
 ) -> Result<Response, ApiError> {
     let payload = legacy::investment_portfolio(&state, &workspace).await?;
-    let body = format!("event: portfolio\ndata: {}\n\n", serde_json::to_string(&payload).unwrap_or_default());
+    let body = format!(
+        "event: portfolio\ndata: {}\n\n",
+        serde_json::to_string(&payload).unwrap_or_default()
+    );
     Response::builder()
         .status(StatusCode::OK)
         .header("content-type", "text/event-stream")
@@ -812,8 +941,13 @@ async fn legacy_investment_portfolio_stream(
         .map_err(|_| ApiError(FtError::internal("stream_failed")))
 }
 
-async fn legacy_pending_funding(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
-    Ok(Json(legacy::pending_funding_relations(&state, &workspace).await?))
+async fn legacy_pending_funding(
+    State(state): State<AppState>,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+) -> ApiResult<Value> {
+    Ok(Json(
+        legacy::pending_funding_relations(&state, &workspace).await?,
+    ))
 }
 
 async fn cash_plan(
@@ -823,7 +957,9 @@ async fn cash_plan(
     Path(plan_id): Path<String>,
 ) -> ApiResult<Value> {
     cash_page::draft::scope(&headers)?;
-    Ok(Json(cash_page::draft::get(&state, &access, &plan_id, false).await?))
+    Ok(Json(
+        cash_page::draft::get(&state, &access, &plan_id, false).await?,
+    ))
 }
 
 async fn cash_plan_items(
@@ -834,7 +970,9 @@ async fn cash_plan_items(
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Value> {
     cash_page::draft::scope(&headers)?;
-    Ok(Json(cash_page::draft::items(&state, &access, &plan_id, &query).await?))
+    Ok(Json(
+        cash_page::draft::items(&state, &access, &plan_id, &query).await?,
+    ))
 }
 
 async fn cash_plan_item(
@@ -844,7 +982,9 @@ async fn cash_plan_item(
     Path((plan_id, item_id)): Path<(String, String)>,
 ) -> ApiResult<Value> {
     cash_page::draft::scope(&headers)?;
-    Ok(Json(cash_page::draft::item(&state, &access, &plan_id, &item_id).await?))
+    Ok(Json(
+        cash_page::draft::item(&state, &access, &plan_id, &item_id).await?,
+    ))
 }
 
 async fn cash_edit_context_plan(
@@ -854,10 +994,15 @@ async fn cash_edit_context_plan(
     Path(edit_context_id): Path<String>,
 ) -> ApiResult<Value> {
     cash_page::draft::scope(&headers)?;
-    Ok(Json(cash_page::draft::get(&state, &access, &edit_context_id, true).await?))
+    Ok(Json(
+        cash_page::draft::get(&state, &access, &edit_context_id, true).await?,
+    ))
 }
 
-async fn list_members(State(state): State<AppState>, access: WorkspaceAccess) -> ApiResult<ft_contracts::auth::WorkspaceMembers> {
+async fn list_members(
+    State(state): State<AppState>,
+    access: WorkspaceAccess,
+) -> ApiResult<ft_contracts::auth::WorkspaceMembers> {
     Ok(Json(members::list_members(&state, &access).await?))
 }
 
@@ -892,7 +1037,6 @@ async fn openapi_document(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
-
 // ---- 旧形状写路径（批次 2）：账户/分类/流水维护、转账、计划、投影与成员 ----
 
 async fn delete_account(
@@ -902,14 +1046,30 @@ async fn delete_account(
     headers: HeaderMap,
     bytes: axum::body::Bytes,
 ) -> ApiResult<Value> {
-    let id: i64 = account_id.parse().map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
-    let body: Value = if bytes.is_empty() { json!({}) } else {
-        serde_json::from_slice(&bytes).map_err(|_| FtError::bad_request("account_payload_invalid"))?
+    let id: i64 = account_id
+        .parse()
+        .map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
+    let body: Value = if bytes.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&bytes)
+            .map_err(|_| FtError::bad_request("account_payload_invalid"))?
     };
     if headers.contains_key("idempotency-key") || body != json!({}) {
-        return Ok(Json(account::edit(&state,&access,&account_key(&headers)?,id,account::Change::Delete(body)).await?));
+        return Ok(Json(
+            account::edit(
+                &state,
+                &access,
+                &account_key(&headers)?,
+                id,
+                account::Change::Delete(body),
+            )
+            .await?,
+        ));
     }
-    Ok(Json(catalog::delete_investment_account(&state, &access, id).await?))
+    Ok(Json(
+        catalog::delete_investment_account(&state, &access, id).await?,
+    ))
 }
 
 async fn patch_account(
@@ -919,13 +1079,29 @@ async fn patch_account(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let id: i64 = account_id.parse().map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
-    if headers.contains_key("idempotency-key") || body.get("expected_revision").is_some() || body.get("patch").is_some() {
-        return Ok(Json(account::edit(&state,&access,&account_key(&headers)?,id,account::Change::Patch(body)).await?));
+    let id: i64 = account_id
+        .parse()
+        .map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
+    if headers.contains_key("idempotency-key")
+        || body.get("expected_revision").is_some()
+        || body.get("patch").is_some()
+    {
+        return Ok(Json(
+            account::edit(
+                &state,
+                &access,
+                &account_key(&headers)?,
+                id,
+                account::Change::Patch(body),
+            )
+            .await?,
+        ));
     }
     let name = body.get("name").and_then(Value::as_str);
     let active = body.get("active").and_then(Value::as_bool);
-    Ok(Json(catalog::update_investment_account(&state, &access, id, name, active).await?))
+    Ok(Json(
+        catalog::update_investment_account(&state, &access, id, name, active).await?,
+    ))
 }
 
 async fn legacy_delete_category(
@@ -934,7 +1110,9 @@ async fn legacy_delete_category(
     Path(category_id): Path<String>,
     body: axum::body::Body,
 ) -> ApiResult<Value> {
-    Ok(Json(catalog::deletion::remove(&state, &access, &category_id, body).await?))
+    Ok(Json(
+        catalog::deletion::remove(&state, &access, &category_id, body).await?,
+    ))
 }
 
 async fn legacy_reorder_category(
@@ -943,7 +1121,9 @@ async fn legacy_reorder_category(
     Path(category_id): Path<String>,
     body: cash_page::category_write::OrderInput,
 ) -> ApiResult<Value> {
-    Ok(Json(cash_page::category_write::reorder(&state, &access, &category_id, body).await?))
+    Ok(Json(
+        cash_page::category_write::reorder(&state, &access, &category_id, body).await?,
+    ))
 }
 
 async fn save_cash_draft(
@@ -955,7 +1135,9 @@ async fn save_cash_draft(
 ) -> ApiResult<cash_page::draft::Saved> {
     cash_page::draft::scope(&headers)?;
     let key = idempotency_key(&headers)?;
-    Ok(Json(cash_page::draft::direct(&state, &access, transaction_id, body, &key).await?))
+    Ok(Json(
+        cash_page::draft::direct(&state, &access, transaction_id, body, &key).await?,
+    ))
 }
 
 async fn manual_cash_command(
@@ -968,7 +1150,9 @@ async fn manual_cash_command(
         return Err(ApiError(FtError::bad_request("invalid_record")));
     }
     let key = idempotency_key(&headers)?;
-    Ok(Json(cash::command(&state, &access, &headers, &key, body).await?))
+    Ok(Json(
+        cash::command(&state, &access, &headers, &key, body).await?,
+    ))
 }
 
 async fn transfer_command(
@@ -981,7 +1165,9 @@ async fn transfer_command(
         return Err(ApiError(FtError::bad_request("invalid_record")));
     }
     let key = idempotency_key(&headers)?;
-    Ok(Json(cash::transfer(&state, &access, &headers, &key, body).await?))
+    Ok(Json(
+        cash::transfer(&state, &access, &headers, &key, body).await?,
+    ))
 }
 
 async fn cash_create_plan(
@@ -991,7 +1177,9 @@ async fn cash_create_plan(
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     cash_page::draft::scope(&headers)?;
-    Ok(Json(cash_page::draft::preview(&state, &access, body).await?))
+    Ok(Json(
+        cash_page::draft::preview(&state, &access, body).await?,
+    ))
 }
 
 async fn cash_commit_plan(
@@ -1003,7 +1191,9 @@ async fn cash_commit_plan(
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
     cash_page::draft::scope(&headers)?;
-    Ok(Json(cash_page::draft::commit(&state, &access, &plan_id, &body, &key).await?))
+    Ok(Json(
+        cash_page::draft::commit(&state, &access, &plan_id, &body, &key).await?,
+    ))
 }
 
 async fn cash_resolve(
@@ -1013,7 +1203,9 @@ async fn cash_resolve(
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     cash_page::draft::scope(&headers)?;
-    Ok(Json(cash_page::draft::resolve(&state, &access, &body).await?))
+    Ok(Json(
+        cash_page::draft::resolve(&state, &access, &body).await?,
+    ))
 }
 
 async fn put_account_alias(
@@ -1025,12 +1217,24 @@ async fn put_account_alias(
     Ok(Json(account::register_alias(&state, &access, body).await?))
 }
 
-async fn deletion_impact(State(state): State<AppState>, access: WorkspaceAccess, body: axum::body::Body) -> ApiResult<Value> {
-    Ok(Json(catalog::entry_deletion::apply(&state, &access, body, false).await?))
+async fn deletion_impact(
+    State(state): State<AppState>,
+    access: WorkspaceAccess,
+    body: axum::body::Body,
+) -> ApiResult<Value> {
+    Ok(Json(
+        catalog::entry_deletion::apply(&state, &access, body, false).await?,
+    ))
 }
 
-async fn delete_entries(State(state): State<AppState>, access: WorkspaceAccess, body: axum::body::Body) -> ApiResult<Value> {
-    Ok(Json(catalog::entry_deletion::apply(&state, &access, body, true).await?))
+async fn delete_entries(
+    State(state): State<AppState>,
+    access: WorkspaceAccess,
+    body: axum::body::Body,
+) -> ApiResult<Value> {
+    Ok(Json(
+        catalog::entry_deletion::apply(&state, &access, body, true).await?,
+    ))
 }
 
 async fn legacy_put_projection_category(
@@ -1039,7 +1243,9 @@ async fn legacy_put_projection_category(
     Path(projection_id): Path<String>,
     body: axum::body::Body,
 ) -> ApiResult<Value> {
-    Ok(Json(catalog::classification::apply(&state, &access, Some(projection_id), body).await?))
+    Ok(Json(
+        catalog::classification::apply(&state, &access, Some(projection_id), body).await?,
+    ))
 }
 
 async fn legacy_put_projection_categories(
@@ -1047,7 +1253,9 @@ async fn legacy_put_projection_categories(
     access: WorkspaceAccess,
     body: axum::body::Body,
 ) -> ApiResult<Value> {
-    Ok(Json(catalog::classification::apply(&state, &access, None, body).await?))
+    Ok(Json(
+        catalog::classification::apply(&state, &access, None, body).await?,
+    ))
 }
 
 async fn set_member_role(
@@ -1059,7 +1267,9 @@ async fn set_member_role(
     let request = object_input(&body).ok_or_else(|| {
         FtError::bad_request("payload_invalid").with_details(json!({"field": "role"}))
     })?;
-    Ok(Json(members::set_member_role(&state, &admin, &user_id, request).await?))
+    Ok(Json(
+        members::set_member_role(&state, &admin, &user_id, request).await?,
+    ))
 }
 
 async fn delete_member(
@@ -1067,7 +1277,9 @@ async fn delete_member(
     admin: AdminWorkspace,
     Path(user_id): Path<String>,
 ) -> ApiResult<ft_contracts::auth::RemovedMember> {
-    Ok(Json(members::remove_member(&state, &admin, &user_id).await?))
+    Ok(Json(
+        members::remove_member(&state, &admin, &user_id).await?,
+    ))
 }
 
 // ---- 投资导入、同步与融资扫描 ----
@@ -1083,10 +1295,16 @@ async fn legacy_investment_import(
     Ok(Json(invest::import_batch(&state, batch, &body).await?))
 }
 
-async fn legacy_portfolio_refresh(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
+async fn legacy_portfolio_refresh(
+    State(state): State<AppState>,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+) -> ApiResult<Value> {
     let mut payload = legacy::investment_portfolio(&state, &workspace).await?;
     if let Some(object) = payload.as_object_mut() {
-        object.insert("refreshed_at".to_string(), json!(ft_core::time::LedgerTime::now().wire_text()));
+        object.insert(
+            "refreshed_at".to_string(),
+            json!(ft_core::time::LedgerTime::now().wire_text()),
+        );
     }
     Ok(Json(payload))
 }
@@ -1098,17 +1316,25 @@ async fn legacy_operations_sync(
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::operations_sync(&state, &access, &body, &key).await?))
+    Ok(Json(
+        legacy_write::operations_sync(&state, &access, &body, &key).await?,
+    ))
 }
 
 async fn legacy_funding_scan(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    WorkspaceAccess {
+        workspace,
+        user_id: actor,
+        ..
+    }: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::funding_scan(&state, &workspace, &actor, &body, &key).await?))
+    Ok(Json(
+        legacy_write::funding_scan(&state, &workspace, &actor, &body, &key).await?,
+    ))
 }
 
 async fn legacy_funding_decide(
@@ -1120,7 +1346,9 @@ async fn legacy_funding_decide(
     let id: i64 = relation_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("funding_relation_not_found")))?;
-    let decision = body.get("decision").and_then(Value::as_str)
+    let decision = body
+        .get("decision")
+        .and_then(Value::as_str)
         .ok_or_else(|| ApiError(FtError::bad_request("funding_decision_invalid")))?;
     let expected = body.get("expected_revision").and_then(Value::as_i64);
     Ok(Json(
@@ -1133,91 +1361,220 @@ async fn investment_evidence(
     access: WorkspaceAccess,
     Path(event_id): Path<String>,
 ) -> ApiResult<ft_contracts::investment::InvestmentEvidence> {
-    Ok(Json(invest::read::evidence(&state, &access, &event_id).await?))
+    Ok(Json(
+        invest::read::evidence(&state, &access, &event_id).await?,
+    ))
 }
 
 fn router(state: AppState) -> Router {
-    ft_contracts::identity_routes!()
-        .merge(ft_contracts::investment_routes!())
-        .merge(ft_contracts::cash_ledger_routes!())
+    ft_contracts::identity_routes!(crate)
+        .merge(ft_contracts::investment_routes!(crate))
+        .merge(ft_contracts::cash_ledger_routes!(crate))
         .route("/api/v1/cash-ledger/evidence", post(cash_evidence))
         .route("/healthz", get(healthz))
         // QA 与旧反代探测的是 `/health`，保留别名。
         .route("/health", get(healthz))
         .route("/readyz", get(readyz))
-        .route("/api/v1/auth/workspaces/{workspace_id}/members", get(list_members_record).post(add_member))
-        .route("/api/v1/auth/workspaces/{workspace_id}/members/{user_id}", delete(remove_member))
-        .route("/api/v1/auth/workspaces/{workspace_id}/invitations", post(create_invitation))
+        .route(
+            "/api/v1/auth/workspaces/{workspace_id}/members",
+            get(list_members_record).post(add_member),
+        )
+        .route(
+            "/api/v1/auth/workspaces/{workspace_id}/members/{user_id}",
+            delete(remove_member),
+        )
+        .route(
+            "/api/v1/auth/workspaces/{workspace_id}/invitations",
+            post(create_invitation),
+        )
         .route("/api/v1/accounts", post(create_account))
-        .route("/api/v1/accounts/{account_id}", patch(update_investment_account))
+        .route(
+            "/api/v1/accounts/{account_id}",
+            patch(update_investment_account),
+        )
         .route("/api/v1/cash-categories", post(create_category))
-        .route("/api/v1/cash-categories/{category_id}", patch(update_category).delete(legacy_delete_category))
+        .route(
+            "/api/v1/cash-categories/{category_id}",
+            patch(update_category).delete(legacy_delete_category),
+        )
         .route("/api/v1/cash-records", post(create_investment_cash_record))
-        .route("/api/v1/cash-mutations/receipts/{receipt_id}", get(receipt_by_id))
-        .route("/api/v1/cash-mutations/receipts/{receipt_id}/rows", get(receipt_rows))
-        .route("/api/v1/cash-mutations/receipts/{receipt_id}/relations", get(receipt_relations))
-        .route("/api/v1/cash-import/files", post(upload_import_file).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route(
+            "/api/v1/cash-mutations/receipts/{receipt_id}",
+            get(receipt_by_id),
+        )
+        .route(
+            "/api/v1/cash-mutations/receipts/{receipt_id}/rows",
+            get(receipt_rows),
+        )
+        .route(
+            "/api/v1/cash-mutations/receipts/{receipt_id}/relations",
+            get(receipt_relations),
+        )
+        .route(
+            "/api/v1/cash-import/files",
+            post(upload_import_file).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route("/api/v1/cash-import/batches", post(create_batch))
         .route("/api/v1/cash-import/batches/{batch_id}", get(get_batch))
-        .route("/api/v1/cash-import/batches/{batch_id}/files", post(upload_file))
-        .route("/api/v1/cash-import/batches/{batch_id}/sources", get(import_sources))
-        .route("/api/v1/cash-import/batches/{batch_id}/mapping", get(import_mapping))
+        .route(
+            "/api/v1/cash-import/batches/{batch_id}/files",
+            post(upload_file),
+        )
+        .route(
+            "/api/v1/cash-import/batches/{batch_id}/sources",
+            get(import_sources),
+        )
+        .route(
+            "/api/v1/cash-import/batches/{batch_id}/mapping",
+            get(import_mapping),
+        )
         .route("/api/v1/cash-import/preview-jobs", post(poll_preview))
-        .route("/api/v1/cash-import/batches/{batch_id}/preview", post(import_preview))
-        .route("/api/v1/cash-import/batches/{batch_id}/processing", get(import_processing))
-        .route("/api/v1/cash-import/batches/{batch_id}/review", get(import_review))
-        .route("/api/v1/cash-import/batches/{batch_id}/confirm", post(import_confirm))
+        .route(
+            "/api/v1/cash-import/batches/{batch_id}/preview",
+            post(import_preview),
+        )
+        .route(
+            "/api/v1/cash-import/batches/{batch_id}/processing",
+            get(import_processing),
+        )
+        .route(
+            "/api/v1/cash-import/batches/{batch_id}/review",
+            get(import_review),
+        )
+        .route(
+            "/api/v1/cash-import/batches/{batch_id}/confirm",
+            post(import_confirm),
+        )
         .route("/api/v1/diagnostics/routes", get(diagnostics_routes))
         .route("/api/v1/investment-events", post(create_investment_event))
-        .route("/api/v1/investment-events/{event_id}", patch(update_investment_event))
-        .route("/api/v1/sync-cursors", get(list_sync_cursors).put(put_sync_cursor))
-        .route("/api/v1/cash-relations/{relation_id}/decision", post(decide_relation))
-        .route("/api/v1/investment-funding-relations", get(list_funding_relations).post(create_funding_relation))
-        .route("/api/v1/investment-funding-relations/{relation_id}/decision", post(decide_funding_relation))
+        .route(
+            "/api/v1/investment-events/{event_id}",
+            patch(update_investment_event),
+        )
+        .route(
+            "/api/v1/sync-cursors",
+            get(list_sync_cursors).put(put_sync_cursor),
+        )
+        .route(
+            "/api/v1/cash-relations/{relation_id}/decision",
+            post(decide_relation),
+        )
+        .route(
+            "/api/v1/investment-funding-relations",
+            get(list_funding_relations).post(create_funding_relation),
+        )
+        .route(
+            "/api/v1/investment-funding-relations/{relation_id}/decision",
+            post(decide_funding_relation),
+        )
         .route("/api/v1/portfolio/summary", get(portfolio_summary))
-        .route("/api/v1/ledger-assistant/inference", get(assistant_policy).post(assistant_inference))
+        .route(
+            "/api/v1/ledger-assistant/inference",
+            get(assistant_policy).post(assistant_inference),
+        )
         .route("/api/v1/ledger/pages", get(ledger_pages))
         .route("/api/v1/accounts", get(list_accounts))
-        .route("/api/v1/cash-records/{transaction_id}/association-targets", get(legacy_association_targets))
+        .route(
+            "/api/v1/cash-records/{transaction_id}/association-targets",
+            get(legacy_association_targets),
+        )
         .route("/api/v1/cash-categories", get(legacy_cash_categories))
-        .route("/api/v1/cash-categories/{category_id}/deletion-impact", get(legacy_category_impact))
+        .route(
+            "/api/v1/cash-categories/{category_id}/deletion-impact",
+            get(legacy_category_impact),
+        )
         .route("/api/v1/investment-events", get(legacy_investment_events))
-        .route("/api/v1/investment-portfolio", get(legacy_investment_portfolio))
-        .route("/api/v1/investment-portfolio/stream", get(legacy_investment_portfolio_stream))
-        .route("/api/v1/funding-relations/pending", get(legacy_pending_funding))
+        .route(
+            "/api/v1/investment-portfolio",
+            get(legacy_investment_portfolio),
+        )
+        .route(
+            "/api/v1/investment-portfolio/stream",
+            get(legacy_investment_portfolio_stream),
+        )
+        .route(
+            "/api/v1/funding-relations/pending",
+            get(legacy_pending_funding),
+        )
         .route("/api/v1/cash-mutations/plans/{plan_id}", get(cash_plan))
-        .route("/api/v1/cash-mutations/plans/{plan_id}/items", get(cash_plan_items))
-        .route("/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}", get(cash_plan_item))
-        .route("/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan", get(cash_edit_context_plan))
-        .route("/api/v1/cash-mutations/receipts/by-key", get(receipt_by_key))
+        .route(
+            "/api/v1/cash-mutations/plans/{plan_id}/items",
+            get(cash_plan_items),
+        )
+        .route(
+            "/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}",
+            get(cash_plan_item),
+        )
+        .route(
+            "/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan",
+            get(cash_edit_context_plan),
+        )
+        .route(
+            "/api/v1/cash-mutations/receipts/by-key",
+            get(receipt_by_key),
+        )
         .route("/openapi.json", get(openapi_document))
-        .route("/api/v1/accounts/by-id/{account_id}", get(get_account).patch(patch_account).delete(delete_account))
-        .route("/api/v1/cash-categories/{category_id}/reorder", post(legacy_reorder_category))
-        .route("/api/v1/cash-records/{transaction_id}/draft", patch(save_cash_draft))
+        .route(
+            "/api/v1/accounts/by-id/{account_id}",
+            get(get_account).patch(patch_account).delete(delete_account),
+        )
+        .route(
+            "/api/v1/cash-categories/{category_id}/reorder",
+            post(legacy_reorder_category),
+        )
+        .route(
+            "/api/v1/cash-records/{transaction_id}/draft",
+            patch(save_cash_draft),
+        )
         .route("/api/v1/cash-records/commands", post(manual_cash_command))
         .route("/api/v1/cashflow/transfer/commands", post(transfer_command))
         .route("/api/v1/cash-mutations/plans", post(cash_create_plan))
-        .route("/api/v1/cash-mutations/plans/{plan_id}/commit", post(cash_commit_plan))
+        .route(
+            "/api/v1/cash-mutations/plans/{plan_id}/commit",
+            post(cash_commit_plan),
+        )
         .route("/api/v1/cash-mutations/resolve", post(cash_resolve))
         .route("/api/v1/relations/aliases", post(put_account_alias))
-        .route("/api/v1/cash-projections/delete-impact", post(deletion_impact))
+        .route(
+            "/api/v1/cash-projections/delete-impact",
+            post(deletion_impact),
+        )
         .route("/api/v1/cash-projections", delete(delete_entries))
-        .route("/api/v1/cash-projections/categories", put(legacy_put_projection_categories))
-        .route("/api/v1/cash-projections/{projection_id}/category", put(legacy_put_projection_category))
+        .route(
+            "/api/v1/cash-projections/categories",
+            put(legacy_put_projection_categories),
+        )
+        .route(
+            "/api/v1/cash-projections/{projection_id}/category",
+            put(legacy_put_projection_category),
+        )
         .route("/api/v1/cash-import/xls/parse", post(parse_workbook))
         .route("/api/v1/cash-import/pdf/parse", post(parse_pdf))
-        .route("/api/v1/cash-import/accounts/currency-requirements", post(ensure_account_currencies))
+        .route(
+            "/api/v1/cash-import/accounts/currency-requirements",
+            post(ensure_account_currencies),
+        )
         .route("/api/v1/investment-import", post(legacy_investment_import))
-        .route("/api/v1/investment-portfolio/refresh", post(legacy_portfolio_refresh))
+        .route(
+            "/api/v1/investment-portfolio/refresh",
+            post(legacy_portfolio_refresh),
+        )
         .route("/api/v1/operations/sync", post(legacy_operations_sync))
         .route("/api/v1/funding-relations/scan", post(legacy_funding_scan))
-        .route("/api/v1/funding-relations/{relation_id}", post(legacy_funding_decide))
-        .route("/api/v1/funding-relations/{relation_id}/", post(legacy_funding_decide))
+        .route(
+            "/api/v1/funding-relations/{relation_id}",
+            post(legacy_funding_decide),
+        )
+        .route(
+            "/api/v1/funding-relations/{relation_id}/",
+            post(legacy_funding_decide),
+        )
         .fallback(not_migrated)
         .layer(axum::middleware::from_fn(diagnostics::recover))
         .layer(cors(&state.config.web_origins))
         .layer(axum::middleware::from_fn_with_state(
-            diagnostics::Diagnostics::from_env(), diagnostics::observe,
+            diagnostics::Diagnostics::from_env(),
+            diagnostics::observe,
         ))
         .with_state(state)
 }
@@ -1227,21 +1584,33 @@ async fn run() -> FtResult<()> {
     worker::probe().await?;
     let db = Db::connect(&config.database_url).await?;
     ft_store::migrate::migrate(&db).await?;
-    let state = AppState { db, previews: Default::default(), config: Arc::new(config.clone()), staging: import::Staging::new(&config), drafts: Default::default() };
+    let state = AppState {
+        db,
+        previews: Default::default(),
+        config: Arc::new(config.clone()),
+        staging: import::Staging::new(&config),
+        drafts: Default::default(),
+    };
     let _draft_cleanup = state.drafts.start_cleanup(config.sweep_interval);
-    let _cleanup = state.staging.start_cleanup(config.sweep_interval, config.sweep_page_size);
+    let _cleanup = state
+        .staging
+        .start_cleanup(config.sweep_interval, config.sweep_page_size);
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .map_err(|_| FtError::new(500, "config_invalid_bind"))?;
     tracing::info!(bind = %config.bind, "ft-server 启动");
-    axum::serve(listener, app).await.map_err(|_| FtError::internal("server_stopped"))?;
+    axum::serve(listener, app)
+        .await
+        .map_err(|_| FtError::internal("server_stopped"))?;
     Ok(())
 }
 
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("worker")) {
-        if worker::child().is_err() { std::process::exit(1); }
+        if worker::child().is_err() {
+            std::process::exit(1);
+        }
         return;
     }
     start_server()
@@ -1252,8 +1621,10 @@ async fn start_server() {
     diagnostics::install_panic_hook();
     tracing_subscriber::fmt()
         .with_ansi(false)
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| "ft_server=info".into()))
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "ft_server=info".into()),
+        )
         .init();
     if let Err(error) = run().await {
         tracing::error!(code = error.code, status = error.status, "启动失败");

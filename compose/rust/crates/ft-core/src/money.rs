@@ -33,12 +33,18 @@ pub enum Dialect {
 
 impl Money {
     pub fn zero() -> Self {
-        Self { value: Decimal::ZERO, negative_zero: false }
+        Self {
+            value: Decimal::ZERO,
+            negative_zero: false,
+        }
     }
 
     pub fn from_decimal(value: Decimal) -> FtResult<Self> {
         check_limits(value)?;
-        Ok(Self { value, negative_zero: false })
+        Ok(Self {
+            value,
+            negative_zero: false,
+        })
     }
 
     /// 解析十进制文本。接受指数形式（`1E+3`、`1e-3`），拒绝 NaN/∞/空串。
@@ -53,7 +59,10 @@ impl Money {
             .map_err(|_| FtError::bad_request("cash_amount_invalid"))?;
         check_limits(value)?;
         let negative_zero = value.is_zero() && trimmed.starts_with('-');
-        Ok(Self { value, negative_zero })
+        Ok(Self {
+            value,
+            negative_zero,
+        })
     }
 
     pub fn decimal(&self) -> Decimal {
@@ -72,9 +81,17 @@ impl Money {
     pub fn canonical_text(&self) -> String {
         let normalized = self.value.normalize();
         if normalized.is_zero() {
-            return if self.negative_zero { "-0".to_string() } else { "0".to_string() };
+            return if self.negative_zero {
+                "-0".to_string()
+            } else {
+                "0".to_string()
+            };
         }
-        let sign = if self.value.is_sign_negative() { "-" } else { "" };
+        let sign = if self.value.is_sign_negative() {
+            "-"
+        } else {
+            ""
+        };
         format!("{sign}{}", normalized.abs())
     }
 
@@ -87,7 +104,11 @@ impl Money {
                 if normalized.is_zero() {
                     "0".to_string()
                 } else {
-                    let sign = if self.value.is_sign_negative() { "-" } else { "" };
+                    let sign = if self.value.is_sign_negative() {
+                        "-"
+                    } else {
+                        ""
+                    };
                     format!("{sign}{}", normalized.abs())
                 }
             }
@@ -180,7 +201,9 @@ mod tests {
     fn rejects_out_of_range() {
         // 29 位有效数字超过 Decimal 尾数
         assert_eq!(
-            Money::parse("12345678901234567890123456789").unwrap_err().code,
+            Money::parse("12345678901234567890123456789")
+                .unwrap_err()
+                .code,
             "cash_amount_out_of_range"
         );
         // 19 位小数超过 numeric(38,18)
@@ -193,13 +216,23 @@ mod tests {
     #[test]
     fn rejects_garbage() {
         for text in ["", "   ", "abc", "NaN", "Infinity"] {
-            assert_eq!(Money::parse(text).unwrap_err().code, "cash_amount_invalid", "{text}");
+            assert_eq!(
+                Money::parse(text).unwrap_err().code,
+                "cash_amount_invalid",
+                "{text}"
+            );
         }
     }
 
     #[test]
     fn scales_to_18_places() {
-        assert_eq!(Money::parse("2.5").unwrap().scaled_18_text(), "2.500000000000000000");
-        assert_eq!(Money::parse("-0").unwrap().scaled_18_text(), "-0.000000000000000000");
+        assert_eq!(
+            Money::parse("2.5").unwrap().scaled_18_text(),
+            "2.500000000000000000"
+        );
+        assert_eq!(
+            Money::parse("-0").unwrap().scaled_18_text(),
+            "-0.000000000000000000"
+        );
     }
 }

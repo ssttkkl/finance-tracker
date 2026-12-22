@@ -11,6 +11,7 @@
 import json
 import os
 import pathlib
+import subprocess
 import sys
 
 from rust_routes import http_entries, implemented
@@ -54,7 +55,10 @@ def render(implemented_rows, missing_rows, total):
     lines += ["];", "", "pub const NOT_MIGRATED: &[(&str, &str)] = &["]
     lines += ['    ("%s", "%s"),' % (method, path) for method, path in missing_rows]
     lines += ["];", ""]
-    return "\n".join(lines)
+    return subprocess.run(
+        ["rustfmt", "--edition", "2021", "--emit", "stdout"], input="\n".join(lines),
+        text=True, stdout=subprocess.PIPE, check=True,
+    ).stdout
 
 
 def main():

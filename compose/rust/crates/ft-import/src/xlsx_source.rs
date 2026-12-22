@@ -18,9 +18,13 @@ pub fn guard_archive(bytes: &[u8]) -> FtResult<()> {
     guard_archive_with_limits(bytes, MAX_UNCOMPRESSED_BYTES, MAX_COMPRESSION_RATIO)
 }
 
-pub fn guard_archive_with_limits(bytes: &[u8], max_uncompressed: u64, max_ratio: u64) -> FtResult<()> {
-    let mut archive =
-        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| FtError::bad_request("import_parse_failed"))?;
+pub fn guard_archive_with_limits(
+    bytes: &[u8],
+    max_uncompressed: u64,
+    max_ratio: u64,
+) -> FtResult<()> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|_| FtError::bad_request("import_parse_failed"))?;
     let mut declared: u64 = 0;
     let mut compressed: u64 = 0;
     for index in 0..archive.len() {
@@ -28,7 +32,9 @@ pub fn guard_archive_with_limits(bytes: &[u8], max_uncompressed: u64, max_ratio:
             .by_index_raw(index)
             .map_err(|_| FtError::bad_request("import_parse_failed"))?;
         declared = declared.checked_add(entry.size()).ok_or_else(invalid)?;
-        compressed = compressed.checked_add(entry.compressed_size()).ok_or_else(invalid)?;
+        compressed = compressed
+            .checked_add(entry.compressed_size())
+            .ok_or_else(invalid)?;
     }
     if declared > max_uncompressed {
         return Err(FtError::bad_request("import_archive_bomb"));
@@ -75,7 +81,13 @@ fn validate_xml(data: &[u8]) -> FtResult<()> {
     loop {
         match xml.read_event().map_err(|_| invalid())? {
             Event::DocType(_) => return Err(invalid()),
-            Event::Eof => return if root && depth == 0 { Ok(()) } else { Err(invalid()) },
+            Event::Eof => {
+                return if root && depth == 0 {
+                    Ok(())
+                } else {
+                    Err(invalid())
+                }
+            }
             event @ (Event::Start(_) | Event::Empty(_)) => {
                 if depth == 0 && std::mem::replace(&mut root, true) {
                     return Err(invalid());
@@ -83,7 +95,9 @@ fn validate_xml(data: &[u8]) -> FtResult<()> {
                 depth += usize::from(matches!(event, Event::Start(_)));
             }
             Event::End(_) => depth = depth.checked_sub(1).ok_or_else(invalid)?,
-            Event::Text(text) if depth == 0 && !text.as_ref().trim().is_empty() => return Err(invalid()),
+            Event::Text(text) if depth == 0 && !text.as_ref().trim().is_empty() => {
+                return Err(invalid())
+            }
             _ => {}
         }
     }
@@ -145,24 +159,25 @@ fn xml_sheet<'a, 'b>(
     mut remaining: usize,
 ) -> FtResult<impl Iterator<Item = FtResult<Row>> + 'a + use<'a, 'b>> {
     let mut reader = book.worksheet_cells_reader(name).map_err(|_| invalid())?;
-    let cells = std::iter::from_fn(move || reader.next_cell().transpose()).filter_map(move |item| {
-        let cell = match item {
-            Err(_) => return Some(Err(invalid())),
-            Ok(cell) if matches!(cell.get_value(), calamine::DataRef::Empty) => return None,
-            Ok(cell) => cell,
-        };
-        let (line, col) = cell.get_position();
-        let value = match cell.get_value() {
-            DataRef::String(text) => text.as_str(),
-            DataRef::SharedString(text) => *text,
-            other => &cell_text(&other.clone().into()),
-        };
-        let Some(next) = remaining.checked_sub(value.len()) else {
-            return Some(Err(FtError::new(413, "import_file_too_large")));
-        };
-        remaining = next;
-        Some(Ok((line as usize, col as usize, value.to_owned())))
-    });
+    let cells =
+        std::iter::from_fn(move || reader.next_cell().transpose()).filter_map(move |item| {
+            let cell = match item {
+                Err(_) => return Some(Err(invalid())),
+                Ok(cell) if matches!(cell.get_value(), calamine::DataRef::Empty) => return None,
+                Ok(cell) => cell,
+            };
+            let (line, col) = cell.get_position();
+            let value = match cell.get_value() {
+                DataRef::String(text) => text.as_str(),
+                DataRef::SharedString(text) => *text,
+                other => &cell_text(&other.clone().into()),
+            };
+            let Some(next) = remaining.checked_sub(value.len()) else {
+                return Some(Err(FtError::new(413, "import_file_too_large")));
+            };
+            remaining = next;
+            Some(Ok((line as usize, col as usize, value.to_owned())))
+        });
     Ok(rows(cells))
 }
 
@@ -237,8 +252,14 @@ fn parse_sheet(
             if detect(&row)? != Some(source) {
                 return Err(invalid());
             }
-            let first = row.iter().position(|s| !s.trim().is_empty()).ok_or_else(invalid)?;
-            let last = row.iter().rposition(|s| !s.trim().is_empty()).ok_or_else(invalid)?;
+            let first = row
+                .iter()
+                .position(|s| !s.trim().is_empty())
+                .ok_or_else(invalid)?;
+            let last = row
+                .iter()
+                .rposition(|s| !s.trim().is_empty())
+                .ok_or_else(invalid)?;
             break (
                 first,
                 row[first..=last]
@@ -290,7 +311,9 @@ mod guard_tests {
         sheet.write_string(start, 1, "金额").unwrap();
         sheet.write_string(start, 2, "交易单号").unwrap();
         sheet.write_string(start, 3, "商品").unwrap();
-        sheet.write_string(start + 1, 0, "2025-10-31 11:00:00").unwrap();
+        sheet
+            .write_string(start + 1, 0, "2025-10-31 11:00:00")
+            .unwrap();
         sheet.write_string(start + 1, 1, "28.00").unwrap();
         sheet.write_string(start + 1, 2, "T1").unwrap();
         sheet.write_string(start + 1, 3, " 咖啡 ").unwrap();
@@ -303,8 +326,8 @@ mod guard_tests {
         let mut buffer = Vec::new();
         {
             let mut writer = zip::ZipWriter::new(Cursor::new(&mut buffer));
-            let options =
-                zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
             writer.start_file("sheet.bin", options).unwrap();
             writer.write_all(&vec![0u8; payload]).unwrap();
             writer.finish().unwrap();
@@ -335,14 +358,30 @@ mod guard_tests {
             .write_row(
                 1,
                 0,
-                ["20250101", "0000000000000101", "借", "70.07", "美元", "人民币", "10.01"],
+                [
+                    "20250101",
+                    "0000000000000101",
+                    "借",
+                    "70.07",
+                    "美元",
+                    "人民币",
+                    "10.01",
+                ],
             )
             .unwrap();
         sheet
             .write_row(
                 2,
                 0,
-                ["20250102", "0000000000000101", "贷", "2.50", "人民币", "美元", "17.51"],
+                [
+                    "20250102",
+                    "0000000000000101",
+                    "贷",
+                    "2.50",
+                    "人民币",
+                    "美元",
+                    "17.51",
+                ],
             )
             .unwrap();
         let doc = parse_xlsx(&book.save_to_buffer().unwrap()).unwrap();
@@ -353,7 +392,8 @@ mod guard_tests {
                 .collect::<Vec<_>>(),
             [("-10.01", "USD"), ("17.51", "CNY")]
         );
-        let original: serde_json::Value = serde_json::from_str(doc.rows[0].original.json().unwrap()).unwrap();
+        let original: serde_json::Value =
+            serde_json::from_str(doc.rows[0].original.json().unwrap()).unwrap();
         assert_eq!(original["交易金额"], "70.07");
         assert_eq!(original["入账币种"], "美元");
     }
@@ -366,17 +406,31 @@ mod guard_tests {
             .write_row(
                 0,
                 0,
-                ["序号", "币别", "交易日期", "交易金额", "账户余额", "对方账号与户名"],
+                [
+                    "序号",
+                    "币别",
+                    "交易日期",
+                    "交易金额",
+                    "账户余额",
+                    "对方账号与户名",
+                ],
             )
             .unwrap();
         for (index, name) in ["人民币元", "美元", "港币", "日元"].iter().enumerate() {
             sheet
-                .write_row(index as u32 + 1, 0, ["1", *name, "20260103", "-28", "", "9900/茶馆"])
+                .write_row(
+                    index as u32 + 1,
+                    0,
+                    ["1", *name, "20260103", "-28", "", "9900/茶馆"],
+                )
                 .unwrap();
         }
         let doc = parse_xlsx(&book.save_to_buffer().unwrap()).unwrap();
         assert_eq!(
-            doc.rows.iter().map(|r| r.currency.as_str()).collect::<Vec<_>>(),
+            doc.rows
+                .iter()
+                .map(|r| r.currency.as_str())
+                .collect::<Vec<_>>(),
             ["CNY", "USD", "HKD", "JPY"]
         );
     }
@@ -384,7 +438,10 @@ mod guard_tests {
     #[test]
     fn worksheet_location_keeps_leading_blank_rows() {
         let doc = parse_xlsx(&workbook_at(9)).unwrap();
-        assert!(matches!(doc.position, Some(crate::SourcePosition::WorksheetRow(9))));
+        assert!(matches!(
+            doc.position,
+            Some(crate::SourcePosition::WorksheetRow(9))
+        ));
         assert_eq!(doc.rows[0].line, 2);
         assert_eq!(doc.rows[0].source_line(doc.position), 11);
     }
@@ -395,7 +452,11 @@ mod guard_tests {
         let doc = parse_xlsx(&workbook()).unwrap();
         assert_eq!(doc.rows[0].note, " 咖啡 ");
         assert!(doc.rows[0].original.json().unwrap().contains("28.00"));
-        assert!(doc.rows[0].original.json().unwrap().contains("100000000000000000000"));
+        assert!(doc.rows[0]
+            .original
+            .json()
+            .unwrap()
+            .contains("100000000000000000000"));
     }
 
     #[test]
@@ -407,7 +468,8 @@ mod guard_tests {
     #[test]
     fn rejects_high_ratio() {
         let err =
-            guard_archive_with_limits(&stored_archive(2 * 1024 * 1024), MAX_UNCOMPRESSED_BYTES, 0).unwrap_err();
+            guard_archive_with_limits(&stored_archive(2 * 1024 * 1024), MAX_UNCOMPRESSED_BYTES, 0)
+                .unwrap_err();
         assert_eq!(err.code, "import_archive_bomb");
     }
 
@@ -437,12 +499,17 @@ mod guard_tests {
                     xml.replace("</worksheet>", "</wrong>")
                 };
                 assert_ne!(xml, changed);
-                copy.start_file(entry.name().unwrap(), zip::write::SimpleFileOptions::default())
-                    .unwrap();
+                copy.start_file(
+                    entry.name().unwrap(),
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
                 copy.write_all(changed.as_bytes()).unwrap();
             }
             assert_eq!(
-                parse_xlsx(&copy.finish().unwrap().into_inner()).unwrap_err().code,
+                parse_xlsx(&copy.finish().unwrap().into_inner())
+                    .unwrap_err()
+                    .code,
                 "import_parse_failed"
             );
         }

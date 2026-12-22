@@ -95,7 +95,7 @@ fn propose(
 ) -> FtResult<(Edge, String)> {
     let part = |(parent, component)| {
         let row = data.records.get(&parent).ok_or_else(changed)?;
-        association::eligible(&data, row)?
+        association::eligible(data, row)?
             .into_iter()
             .find(|p| p.id == component)
             .ok_or_else(incompatible)

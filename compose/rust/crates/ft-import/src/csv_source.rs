@@ -20,12 +20,17 @@ pub fn parse_bytes(bytes: &[u8]) -> FtResult<ParsedDocument> {
     let mut found = None;
     let mut record = csv::ByteRecord::new();
     for index in 0..HEADER_ROWS {
-        if !reader.read_byte_record(&mut record).map_err(|_| invalid())?
+        if !reader
+            .read_byte_record(&mut record)
+            .map_err(|_| invalid())?
             || (probe.len() < bytes.len() && reader.position().byte() as usize == probe.len())
         {
             break;
         }
-        let row: Vec<_> = record.iter().map(|cell| crate::decode_text(cell).0).collect();
+        let row: Vec<_> = record
+            .iter()
+            .map(|cell| crate::decode_text(cell).0)
+            .collect();
         if let Some(source) = detect(&row)? {
             found = Some((index, source));
             break;
@@ -41,7 +46,13 @@ pub fn parse_bytes(bytes: &[u8]) -> FtResult<ParsedDocument> {
     let mut records = reader.records();
     let mut prefix = Vec::with_capacity(offset);
     for record in records.by_ref().take(offset) {
-        prefix.push(record.map_err(|_| invalid())?.iter().map(str::to_string).collect());
+        prefix.push(
+            record
+                .map_err(|_| invalid())?
+                .iter()
+                .map(str::to_string)
+                .collect(),
+        );
     }
     let header: Vec<_> = records
         .next()
@@ -62,7 +73,9 @@ pub fn parse_bytes(bytes: &[u8]) -> FtResult<ParsedDocument> {
         ..Default::default()
     };
     if fallback {
-        document.warnings.push("encoding_fallback:gb18030".to_string());
+        document
+            .warnings
+            .push("encoding_fallback:gb18030".to_string());
     }
     for (index, record) in records.enumerate() {
         let record = record.map_err(|_| invalid())?;
@@ -115,7 +128,10 @@ mod tests {
     fn source_position_counts_records_before_header_and_preserves_relative_line() {
         let bill = format!("\"first\nsecond\"\n{WECHAT}");
         let doc = parse(&bill).unwrap();
-        assert!(matches!(doc.position, Some(crate::SourcePosition::CsvRecord(2))));
+        assert!(matches!(
+            doc.position,
+            Some(crate::SourcePosition::CsvRecord(2))
+        ));
         assert_eq!(doc.rows[0].line, 2);
         assert_eq!(doc.rows[0].source_line(doc.position), 4);
     }
@@ -157,7 +173,10 @@ mod unpaid_tests {
         assert_eq!(document.row_count(), 2);
         assert_eq!(document.rows[0].provider_id, "A2");
         assert_eq!(document.rows[1].provider_id, "A4");
-        assert!(document.warnings.iter().any(|w| w == "skipped_unpaid_rows:2"));
+        assert!(document
+            .warnings
+            .iter()
+            .any(|w| w == "skipped_unpaid_rows:2"));
     }
 }
 
@@ -173,12 +192,16 @@ mod original_fields_tests {
 
     #[test]
     fn wechat_note_never_uses_remark_or_strips_spaces() {
-        let body = "交易时间,交易单号,金额,交易对方,商品,备注,\n2025-10-31 11:00:00,T1,28, 店 , 茶 ,A,B";
+        let body =
+            "交易时间,交易单号,金额,交易对方,商品,备注,\n2025-10-31 11:00:00,T1,28, 店 , 茶 ,A,B";
         let doc = parse(body).unwrap();
-        let original: serde_json::Value = serde_json::from_str(doc.rows[0].original.json().unwrap()).unwrap();
+        let original: serde_json::Value =
+            serde_json::from_str(doc.rows[0].original.json().unwrap()).unwrap();
         assert_eq!(original[""], "B");
         assert_eq!(original["备注"], "A");
-        assert!(!serde_json::to_string(&doc.rows[0]).unwrap().contains("备注"));
+        assert!(!serde_json::to_string(&doc.rows[0])
+            .unwrap()
+            .contains("备注"));
         assert_eq!(doc.rows[0].counterparty, " 店 ");
         assert_eq!(doc.rows[0].note, " 茶 ");
         let missing = parse("交易时间,交易单号,金额,备注\n2025-10-31 11:00:00,T1,28,A").unwrap();

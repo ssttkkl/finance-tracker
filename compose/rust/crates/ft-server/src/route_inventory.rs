@@ -10,7 +10,10 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("DELETE", "/api/v1/accounts/by-id/{account_id}"),
     ("DELETE", "/api/v1/auth/members/{user_id}"),
     ("DELETE", "/api/v1/auth/workspace"),
-    ("DELETE", "/api/v1/auth/workspaces/{workspace_id}/members/{user_id}"),
+    (
+        "DELETE",
+        "/api/v1/auth/workspaces/{workspace_id}/members/{user_id}",
+    ),
     ("DELETE", "/api/v1/cash-categories/{category_id}"),
     ("DELETE", "/api/v1/cash-projections"),
     ("GET", "/api/v1/accounts"),
@@ -20,22 +23,37 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("GET", "/api/v1/auth/session"),
     ("GET", "/api/v1/auth/workspaces/{workspace_id}/members"),
     ("GET", "/api/v1/cash-categories"),
-    ("GET", "/api/v1/cash-categories/{category_id}/deletion-impact"),
+    (
+        "GET",
+        "/api/v1/cash-categories/{category_id}/deletion-impact",
+    ),
     ("GET", "/api/v1/cash-import/batches/{batch_id}"),
     ("GET", "/api/v1/cash-import/batches/{batch_id}/mapping"),
     ("GET", "/api/v1/cash-import/batches/{batch_id}/processing"),
     ("GET", "/api/v1/cash-import/batches/{batch_id}/review"),
     ("GET", "/api/v1/cash-import/batches/{batch_id}/sources"),
     ("GET", "/api/v1/cash-ledger/catalog"),
-    ("GET", "/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan"),
+    (
+        "GET",
+        "/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan",
+    ),
     ("GET", "/api/v1/cash-mutations/plans/{plan_id}"),
     ("GET", "/api/v1/cash-mutations/plans/{plan_id}/items"),
-    ("GET", "/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}"),
+    (
+        "GET",
+        "/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}",
+    ),
     ("GET", "/api/v1/cash-mutations/receipts/by-key"),
     ("GET", "/api/v1/cash-mutations/receipts/{receipt_id}"),
-    ("GET", "/api/v1/cash-mutations/receipts/{receipt_id}/relations"),
+    (
+        "GET",
+        "/api/v1/cash-mutations/receipts/{receipt_id}/relations",
+    ),
     ("GET", "/api/v1/cash-mutations/receipts/{receipt_id}/rows"),
-    ("GET", "/api/v1/cash-records/{transaction_id}/association-targets"),
+    (
+        "GET",
+        "/api/v1/cash-records/{transaction_id}/association-targets",
+    ),
     ("GET", "/api/v1/diagnostics/routes"),
     ("GET", "/api/v1/evidence/investment-events/{event_id}"),
     ("GET", "/api/v1/funding-relations/pending"),
@@ -108,7 +126,10 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("POST", "/api/v1/funding-relations/{relation_id}/"),
     ("POST", "/api/v1/investment-events"),
     ("POST", "/api/v1/investment-funding-relations"),
-    ("POST", "/api/v1/investment-funding-relations/{relation_id}/decision"),
+    (
+        "POST",
+        "/api/v1/investment-funding-relations/{relation_id}/decision",
+    ),
     ("POST", "/api/v1/investment-import"),
     ("POST", "/api/v1/investment-portfolio/refresh"),
     ("POST", "/api/v1/ledger-assistant/inference"),
@@ -121,5 +142,4 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("PUT", "/api/v1/sync-cursors"),
 ];
 
-pub const NOT_MIGRATED: &[(&str, &str)] = &[
-];
+pub const NOT_MIGRATED: &[(&str, &str)] = &[];

@@ -404,7 +404,8 @@ pub async fn item(
     let (mut tx, _) = access.begin_read(state).await?;
     let plan = store::current(&mut tx, state, access, plan_id).await?;
     tx.commit().await?;
-    let detail = plan.detail
+    let detail = plan
+        .detail
         .iter()
         .find(|detail| detail["preview_item_id"] == item)
         .cloned()

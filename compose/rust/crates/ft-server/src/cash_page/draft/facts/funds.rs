@@ -35,9 +35,14 @@ impl Funds {
             invalid |= Amount::from_fact(amount)?.is_zero();
         }
         if invalid {
-            let original = rows!(tx,w,(Text,),
+            let original = rows!(
+                tx,
+                w,
+                (Text,),
                 "SELECT CAST(source_payload AS TEXT) FROM cash_transactions
-                 WHERE workspace_id=$1 AND id=$2 AND source_type='alipay'",tid);
+                 WHERE workspace_id=$1 AND id=$2 AND source_type='alipay'",
+                tid
+            );
             if let Some((Some(raw),)) = original.first() {
                 if decoded::<Option<Object>>(raw)?
                     .as_ref()

@@ -379,7 +379,9 @@ fn pdf(header: &Header, data: &[u8]) -> FtResult<ParsedDocument> {
             return Err(too_large());
         }
         let content = text.all();
-        remaining = remaining.checked_sub(content.len() + 1).ok_or_else(too_large)?;
+        remaining = remaining
+            .checked_sub(content.len() + 1)
+            .ok_or_else(too_large)?;
         Ok(content)
     }))
 }

@@ -187,11 +187,11 @@ impl Group {
             let (mut preview, attention) =
                 inspect(tx, access, anchor, command.expected_revision, &relations).await?;
             for (&member, &rev) in &self.members {
+                let member_id = member.to_string();
                 if preview.items.iter().any(|i| {
-                    i["member_refs"].as_array().is_some_and(|refs| {
-                        refs.iter()
-                            .any(|r| r["transaction_id"] == member.to_string())
-                    })
+                    i["member_refs"]
+                        .as_array()
+                        .is_some_and(|refs| refs.iter().any(|r| r["transaction_id"] == member_id))
                 }) {
                     continue;
                 }

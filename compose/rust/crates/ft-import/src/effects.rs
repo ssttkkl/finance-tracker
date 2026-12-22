@@ -51,7 +51,8 @@ pub fn neutral_credit_repayment(fields: &Fields) -> bool {
     let keys: Vec<_> = fields.keys().cloned().collect();
     let (category, direction) = crate::tabular::category_and_direction(&keys);
     let cell = |index: Option<usize>| {
-        index.and_then(|i| fields.get(&keys[i]))
+        index
+            .and_then(|i| fields.get(&keys[i]))
             .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
             .unwrap_or_default()
     };

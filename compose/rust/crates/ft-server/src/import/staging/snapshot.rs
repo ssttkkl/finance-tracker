@@ -31,7 +31,13 @@ pub(super) fn encode(entry: &Entry) -> FtResult<Vec<u8>> {
 }
 
 // 与 Entry 的私有序列化顺序一致。修改结构时同时更换版本。
-type StoredFile = (String, String, crate::import::files::FileOrder, Option<String>, Document);
+type StoredFile = (
+    String,
+    String,
+    crate::import::files::FileOrder,
+    Option<String>,
+    Document,
+);
 type StoredGroup = (SourceType, String, String, usize, bool, Option<String>);
 type StoredLine = (usize, usize, Option<String>, Vec<(usize, Option<String>)>);
 type StoredEntry = (

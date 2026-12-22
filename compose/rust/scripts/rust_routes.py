@@ -6,8 +6,10 @@ import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 RUST = ROOT / "crates/ft-server/src/main.rs"
-ROUTE_LINE = re.compile(r'\.route\(\s*"([^"]+)"\s*,\s*(.+)$')
-METHOD_CALL = re.compile(r'\b(get|post|put|patch|delete)\((\w+)\)')
+HANDLER = r"\w+(?:::\w+)*"
+CALL = rf"\w+\(\s*{HANDLER}\s*\)"
+ROUTE = re.compile(rf'\.route\(\s*"([^"]+)"\s*,\s*({CALL}(?:\s*\.{CALL})*)')
+METHOD_CALL = re.compile(rf"\b(get|post|put|patch|delete)\(\s*({HANDLER})\s*\)")
 
 
 def implemented():
@@ -17,11 +19,7 @@ def implemented():
         with open(ROOT / "crates/ft-contracts" / schema, encoding="utf-8") as source:
             operations.update(json.load(source)["operations"])
     found = {(op[0], op[1]): name for name, op in operations.items()}
-    for line in RUST.read_text(encoding="utf-8").splitlines():
-        match = ROUTE_LINE.search(line)
-        if not match:
-            continue
-        path, handlers = match.group(1), match.group(2)
+    for path, handlers in ROUTE.findall(RUST.read_text(encoding="utf-8")):
         for method, handler in METHOD_CALL.findall(handlers):
             found[(method.upper(), path)] = handler
     return found

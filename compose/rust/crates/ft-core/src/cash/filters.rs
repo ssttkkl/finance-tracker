@@ -105,7 +105,9 @@ fn flag(b: bool) -> Option<String> {
 impl Filters {
     pub fn normalize(self, zone: Option<&str>) -> FtResult<Query> {
         let calendar = Calendar::new(present(&self.date_from), present(&self.date_to), zone)?;
-        let account = present(&self.account_id).map(positive_integer).transpose()?;
+        let account = present(&self.account_id)
+            .map(positive_integer)
+            .transpose()?;
         let min = present(&self.amount_min).map(Amount::filter).transpose()?;
         let max = present(&self.amount_max).map(Amount::filter).transpose()?;
         if min
@@ -219,12 +221,17 @@ impl Filters {
 }
 
 impl Query {
-    pub fn restrict_to_import(&mut self, receipt: String, transactions: BTreeSet<String>) -> FtResult<()> {
+    pub fn restrict_to_import(
+        &mut self,
+        receipt: String,
+        transactions: BTreeSet<String>,
+    ) -> FtResult<()> {
         if self.ids.is_some() || self.values["confirmation_status"].as_deref() != Some("pending") {
             return Err(invalid());
         }
         self.ids = Some(transactions);
-        self.values.insert("import_receipt_id".into(), Some(receipt));
+        self.values
+            .insert("import_receipt_id".into(), Some(receipt));
         Ok(())
     }
 

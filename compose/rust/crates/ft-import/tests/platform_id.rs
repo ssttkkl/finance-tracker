@@ -18,7 +18,13 @@ const VALID: &str = "2025-04-03 00:01:02,消费,咖啡,20,P1,M1";
 
 #[test]
 fn compact_date_error_is_reported_in_processing() {
-    for stamp in ["20230229", "20230229150201", "20240229120060", "00000101000000", "00010101000000"] {
+    for stamp in [
+        "20230229",
+        "20230229150201",
+        "20240229120060",
+        "00000101000000",
+        "00010101000000",
+    ] {
         let invalid = format!("{stamp},消费,午饭,33,P2,M2");
         for doc in [
             csv_source::parse(&[ALIPAY, VALID, &invalid].join("\n")).unwrap(),
@@ -141,10 +147,21 @@ fn invalid_rows_never_supply_accounts_or_replace_valid_rows() {
     ];
     let extra = csv_source::parse(&format!("{}\n{},多余", lines[0], lines[5])).unwrap();
     assert_eq!(extra.rows[0].skip_reason(), Some("row_invalid"));
-    for doc in [csv_source::parse(&lines.join("\n")).unwrap(), xlsx_source::parse_xlsx(&sheet(&lines)).unwrap()] {
+    for doc in [
+        csv_source::parse(&lines.join("\n")).unwrap(),
+        xlsx_source::parse_xlsx(&sheet(&lines)).unwrap(),
+    ] {
         let reasons: Vec<_> = doc.rows.iter().map(|r| r.skip_reason()).collect();
-        assert_eq!(reasons, [Some("direction_unrecognized"), Some("direction_conflict"),
-            Some("direction_unrecognized"), Some("amount_invalid"), None]);
+        assert_eq!(
+            reasons,
+            [
+                Some("direction_unrecognized"),
+                Some("direction_conflict"),
+                Some("direction_unrecognized"),
+                Some("amount_invalid"),
+                None
+            ]
+        );
         let scan = ft_import::funding::scan(&[doc]).unwrap();
         assert_eq!(scan.groups.len(), 1);
         assert_eq!(scan.lines.iter().filter(|l| !l.parts.is_empty()).count(), 1);
@@ -156,8 +173,14 @@ fn invalid_cells_are_not_repaired_into_other_transactions() {
     for header in [WECHAT, ALIPAY] {
         let mut rows = vec![format!("{header},收/支"), format!("{VALID},支出")];
         for (from, to) in [
-            ("00:01:02", "xx:30:00"), ("00:01:02", "10:30:00:99"), ("00:01:02", "10:30:00x"),
-            (",20,", ",1$2,"), (",20,", ",1 2,"), ("支出", "未知"), ("支出", "借贷"), ("支出", ""),
+            ("00:01:02", "xx:30:00"),
+            ("00:01:02", "10:30:00:99"),
+            ("00:01:02", "10:30:00x"),
+            (",20,", ",1$2,"),
+            (",20,", ",1 2,"),
+            ("支出", "未知"),
+            ("支出", "借贷"),
+            ("支出", ""),
         ] {
             rows.push(rows[1].replace(from, to));
         }
@@ -179,9 +202,15 @@ fn pdf_print_time_is_not_an_invalid_row() {
 
 #[test]
 fn no_channel_or_multiple_channels_never_select_the_first_parser() {
-    for header in ["无来源", &format!("{ALIPAY},交易单号"),
-                   &format!("{WECHAT},序号,交易日期,交易金额,账户余额,对方账号与户名")] {
-        for result in [csv_source::parse(header), xlsx_source::parse_xlsx(&sheet(&[header]))] {
+    for header in [
+        "无来源",
+        &format!("{ALIPAY},交易单号"),
+        &format!("{WECHAT},序号,交易日期,交易金额,账户余额,对方账号与户名"),
+    ] {
+        for result in [
+            csv_source::parse(header),
+            xlsx_source::parse_xlsx(&sheet(&[header])),
+        ] {
             assert_eq!(result.unwrap_err().code, "import_channel_unrecognized");
         }
     }
@@ -192,15 +221,22 @@ fn no_channel_or_multiple_channels_never_select_the_first_parser() {
             tab.write_string(0, col as u16, field).unwrap();
         }
     }
-    assert_eq!(xlsx_source::parse_xlsx(&book.save_to_buffer().unwrap()).unwrap_err().code,
-               "import_channel_unrecognized");
+    assert_eq!(
+        xlsx_source::parse_xlsx(&book.save_to_buffer().unwrap())
+            .unwrap_err()
+            .code,
+        "import_channel_unrecognized"
+    );
 }
 
 #[test]
 fn a_header_in_the_body_is_not_a_format_signature() {
     let mut rows = vec!["说明"; 1024];
     rows.extend([WECHAT, VALID]);
-    for result in [csv_source::parse(&rows.join("\n")), xlsx_source::parse_xlsx(&sheet(&rows))] {
+    for result in [
+        csv_source::parse(&rows.join("\n")),
+        xlsx_source::parse_xlsx(&sheet(&rows)),
+    ] {
         assert_eq!(result.unwrap_err().code, "import_channel_unrecognized");
     }
 }

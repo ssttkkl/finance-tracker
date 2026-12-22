@@ -35,11 +35,7 @@ mod tests {
 
     #[test]
     fn keeps_insertion_order() {
-        let value = object([
-            ("b", json!(1)),
-            ("a", json!([1, 2, 3])),
-            ("c", Value::Null),
-        ]);
+        let value = object([("b", json!(1)), ("a", json!([1, 2, 3])), ("c", Value::Null)]);
         assert_eq!(canonical_text(&value), r#"{"b":1,"a":[1,2,3],"c":null}"#);
     }
 

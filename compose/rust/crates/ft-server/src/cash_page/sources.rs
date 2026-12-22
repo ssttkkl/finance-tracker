@@ -61,7 +61,11 @@ impl Snapshot {
         w: &str,
         entry: &str,
     ) -> FtResult<BTreeMap<i64, OnlineSourceMember>> {
-        let ids = self.members.iter().filter_map(|(&id, e)| (e == entry).then_some(id)).collect::<Vec<_>>();
+        let ids = self
+            .members
+            .iter()
+            .filter_map(|(&id, e)| (e == entry).then_some(id))
+            .collect::<Vec<_>>();
         let mut result = self.source_fields(tx, w, &ids).await?;
         for (parent,id,kind,state,active,row_revision,decision_group_id) in rows!(tx,w,(i64,i64,String,String,bool,i64,Text),
             "SELECT CAST(m.transaction_id AS BIGINT),CAST(r.id AS BIGINT),r.kind,r.state,r.active,CAST(r.row_revision AS BIGINT),r.decision_group_id

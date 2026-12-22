@@ -122,12 +122,15 @@ pub(super) async fn save_relations(
                     ") ORDER BY id"
                 ),
                 &[workspace, receipt, &ids],
-            ).await?
+            )
+            .await?
         };
     }
     let count = match tx {
         WorkspaceTx::Sqlite(_) => save!("SELECT value FROM json_each($3)"),
-        WorkspaceTx::Postgres(_) => save!("SELECT value::bigint FROM json_array_elements_text($3::text::json)"),
+        WorkspaceTx::Postgres(_) => {
+            save!("SELECT value::bigint FROM json_array_elements_text($3::text::json)")
+        }
     };
     if count != relations.len() as u64 {
         return Err(invalid());
@@ -147,7 +150,9 @@ pub(super) async fn save_rows(
         if planned.index != *index {
             return Err(invalid());
         }
-        if planned.update.is_some() { continue; }
+        if planned.update.is_some() {
+            continue;
+        }
         for code in super::pages::issues(entry, planned) {
             const SQL: &str = "INSERT INTO cash_transaction_issues
                 (workspace_id,transaction_id,issue_key,code,origin,created_at,updated_at)
@@ -423,14 +428,19 @@ async fn resolve(
 
 impl super::Plan {
     pub(super) fn pending(&self, row: &super::PlannedRow) -> bool {
-        row.assigned.draft || matches!(self.outcomes[row.index], Outcome::Later)
+        row.assigned.draft
+            || matches!(self.outcomes[row.index], Outcome::Later)
             || self.relations.contains(row.index)
     }
 
     pub(super) fn creation_counts(&self) -> (i32, i32) {
         let (mut posted, mut drafts) = (0, 0);
         for row in self.rows.iter().filter(|row| row.update.is_none()) {
-            if row.assigned.draft { drafts += 1 } else { posted += 1 }
+            if row.assigned.draft {
+                drafts += 1
+            } else {
+                posted += 1
+            }
         }
         (posted, drafts)
     }
@@ -454,7 +464,9 @@ impl super::Plan {
         for outcome in &self.outcomes {
             match outcome {
                 Outcome::Existing | Outcome::Repeated => duplicate_count += 1,
-                Outcome::Skipped(_) | Outcome::Conflict | Outcome::ExistingConflict => skipped_count += 1,
+                Outcome::Skipped(_) | Outcome::Conflict | Outcome::ExistingConflict => {
+                    skipped_count += 1
+                }
                 _ => {}
             }
         }

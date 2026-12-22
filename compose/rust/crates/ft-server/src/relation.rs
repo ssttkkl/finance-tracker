@@ -507,7 +507,9 @@ impl Proposal {
             kind,
             primary: 1,
             secondary: 2,
-            applied: (kind == Kind::RefundOffset).then(|| facts[1].amount.clone()).flatten(),
+            applied: (kind == Kind::RefundOffset)
+                .then(|| facts[1].amount.clone())
+                .flatten(),
             allocation: None,
         };
         let groups = projection::build(&facts, &[edge])?;

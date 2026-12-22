@@ -55,8 +55,8 @@ pub(super) struct Snapshot {
     pub catalog: Vec<String>,
     pub components: Map<i64, Component>,
     pub edges: Map<i128, Edge>,
-    pub pending: Map<i64,(i64,Option<i64>)>,
-    pub grouped: Set<(Kind,i64,i64)>,
+    pub pending: Map<i64, (i64, Option<i64>)>,
+    pub grouped: Set<(Kind, i64, i64)>,
     pub funding: Map<i64, Funding>,
 }
 
@@ -417,8 +417,8 @@ impl Snapshot {
         }
         Ok(())
     }
-    pub(super) fn requires_group(&self,kind:Kind,from:i64,to:i64)->bool {
-        self.grouped.contains(&(kind,from.min(to),from.max(to)))
+    pub(super) fn requires_group(&self, kind: Kind, from: i64, to: i64) -> bool {
+        self.grouped.contains(&(kind, from.min(to), from.max(to)))
     }
 
     fn mark(&mut self, id: i64, code: String) {

@@ -232,11 +232,12 @@ impl Suggestion {
         } else {
             self.primary
         };
+        let target_id = target.to_string();
         if !preview.items[0]["member_refs"]
             .as_array()
             .ok_or_else(incomplete)?
             .iter()
-            .any(|m| m["transaction_id"] == target.to_string())
+            .any(|m| m["transaction_id"] == target_id)
         {
             let (other, _) = inspect(
                 tx,

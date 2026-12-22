@@ -18,16 +18,16 @@ use ft_import::funding::{Group, Line, Scan};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod allocation;
-mod pairing;
 mod bank;
-pub(crate) mod jobs;
 pub(crate) mod confirmation;
 pub(crate) mod context;
 pub(crate) mod diagnostic;
 mod edits;
 pub(crate) mod files;
+pub(crate) mod jobs;
 pub(crate) mod online;
 pub(crate) mod pages;
+mod pairing;
 pub(crate) mod parse;
 pub(crate) mod results;
 mod staging;
@@ -77,13 +77,16 @@ impl Entry {
         if self.single().is_some() {
             return BTreeMap::new();
         }
-        self.accounts.iter().enumerate()
+        self.accounts
+            .iter()
+            .enumerate()
             .filter_map(|(i, id)| id.map(|id| (source_ref(i), id)))
             .collect()
     }
 
     fn check_preview(&self) -> FtResult<()> {
-        if self.online.is_some() || self.plan.outcomes.is_empty()
+        if self.online.is_some()
+            || self.plan.outcomes.is_empty()
             || self.plan.outcomes.len() != self.data.scan.lines.len()
             || self.accounts.len() != self.data.scan.groups.len()
         {
@@ -161,7 +164,10 @@ pub async fn fetch_batch(
     let rows = if batch["status"] == "expired" {
         None
     } else {
-        state.staging.row_count(batch["staged_key"].as_str()).await?
+        state
+            .staging
+            .row_count(batch["staged_key"].as_str())
+            .await?
     };
     if let Some(fields) = batch.as_object_mut() {
         fields.remove("session_id");
@@ -199,11 +205,28 @@ async fn batch_metadata(
             .map(decode_batch)
             .transpose()?,
     };
-    let Some((id, session, source_type, row_count, status, staged_key, expires_at, account_id, ledger_seq)) =
-        found
-    else {
-        return Err(FtError::not_found("import_batch_not_found"));
-    };
+    found.ok_or_else(|| FtError::not_found("import_batch_not_found"))
+}
+
+fn decode_batch<R>(row: R) -> FtResult<Value>
+where
+    R: sqlx::Row,
+    for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+    for<'a> Option<String>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+    for<'a> Option<i64>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+    for<'a> i64: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+    for<'a> i32: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+    for<'a> &'a str: sqlx::ColumnIndex<R>,
+{
+    let id = ft_store::rows::get_str(&row, "id")?;
+    let session = ft_store::rows::get_str(&row, "session_id")?;
+    let source_type = ft_store::rows::get_opt_str(&row, "source_type")?;
+    let row_count = ft_store::rows::get_i64(&row, "row_count")?;
+    let status = ft_store::rows::get_str(&row, "status")?;
+    let staged_key = ft_store::rows::get_opt_str(&row, "staged_key")?;
+    let expires_at = ft_store::rows::get_str(&row, "expires_at")?;
+    let account_id: Option<i64> = row.try_get("preview_account_id").map_err(storage)?;
+    let ledger_seq: Option<i64> = row.try_get("preview_ledger_seq").map_err(storage)?;
     let expired = LedgerTime::parse_stored_text(&expires_at)? <= LedgerTime::now();
     Ok(json!({
         "batch_id": id,
@@ -216,41 +239,6 @@ async fn batch_metadata(
         "staged_key": staged_key,
         "expires_at": expires_at,
     }))
-}
-
-fn decode_batch<R>(
-    row: R,
-) -> FtResult<(
-    String,
-    String,
-    Option<String>,
-    i64,
-    String,
-    Option<String>,
-    String,
-    Option<i64>,
-    Option<i64>,
-)>
-where
-    R: sqlx::Row,
-    for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> Option<String>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> Option<i64>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> i64: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> i32: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> &'a str: sqlx::ColumnIndex<R>,
-{
-    Ok((
-        ft_store::rows::get_str(&row, "id")?,
-        ft_store::rows::get_str(&row, "session_id")?,
-        ft_store::rows::get_opt_str(&row, "source_type")?,
-        ft_store::rows::get_i64(&row, "row_count")?,
-        ft_store::rows::get_str(&row, "status")?,
-        ft_store::rows::get_opt_str(&row, "staged_key")?,
-        ft_store::rows::get_str(&row, "expires_at")?,
-        row.try_get("preview_account_id").map_err(storage)?,
-        row.try_get("preview_ledger_seq").map_err(storage)?,
-    ))
 }
 
 /// 显示当前批次已选账户。只有渠道、没有来源账户身份时不能据此推断账户。
@@ -315,14 +303,16 @@ async fn staged<'a>(state: &AppState, batch: &'a Value) -> FtResult<(&'a str, En
         .as_str()
         .ok_or_else(|| FtError::conflict("import_batch_not_uploaded"))?;
     let entry = state.staging.get(key).await?;
-    if entry.online.is_some() { return Err(FtError::conflict("plan_changed")); }
+    if entry.online.is_some() {
+        return Err(FtError::conflict("plan_changed"));
+    }
     Ok((key, entry))
 }
 
 async fn sources(state: &AppState, workspace: &str, entry: &Entry) -> FtResult<Vec<ImportSource>> {
-    let mut tx=match &state.db {
-        Db::Sqlite(db)=>WorkspaceTx::Sqlite(db.begin().await.map_err(storage)?),
-        Db::Postgres(db)=>WorkspaceTx::Postgres(db.begin().await.map_err(storage)?),
+    let mut tx = match &state.db {
+        Db::Sqlite(db) => WorkspaceTx::Sqlite(db.begin().await.map_err(storage)?),
+        Db::Postgres(db) => WorkspaceTx::Postgres(db.begin().await.map_err(storage)?),
     };
     let mut result = Vec::new();
     for (index, group) in entry.data.scan.groups.iter().enumerate() {
@@ -330,7 +320,9 @@ async fn sources(state: &AppState, workspace: &str, entry: &Entry) -> FtResult<V
             r#ref: source_ref(index),
             name: group.name.clone(),
             count: group.count,
-            suggested_account_id: context::suggestion(&mut tx,workspace,group).await?.map(|s|s.id),
+            suggested_account_id: context::suggestion(&mut tx, workspace, group)
+                .await?
+                .map(|s| s.id),
         });
     }
     tx.commit().await?;
@@ -419,7 +411,10 @@ async fn resolve(
 struct Component {
     group: usize,
     account: Option<i64>,
-    #[serde(serialize_with = "staging::amount", deserialize_with = "staging::read_amount")]
+    #[serde(
+        serialize_with = "staging::amount",
+        deserialize_with = "staging::read_amount"
+    )]
     amount: Option<Money>,
 }
 
@@ -512,7 +507,11 @@ fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
                     draft = true;
                     None
                 } else {
-                    let signed = if parent.is_negative() { -magnitude } else { magnitude };
+                    let signed = if parent.is_negative() {
+                        -magnitude
+                    } else {
+                        magnitude
+                    };
                     total = total
                         .checked_add(signed)
                         .ok_or_else(|| FtError::bad_request("cash_amount_invalid"))?;
@@ -536,7 +535,11 @@ impl Entry {
     fn version_order(&self, index: usize) -> (Option<u64>, u64, usize) {
         let file = self.data.scan.lines[index].file;
         let order = self.data.files[file].order;
-        (order.modified_at_ms, order.selection_order.map(u64::from).unwrap_or(file as u64), file)
+        (
+            order.modified_at_ms,
+            order.selection_order.map(u64::from).unwrap_or(file as u64),
+            file,
+        )
     }
 
     // 各文件独立计数。预览、分页和行选择都从第一行起读取，不能用页内序号标识流水。
@@ -550,14 +553,23 @@ impl Entry {
             }
             let (source, row) = self.row(line);
             let file = &self.data.files[line.file];
-            if !file.document.source_type.is_some_and(ft_import::SourceType::is_bank) {
+            if !file
+                .document
+                .source_type
+                .is_some_and(ft_import::SourceType::is_bank)
+            {
                 return (line, ft_import::identity::derive(source, row));
             }
             let numbered = ft_import::identity::valid_provider_id(&row.provider_id).is_some();
             let scope = match line.parts.first() {
                 Some(part) => &self.data.scan.groups[part.group].key,
                 None if numbered => &file.digest,
-                None => return (line, ft_import::identity::file_occurrence(source, &file.digest, row.line)),
+                None => {
+                    return (
+                        line,
+                        ft_import::identity::file_occurrence(source, &file.digest, row.line),
+                    )
+                }
             };
             let key = ft_import::identity::derive(&format!("{source}:{scope}"), row);
             if numbered {
@@ -652,7 +664,9 @@ struct PlannedRow {
 
 impl PlannedRow {
     fn metadata(&self) -> FtResult<&str> {
-        self.metadata.as_deref().map(|m| m.get())
+        self.metadata
+            .as_deref()
+            .map(|m| m.get())
             .ok_or_else(|| FtError::internal("import_source_invalid"))
     }
 
@@ -709,7 +723,10 @@ fn preferred_version(entry: &Entry, indices: &[usize]) -> FtResult<Option<usize>
     if baseline.is_none() {
         return Ok(Some(first));
     }
-    let times: BTreeSet<_> = files.values().filter_map(|&i| entry.version_order(i).0).collect();
+    let times: BTreeSet<_> = files
+        .values()
+        .filter_map(|&i| entry.version_order(i).0)
+        .collect();
     let use_time = times.len() == files.len();
     Ok(files.into_values().max_by_key(|&index| {
         let (time, selection, file) = entry.version_order(index);
@@ -763,7 +780,10 @@ fn select_versions(entry: &Entry) -> FtResult<BatchRows> {
             if !candidate.matches(selected, entry) {
                 excluded.insert(candidate.identity, Outcome::Conflict);
             } else if ft_import::identity::valid_provider_id(&row.provider_id).is_some() {
-                versions.entry(previous).or_insert_with(|| vec![selected.index]).push(index);
+                versions
+                    .entry(previous)
+                    .or_insert_with(|| vec![selected.index])
+                    .push(index);
             } else {
                 outcomes[index] = Outcome::Repeated;
             }
@@ -798,16 +818,27 @@ fn select_versions(entry: &Entry) -> FtResult<BatchRows> {
             }
         }
     }
-    Ok(BatchRows { plan, outcomes, first, excluded, by_source })
+    Ok(BatchRows {
+        plan,
+        outcomes,
+        first,
+        excluded,
+        by_source,
+    })
 }
 
 // 先校验整批再分页。确认只遍历这份计划，账本变化由版本条件更新拒绝。
 async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResult<Plan> {
     let input = entry.clone();
-    let BatchRows { mut plan, mut outcomes, first, mut excluded, by_source } =
-        crate::diagnostics::blocking(move || select_versions(&input))
-            .await
-            .map_err(|_| FtError::internal("import_source_failed"))??;
+    let BatchRows {
+        mut plan,
+        mut outcomes,
+        first,
+        mut excluded,
+        by_source,
+    } = crate::diagnostics::blocking(move || select_versions(&input))
+        .await
+        .map_err(|_| FtError::internal("import_source_failed"))??;
     for (source, ids) in by_source {
         type Existing = (
             String,
@@ -818,7 +849,9 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
             Option<String>,
             Option<String>,
             String,
-            i64, i64, Option<String>,
+            i64,
+            i64,
+            Option<String>,
         );
         let existing: Vec<Existing> = match &state.db {
             Db::Sqlite(pool) => sqlx::query_as(
@@ -857,8 +890,12 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
                  FROM hits JOIN cash_transactions t ON t.id=hits.id WHERE t.workspace_id=$1 AND t.source_type=$2 AND t.deleted_at IS NULL"
             ).bind(workspace).bind(source).bind(ids).fetch_all(pool).await.map_err(storage)?,
         };
-        for (id, amount, time, account, kind, subtype, currency, parts, tid, revision, original) in existing {
-            if excluded.contains_key(&id) { continue; }
+        for (id, amount, time, account, kind, subtype, currency, parts, tid, revision, original) in
+            existing
+        {
+            if excluded.contains_key(&id) {
+                continue;
+            }
             let candidate = &mut plan[first[&id]];
             let row = entry.row(&entry.data.scan.lines[candidate.index]).1;
             let same = amount
@@ -882,9 +919,17 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
                 excluded.insert(id, Outcome::ExistingConflict);
                 continue;
             }
-            if let Some(previous) = original.filter(|_| !candidate.assigned.draft
-                && ft_import::identity::valid_provider_id(&row.provider_id).is_some()) {
-                let outcome = updates::prepare(state, workspace, tid, revision, &previous, source, row, candidate).await?;
+            if let Some(previous) = original.filter(|_| {
+                !candidate.assigned.draft
+                    && ft_import::identity::valid_provider_id(&row.provider_id).is_some()
+            }) {
+                let existing = updates::StoredStatement {
+                    id: tid,
+                    revision,
+                    original: &previous,
+                };
+                let outcome =
+                    updates::prepare(state, workspace, existing, source, row, candidate).await?;
                 if matches!(outcome, Outcome::Updated) {
                     outcomes[candidate.index] = outcome;
                     continue;
@@ -913,15 +958,22 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
     let data = Arc::clone(&entry.data);
     let plan = crate::diagnostics::blocking(move || {
         for planned in &mut plan {
-            if planned.update.is_some() { continue; }
+            if planned.update.is_some() {
+                continue;
+            }
             let line = &data.scan.lines[planned.index];
             let document = &data.files[line.file].document;
-            let provider = document.source_type
+            let provider = document
+                .source_type
                 .ok_or_else(|| FtError::internal("import_source_invalid"))?;
-            let owner = line.parts.first()
+            let owner = line
+                .parts
+                .first()
                 .and_then(|part| data.scan.groups[part.group].identifier.as_deref());
             planned.metadata = Some(ft_import::effects::initial(
-                provider, &document.rows[line.row], owner,
+                provider,
+                &document.rows[line.row],
+                owner,
             )?);
         }
         Ok::<_, FtError>(plan)
@@ -1002,7 +1054,11 @@ pub async fn preview(
         }
         Some((entry.plan.clone(), input.relation_choices))
     } else {
-        entry.accounts = resolve(state, workspace, batch_id, &entry, input).await?.into_iter().map(Some).collect();
+        entry.accounts = resolve(state, workspace, batch_id, &entry, input)
+            .await?
+            .into_iter()
+            .map(Some)
+            .collect();
         None
     };
     let mut plan = build_plan(state, workspace, &entry).await?;
@@ -1010,19 +1066,30 @@ pub async fn preview(
     entry.plan = Arc::new(plan);
     pairing::prepare(state, access, seq, &mut entry, &BTreeMap::new()).await?;
     if let Some((previous, choices)) = choices {
-        pairing::choose(&mut entry, batch_session(&batch)?, &previous.relations, choices)?;
+        pairing::choose(
+            &mut entry,
+            batch_session(&batch)?,
+            &previous.relations,
+            choices,
+        )?;
     }
     let id = uuid::Uuid::new_v4().to_string();
     let page = page(&entry, batch_session(&batch)?, &id, 0, limit)?;
-    publish_plan(state, access, batch_id, key, seq, &id, entry).await.map_err(|mut error| {
-        if error.code == "import_account_currency_required" {
-            if let Some(details) = &mut error.details {
-                let field = if batch["status"] == "reviewed" { "batch_id" } else { "preparation_id" };
-                details[field] = json!(batch_id);
+    publish_plan(state, access, batch_id, key, seq, &id, entry)
+        .await
+        .map_err(|mut error| {
+            if error.code == "import_account_currency_required" {
+                if let Some(details) = &mut error.details {
+                    let field = if batch["status"] == "reviewed" {
+                        "batch_id"
+                    } else {
+                        "preparation_id"
+                    };
+                    details[field] = json!(batch_id);
+                }
             }
-        }
-        error
-    })?;
+            error
+        })?;
     Ok(page)
 }
 
@@ -1056,13 +1123,26 @@ async fn publish_plan(
     macro_rules! update {
         ($db:expr) => {{
             let current: i64 = sqlx::query_scalar("SELECT ledger_seq FROM workspaces WHERE id=$1")
-                .bind(workspace).fetch_one(&mut **$db).await.map_err(storage)?;
+                .bind(workspace)
+                .fetch_one(&mut **$db)
+                .await
+                .map_err(storage)?;
             if current != seq {
                 return Err(FtError::conflict("ledger_version_mismatch"));
             }
-            sqlx::query(SQL).bind(&id).bind(account).bind(seq).bind(batch_id)
-                .bind(workspace).bind(user_id).bind(key).bind(&pending.key)
-                .execute(&mut **$db).await.map_err(storage)?.rows_affected()
+            sqlx::query(SQL)
+                .bind(&id)
+                .bind(account)
+                .bind(seq)
+                .bind(batch_id)
+                .bind(workspace)
+                .bind(user_id)
+                .bind(key)
+                .bind(&pending.key)
+                .execute(&mut **$db)
+                .await
+                .map_err(storage)?
+                .rows_affected()
         }};
     }
     let updated = match &mut tx {
@@ -1100,10 +1180,18 @@ fn add_accounts(item: &mut Value, assigned: &Allocation) {
 }
 
 fn batch_session(batch: &Value) -> FtResult<&str> {
-    batch["session_id"].as_str().ok_or_else(|| FtError::internal("storage_decode_failed"))
+    batch["session_id"]
+        .as_str()
+        .ok_or_else(|| FtError::internal("storage_decode_failed"))
 }
 
-fn page(entry: &Entry, session: &str, batch_id: &str, after_index: usize, limit: usize) -> FtResult<ImportPage> {
+fn page(
+    entry: &Entry,
+    session: &str,
+    batch_id: &str,
+    after_index: usize,
+    limit: usize,
+) -> FtResult<ImportPage> {
     entry.check_preview()?;
     let lines = &entry.plan.rows;
     let end = after_index
@@ -1148,7 +1236,10 @@ fn confirm_digest(batch_id: &str, entry: &Entry, ledger_seq: i64) -> String {
     hasher.update(batch_id.as_bytes());
     hasher.update(ledger_seq.to_be_bytes());
     for id in &entry.accounts {
-        match id { Some(id) => hasher.update(id.to_be_bytes()), None => hasher.update(b"unassigned") };
+        match id {
+            Some(id) => hasher.update(id.to_be_bytes()),
+            None => hasher.update(b"unassigned"),
+        };
     }
     format!("{:x}", hasher.finalize())
 }
@@ -1211,7 +1302,9 @@ async fn confirm_plan(
     if status == "committed" {
         return Err(FtError::conflict("import_batch_already_committed"));
     }
-    let key = key.as_deref().ok_or_else(|| FtError::conflict("import_batch_not_uploaded"))?;
+    let key = key
+        .as_deref()
+        .ok_or_else(|| FtError::conflict("import_batch_not_uploaded"))?;
     let entry = state.staging.get(key).await?;
     confirmation::lock_accounts(&mut locked, workspace, &entry).await?;
     if let Some(input) = command {
@@ -1290,7 +1383,9 @@ async fn confirm_plan(
                     .bind(&planned.occurred_at_utc).bind(&amount).bind(&row.counterparty).bind(&row.note)
                     .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).bind(row.original.json().map_err(failed)?).bind(&row.currency).bind(planned.metadata()?)
                     .bind(&fields.counterparty_account).bind(json!(fields.counterparty_account_attrs).to_string()).fetch_one(&mut **tx).await.map_err(storage).map_err(failed)?;
-                crate::cash::standalone_sqlite(tx, workspace, transaction_id, &fields, manual).await.map_err(failed)?;
+                crate::cash::standalone_sqlite(tx, workspace, transaction_id, &fields, manual)
+                    .await
+                    .map_err(failed)?;
                 write_entry_sqlite(tx, workspace, transaction_id, row, planned, &entry)
                     .await
                     .map_err(failed)?;
@@ -1361,7 +1456,9 @@ async fn confirm_plan(
                     .bind(&planned.occurred_at_utc).bind(&amount).bind(&row.counterparty).bind(&row.note)
                     .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).bind(row.original.json().map_err(failed)?).bind(&row.currency).bind(planned.metadata()?)
                     .bind(&fields.counterparty_account).bind(json!(fields.counterparty_account_attrs).to_string()).fetch_one(&mut **tx).await.map_err(storage).map_err(failed)?;
-                crate::cash::standalone_postgres(tx, workspace, transaction_id, &fields, manual).await.map_err(failed)?;
+                crate::cash::standalone_postgres(tx, workspace, transaction_id, &fields, manual)
+                    .await
+                    .map_err(failed)?;
                 write_entry_postgres(tx, workspace, transaction_id, row, planned, &entry)
                     .await
                     .map_err(failed)?;
@@ -1404,34 +1501,47 @@ async fn confirm_plan(
     let mut updated = 0i64;
     for row in &entry.plan.rows {
         let Some(change) = &row.update else { continue };
-        change.save(&mut locked, workspace, &entry, row).await
+        change
+            .save(&mut locked, workspace, &entry, row)
+            .await
             .map_err(|e| diagnostic::row(e, &entry, &session, row.index))?;
         if matches!(entry.plan.outcomes[row.index], Outcome::Updated) {
             updated += 1;
             touched.push(change.transaction);
         }
     }
-    let new_rows = entry.plan.rows.iter().zip(&saved)
+    let new_rows = entry
+        .plan
+        .rows
+        .iter()
+        .zip(&saved)
         .filter(|(p, _)| p.update.is_none())
         .map(|(_, &(index, id))| (id, index))
         .collect();
     let suggestions = &entry.plan.relations;
-    let relations = crate::relation::commit(&mut locked, access, &touched, &new_rows, &suggestions.pairs, &suggestions.decisions)
-        .await
-        .map_err(|e| {
-            diagnostic::related(
-                e,
-                "relation_save",
-                &entry,
-                &session,
-                entry
-                    .plan
-                    .rows
-                    .iter()
-                    .filter(|r| !r.assigned.draft)
-                    .map(|r| r.index),
-            )
-        })?;
+    let relations = crate::relation::commit(
+        &mut locked,
+        access,
+        &touched,
+        &new_rows,
+        &suggestions.pairs,
+        &suggestions.decisions,
+    )
+    .await
+    .map_err(|e| {
+        diagnostic::related(
+            e,
+            "relation_save",
+            &entry,
+            &session,
+            entry
+                .plan
+                .rows
+                .iter()
+                .filter(|r| !r.assigned.draft)
+                .map(|r| r.index),
+        )
+    })?;
     let result = if let Some(input) = command {
         json!(confirmation::receipt(
             input,

@@ -46,7 +46,12 @@ pub(crate) struct Document {
     coverage: Option<ft_import::Coverage>,
     owner: Option<String>,
     warnings: Vec<String>,
-    rows: Vec<(ParsedRow, String, Option<String>, Option<ft_import::RowIssue>)>,
+    rows: Vec<(
+        ParsedRow,
+        String,
+        Option<String>,
+        Option<ft_import::RowIssue>,
+    )>,
 }
 
 impl Document {

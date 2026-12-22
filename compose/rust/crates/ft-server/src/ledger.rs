@@ -15,7 +15,10 @@ pub const RULES_VERSION: i32 = 1;
 pub async fn version(state: &AppState, access: &WorkspaceAccess) -> FtResult<LedgerVersion> {
     let (tx, ledger_seq) = access.begin_read(state).await?;
     tx.commit().await?;
-    Ok(LedgerVersion { ledger_seq, rules_version: RULES_VERSION })
+    Ok(LedgerVersion {
+        ledger_seq,
+        rules_version: RULES_VERSION,
+    })
 }
 
 pub async fn page(
@@ -34,7 +37,10 @@ pub async fn page(
         }
     }
     if let Some(cursor) = &cursor {
-        if cursor.workspace_id != *workspace || cursor.ledger_seq != current || cursor.section != section.as_str() {
+        if cursor.workspace_id != *workspace
+            || cursor.ledger_seq != current
+            || cursor.section != section.as_str()
+        {
             return Err(FtError::conflict("ledger_cursor_invalid"));
         }
     }
@@ -72,13 +78,25 @@ pub async fn page(
         .filter(|value| !value.is_empty());
     let next = match (rows.len() == limit, last_id) {
         (true, Some(id)) => Some(
-            PageCursor { workspace_id: workspace.clone(), ledger_seq: current, section: section.as_str().to_string(), after_id: id }
-                .encode(),
+            PageCursor {
+                workspace_id: workspace.clone(),
+                ledger_seq: current,
+                section: section.as_str().to_string(),
+                after_id: id,
+            }
+            .encode(),
         ),
         _ => None,
     };
-    let page = Page { section: section.as_str().to_string(), ledger_seq: current, items: rows, next };
-    let payload = serde_json::to_vec(&page).map_err(|_| FtError::internal("ledger_page_invalid"))?.len();
+    let page = Page {
+        section: section.as_str().to_string(),
+        ledger_seq: current,
+        items: rows,
+        next,
+    };
+    let payload = serde_json::to_vec(&page)
+        .map_err(|_| FtError::internal("ledger_page_invalid"))?
+        .len();
     if payload > state.config.page_max_bytes {
         return Err(FtError::new(413, "page_too_large").with_details(json!({
             "bytes": payload,
@@ -103,26 +121,44 @@ pub async fn create_investment_account(
         return Err(crate::account::invalid());
     }
     let mut tx = access.begin_write(state).await?;
-    let id = insert_account(&mut tx, &access.workspace, &input.name, &input.account_type, &input.currencies).await?;
+    let id = insert_account(
+        &mut tx,
+        &access.workspace,
+        &input.name,
+        &input.account_type,
+        &input.currencies,
+    )
+    .await?;
     tx.publish(&access.workspace).await?;
     Ok(json!({"id":id, "name":input.name.trim(), "type":input.account_type, "active":true}))
 }
 
-pub(crate) fn account_error(error:sqlx::Error)->FtError{
+pub(crate) fn account_error(error: sqlx::Error) -> FtError {
     if crate::cash::is_unique_violation(&error) {
-        FtError::conflict("account_name_conflict").with_details(json!({"commit_state":"not_committed"}))
-    } else {storage(error)}
+        FtError::conflict("account_name_conflict")
+            .with_details(json!({"commit_state":"not_committed"}))
+    } else {
+        storage(error)
+    }
 }
 
 pub(crate) fn validate_currencies(currencies: &[String]) -> FtResult<()> {
     let mut unique = std::collections::HashSet::new();
-    if currencies.iter().any(|code| code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) || !unique.insert(code)) {
+    if currencies.iter().any(|code| {
+        code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) || !unique.insert(code)
+    }) {
         return Err(FtError::bad_request("invalid_currency"));
     }
     Ok(())
 }
 
-pub(crate) async fn insert_account(tx:&mut WorkspaceTx,workspace:&str,name:&str,account_type:&str,currencies:&[String])->FtResult<i64>{
+pub(crate) async fn insert_account(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    name: &str,
+    account_type: &str,
+    currencies: &[String],
+) -> FtResult<i64> {
     let name = name.trim();
     if name.is_empty() || name.contains('\0') || name.chars().count() > 255 {
         return Err(FtError::bad_request("account_name_invalid"));
@@ -161,17 +197,38 @@ pub(crate) async fn insert_account(tx:&mut WorkspaceTx,workspace:&str,name:&str,
     Ok(id)
 }
 
-async fn fetch_accounts(tx: &mut WorkspaceTx, workspace: &str, after_id: i64, limit: usize) -> FtResult<Vec<Value>> {
+async fn fetch_accounts(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    after_id: i64,
+    limit: usize,
+) -> FtResult<Vec<Value>> {
     const SQL: &str = "SELECT id, name, type, active, currencies, revision FROM accounts WHERE workspace_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3";
     const SQL_PG: &str = "SELECT id, name, type, active, currencies::text AS currencies, revision FROM accounts WHERE workspace_id = $1 AND id > $2 ORDER BY id LIMIT $3";
     let rows = match tx {
         WorkspaceTx::Sqlite(pool) => {
-            let rows = sqlx::query(SQL).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(&mut **pool).await.map_err(storage)?;
-            rows.iter().map(map_account).collect::<FtResult<Vec<Value>>>()?
+            let rows = sqlx::query(SQL)
+                .bind(workspace)
+                .bind(after_id)
+                .bind(limit as i64)
+                .fetch_all(&mut **pool)
+                .await
+                .map_err(storage)?;
+            rows.iter()
+                .map(map_account)
+                .collect::<FtResult<Vec<Value>>>()?
         }
         WorkspaceTx::Postgres(pool) => {
-            let rows = sqlx::query(SQL_PG).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(&mut **pool).await.map_err(storage)?;
-            rows.iter().map(map_account).collect::<FtResult<Vec<Value>>>()?
+            let rows = sqlx::query(SQL_PG)
+                .bind(workspace)
+                .bind(after_id)
+                .bind(limit as i64)
+                .fetch_all(&mut **pool)
+                .await
+                .map_err(storage)?;
+            rows.iter()
+                .map(map_account)
+                .collect::<FtResult<Vec<Value>>>()?
         }
     };
     Ok(rows)
@@ -188,27 +245,68 @@ where
     {
         {
             let mut map = Map::new();
-            push(&mut map, "id", Value::from(ft_store::rows::get_i64(row, "id")?));
-            push(&mut map, "name", Value::from(ft_store::rows::get_str(row, "name")?));
-            push(&mut map, "type", Value::from(ft_store::rows::get_str(row, "type")?));
-            push(&mut map, "active", Value::from(ft_store::rows::get_bool(row, "active")?));
-            push(&mut map, "revision", Value::from(ft_store::rows::get_i64(row, "revision")?));
+            push(
+                &mut map,
+                "id",
+                Value::from(ft_store::rows::get_i64(row, "id")?),
+            );
+            push(
+                &mut map,
+                "name",
+                Value::from(ft_store::rows::get_str(row, "name")?),
+            );
+            push(
+                &mut map,
+                "type",
+                Value::from(ft_store::rows::get_str(row, "type")?),
+            );
+            push(
+                &mut map,
+                "active",
+                Value::from(ft_store::rows::get_bool(row, "active")?),
+            );
+            push(
+                &mut map,
+                "revision",
+                Value::from(ft_store::rows::get_i64(row, "revision")?),
+            );
             Ok(Value::Object(map))
         }
     }
 }
 
-async fn fetch_cash_transactions(tx: &mut WorkspaceTx, workspace: &str, after_id: i64, limit: usize) -> FtResult<Vec<Value>> {
+async fn fetch_cash_transactions(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    after_id: i64,
+    limit: usize,
+) -> FtResult<Vec<Value>> {
     const SQL: &str = "SELECT id, account_id, occurred_at, amount, currency, counterparty, note, record_type, record_subtype, category_id, state, row_revision FROM cash_transactions WHERE deleted_at IS NULL AND workspace_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3";
     const SQL_PG: &str = "SELECT id, account_id, occurred_at::text AS occurred_at, amount::text AS amount, currency, counterparty, note, record_type, record_subtype, category_id, state, row_revision FROM cash_transactions WHERE deleted_at IS NULL AND workspace_id = $1 AND id > $2 ORDER BY id LIMIT $3";
     let rows = match tx {
         WorkspaceTx::Sqlite(pool) => {
-            let rows = sqlx::query(SQL).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(&mut **pool).await.map_err(storage)?;
-            rows.iter().map(map_transaction).collect::<FtResult<Vec<Value>>>()?
+            let rows = sqlx::query(SQL)
+                .bind(workspace)
+                .bind(after_id)
+                .bind(limit as i64)
+                .fetch_all(&mut **pool)
+                .await
+                .map_err(storage)?;
+            rows.iter()
+                .map(map_transaction)
+                .collect::<FtResult<Vec<Value>>>()?
         }
         WorkspaceTx::Postgres(pool) => {
-            let rows = sqlx::query(SQL_PG).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(&mut **pool).await.map_err(storage)?;
-            rows.iter().map(map_transaction).collect::<FtResult<Vec<Value>>>()?
+            let rows = sqlx::query(SQL_PG)
+                .bind(workspace)
+                .bind(after_id)
+                .bind(limit as i64)
+                .fetch_all(&mut **pool)
+                .await
+                .map_err(storage)?;
+            rows.iter()
+                .map(map_transaction)
+                .collect::<FtResult<Vec<Value>>>()?
         }
     };
     Ok(rows)
@@ -227,18 +325,38 @@ where
     {
         {
             let mut map = Map::new();
-            push(&mut map, "id", Value::from(ft_store::rows::get_i64(row, "id")?));
+            push(
+                &mut map,
+                "id",
+                Value::from(ft_store::rows::get_i64(row, "id")?),
+            );
             push(&mut map, "account_id", opt_i64(row, "account_id")?);
             push(&mut map, "occurred_at", opt_str(row, "occurred_at")?);
             push(&mut map, "amount", opt_str(row, "amount")?);
             push(&mut map, "currency", opt_str(row, "currency")?);
-            push(&mut map, "counterparty", Value::from(ft_store::rows::get_str(row, "counterparty")?));
-            push(&mut map, "note", Value::from(ft_store::rows::get_str(row, "note")?));
+            push(
+                &mut map,
+                "counterparty",
+                Value::from(ft_store::rows::get_str(row, "counterparty")?),
+            );
+            push(
+                &mut map,
+                "note",
+                Value::from(ft_store::rows::get_str(row, "note")?),
+            );
             push(&mut map, "record_type", opt_str(row, "record_type")?);
             push(&mut map, "record_subtype", opt_str(row, "record_subtype")?);
             push(&mut map, "category_id", opt_str(row, "category_id")?);
-            push(&mut map, "state", Value::from(ft_store::rows::get_str(row, "state")?));
-            push(&mut map, "row_revision", Value::from(ft_store::rows::get_i64(row, "row_revision")?));
+            push(
+                &mut map,
+                "state",
+                Value::from(ft_store::rows::get_str(row, "state")?),
+            );
+            push(
+                &mut map,
+                "row_revision",
+                Value::from(ft_store::rows::get_i64(row, "row_revision")?),
+            );
             Ok(Value::Object(map))
         }
     }
@@ -249,7 +367,9 @@ where
     for<'a> Option<String>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> &'a str: sqlx::ColumnIndex<R>,
 {
-    Ok(ft_store::rows::get_opt_str(row, name)?.map(Value::from).unwrap_or(Value::Null))
+    Ok(ft_store::rows::get_opt_str(row, name)?
+        .map(Value::from)
+        .unwrap_or(Value::Null))
 }
 
 fn opt_i64<R: Row>(row: &R, name: &str) -> FtResult<Value>
@@ -258,7 +378,9 @@ where
     for<'a> Option<i32>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> &'a str: sqlx::ColumnIndex<R>,
 {
-    Ok(ft_store::rows::get_opt_i64(row, name)?.map(Value::from).unwrap_or(Value::Null))
+    Ok(ft_store::rows::get_opt_i64(row, name)?
+        .map(Value::from)
+        .unwrap_or(Value::Null))
 }
 
 fn numeric_cursor(after: &str) -> FtResult<i64> {
@@ -307,7 +429,8 @@ async fn fetch_section(
             "SELECT {columns} FROM {table} WHERE workspace_id = {placeholder}1 {active}
              AND {table}.{cursor} > CAST({placeholder}2 AS {cursor_cast})
              ORDER BY {table}.{cursor} LIMIT {placeholder}3",
-            table = spec.table, cursor = spec.cursor
+            table = spec.table,
+            cursor = spec.cursor
         )
     };
     let after = if spec.cursor_kind == Kind::Int {
@@ -324,7 +447,9 @@ async fn fetch_section(
                 .fetch_all(&mut **pool)
                 .await
                 .map_err(storage)?;
-            rows.iter().map(|row| decode_section_row(row, spec)).collect()
+            rows.iter()
+                .map(|row| decode_section_row(row, spec))
+                .collect()
         }
         WorkspaceTx::Postgres(pool) => {
             let rows = sqlx::query(sqlx::AssertSqlSafe(build("$")))
@@ -334,7 +459,9 @@ async fn fetch_section(
                 .fetch_all(&mut **pool)
                 .await
                 .map_err(storage)?;
-            rows.iter().map(|row| decode_section_row(row, spec)).collect()
+            rows.iter()
+                .map(|row| decode_section_row(row, spec))
+                .collect()
         }
     }
 }

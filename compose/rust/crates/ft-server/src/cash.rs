@@ -6,11 +6,11 @@ mod batch;
 pub(crate) use batch::Batch;
 mod command;
 mod investment;
-pub(crate) use investment::create as create_investment;
 pub(crate) use command::check_category;
 pub use command::{command, transfer};
 use ft_core::error::{FtError, FtResult};
 use ft_store::Db;
+pub(crate) use investment::create as create_investment;
 use serde_json::{json, Value};
 
 use crate::state::AppState;
@@ -30,11 +30,7 @@ impl ActiveAccount {
     }
 }
 
-async fn active_account(
-    tx: &mut WorkspaceTx,
-    w: &str,
-    id: i64,
-) -> FtResult<Option<ActiveAccount>> {
+async fn active_account(tx: &mut WorkspaceTx, w: &str, id: i64) -> FtResult<Option<ActiveAccount>> {
     const QUERY: &str = "SELECT name, CAST(currencies AS TEXT),type FROM accounts
         WHERE workspace_id=$1 AND id=$2 AND active";
     type Account = (String, Option<String>, String);
@@ -60,7 +56,11 @@ async fn active_account(
     };
     let currencies = serde_json::from_str(raw.as_deref().unwrap_or("[]"))
         .map_err(|_| FtError::internal("storage_decode_failed"))?;
-    Ok(Some(ActiveAccount { name, kind, currencies }))
+    Ok(Some(ActiveAccount {
+        name,
+        kind,
+        currencies,
+    }))
 }
 
 /// 手工记账绑定请求摘要，导入确认绑定唯一的预览批次。
@@ -81,7 +81,14 @@ pub(crate) async fn replay(
     key: &str,
     request: Replay<'_>,
 ) -> FtResult<Option<Value>> {
-    type Receipt = (String, String, String, Option<String>, Option<String>, String);
+    type Receipt = (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+    );
     let found = match tx {
         WorkspaceTx::Sqlite(conn) => sqlx::query_as::<_, Receipt>(
             "SELECT id, operation_kind, request_digest, plan_id, context_digest, result_summary
@@ -97,8 +104,8 @@ pub(crate) async fn replay(
     let Some((id, operation, digest, plan, context, summary)) = found else {
         return Ok(None);
     };
-    let summary: Value = serde_json::from_str(&summary)
-        .map_err(|_| FtError::internal("storage_decode_failed"))?;
+    let summary: Value =
+        serde_json::from_str(&summary).map_err(|_| FtError::internal("storage_decode_failed"))?;
     match request {
         Replay::Account(kind, expected) if operation != kind || digest != expected => {
             Err(FtError::conflict("mutation_idempotency_conflict"))
@@ -118,10 +125,16 @@ pub(crate) async fn replay(
             }
             Ok(Some(summary))
         }
-        Replay::Lookup if (operation == "mutation" && plan.as_deref().is_some_and(crate::cash_page::draft::ours))
-            || (operation == "save_draft" && plan.is_none()) => {
-            if summary["receipt_id"] != id || summary["plan_id"].as_str() != plan.as_deref()
-                || summary["operation_kind"] != operation || summary["committed"] != true {
+        Replay::Lookup
+            if (operation == "mutation"
+                && plan.as_deref().is_some_and(crate::cash_page::draft::ours))
+                || (operation == "save_draft" && plan.is_none()) =>
+        {
+            if summary["receipt_id"] != id
+                || summary["plan_id"].as_str() != plan.as_deref()
+                || summary["operation_kind"] != operation
+                || summary["committed"] != true
+            {
                 return Err(FtError::internal("storage_decode_failed"));
             }
             Ok(Some(summary))
@@ -140,9 +153,11 @@ pub(crate) async fn replay(
             Err(FtError::conflict("mutation_idempotency_conflict"))
         }
         Replay::Lookup | Replay::Creation(_, _) => {
-            let receipt: ft_contracts::cash_ledger::CashCreationReceipt = serde_json::from_value(summary)
-                .map_err(|_| FtError::internal("storage_decode_failed"))?;
-            if receipt.receipt_id != id || receipt.operation_kind != operation || !receipt.committed {
+            let receipt: ft_contracts::cash_ledger::CashCreationReceipt =
+                serde_json::from_value(summary)
+                    .map_err(|_| FtError::internal("storage_decode_failed"))?;
+            if receipt.receipt_id != id || receipt.operation_kind != operation || !receipt.committed
+            {
                 return Err(FtError::internal("storage_decode_failed"));
             }
             Ok(Some(json!(receipt)))
@@ -177,7 +192,9 @@ pub(crate) async fn replay(
             })))
         }
         // 按批次确认时，已占用的键排除了本次写入。在线查收据时不能推断整个计划的状态。
-        Replay::Import(batch) if operation != "import_confirm" || plan.as_deref() != Some(batch) => {
+        Replay::Import(batch)
+            if operation != "import_confirm" || plan.as_deref() != Some(batch) =>
+        {
             Err(FtError::conflict("mutation_idempotency_conflict")
                 .with_details(json!({"commit_state":"not_committed"})))
         }
@@ -215,7 +232,9 @@ pub async fn replay_by_context(
     }
     let summary: Value = serde_json::from_str(&summary_text)
         .map_err(|_| FtError::internal("storage_decode_failed"))?;
-    Ok(Some(json!({ "receipt_id": receipt_id, "result_summary": summary, "replayed": true })))
+    Ok(Some(
+        json!({ "receipt_id": receipt_id, "result_summary": summary, "replayed": true }),
+    ))
 }
 
 pub(crate) fn storage(error: sqlx::Error) -> FtError {

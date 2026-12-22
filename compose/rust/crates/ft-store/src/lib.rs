@@ -12,8 +12,8 @@ use std::str::FromStr;
 
 use ft_core::error::{FtError, FtResult};
 use ft_core::money::Dialect;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::postgres::PgPoolOptions;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{PgPool, SqlitePool};
 
 pub use sqlx::Row;
@@ -45,7 +45,9 @@ impl Db {
                 // 否则同一行在不同会话时区下会被解释成不同的绝对时刻。
                 .after_connect(|connection, _| {
                     Box::pin(async move {
-                        sqlx::query("SET TIME ZONE 'UTC'").execute(connection).await?;
+                        sqlx::query("SET TIME ZONE 'UTC'")
+                            .execute(connection)
+                            .await?;
                         Ok(())
                     })
                 })
@@ -71,12 +73,16 @@ impl Db {
 
     pub async fn ping(&self) -> FtResult<()> {
         match self {
-            Db::Sqlite(pool) => {
-                sqlx::query("SELECT 1").execute(pool).await.map(|_| ()).map_err(|_| FtError::new(503, "storage_unavailable"))
-            }
-            Db::Postgres(pool) => {
-                sqlx::query("SELECT 1").execute(pool).await.map(|_| ()).map_err(|_| FtError::new(503, "storage_unavailable"))
-            }
+            Db::Sqlite(pool) => sqlx::query("SELECT 1")
+                .execute(pool)
+                .await
+                .map(|_| ())
+                .map_err(|_| FtError::new(503, "storage_unavailable")),
+            Db::Postgres(pool) => sqlx::query("SELECT 1")
+                .execute(pool)
+                .await
+                .map(|_| ())
+                .map_err(|_| FtError::new(503, "storage_unavailable")),
         }
     }
 }

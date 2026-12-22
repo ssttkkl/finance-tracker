@@ -1,7 +1,7 @@
 pub(crate) mod association;
 mod catalog;
-pub(crate) mod draft;
 pub(crate) mod category_write;
+pub(crate) mod draft;
 pub(crate) use catalog::{account_list, cash_catalog};
 mod evidence;
 pub(crate) use evidence::{cash_evidence, funding_evidence};
@@ -56,9 +56,10 @@ pub(super) async fn cash_members(
     let (mut tx, version) = access.begin_read(&state).await?;
     let data = Snapshot::load(&mut tx, &access.workspace).await?;
     tx.commit().await?;
-    let result = crate::diagnostics::blocking(move || data.current_members(&body.projection_id, version))
-        .await
-        .map_err(|_| snapshot::incomplete())??;
+    let result =
+        crate::diagnostics::blocking(move || data.current_members(&body.projection_id, version))
+            .await
+            .map_err(|_| snapshot::incomplete())??;
     access.recheck_read(&state).await?;
     Ok(Json(result))
 }
