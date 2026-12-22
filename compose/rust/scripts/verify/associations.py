@@ -1146,6 +1146,27 @@ with tempfile.TemporaryDirectory() as temp:
     refund_order("微信同号不同昵称", "WH1,OH1", "WH2,OH1", "RH1,OH1", "晚:draft", sources=("乙", "甲"))
     refund_order("微信多证", "WF1,OF1", "WF2,RF1", "RF1,OF1", "晚:draft")
 
+    # 找原订单时不能先按金额排除同号的其他消费或退款。
+    def ambiguous_order(label, direction, separate, other_account=False):
+        paid = f"2026-06-13 10:00:00,商户消费,{label},买,支出,100,零钱,已支付,{label}-paid,{label},"
+        returned = f"2026-06-15 10:00:00,退款,{label},退,收入,100,零钱,退款成功,{label}-refund,{label},"
+        if direction == "expense":
+            second = f"2026-06-13 09:00:00,商户消费,{label},买,支出,30,零钱,已支付,{label}-extra,{label},"
+        else:
+            second = f"2026-06-14 09:00:00,退款,{label},退,收入,30,零钱,退款成功,{label}-extra,{label},"
+        if separate:
+            import_rows(label+"-first", [second], card if other_account else account)
+        import_rows(label, [paid, returned] if separate else [paid, second, returned], account)
+        confirmed = sql(f"""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+            ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id
+            WHERE t.counterparty='{label}' AND r.active AND r.state='confirmed'""")
+        assert confirmed == ("1" if other_account else "0"), (label,confirmed)
+
+    ambiguous_order("消费重号", "expense", False)
+    ambiguous_order("退款重号", "refund", False)
+    ambiguous_order("另批消费重号", "expense", True)
+    ambiguous_order("另批退款重号", "refund", True)
+
     # 退回不按同名或金额猜测。双方都引用相同商户单号并不代表原交易编号相同。
     def transfer_return(label, sent, received, date, matched):
         import_rows(label, [
@@ -1206,6 +1227,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert sql("SELECT count(*) FROM cash_transactions WHERE counterparty LIKE '用例转账%' AND record_type='transfer_out'")=="4"
     assert sql("SELECT count(*) FROM cash_transactions WHERE counterparty='用例充值' AND record_type='consumption' AND amount='-29'")=="1"
     sql(f"UPDATE accounts SET active=true WHERE id={card}")
+    ambiguous_order("其他账户同号", "refund", True, other_account=True)
     import_rows("other-account",["2026-07-02 08:00:00,退款,用例戊,文具,收入,37,银行卡,退款成功,CS10,M10,"],card)
     def auto_count():
         return sql("""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t

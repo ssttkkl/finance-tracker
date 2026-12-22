@@ -1,4 +1,4 @@
-//! 同一账户、金额和币种内，先找两端都唯一的订单对应。
+//! 按账户、币种和退回类型查找唯一订单，再检查金额。
 use super::{Index, Side, REFUND_WINDOW, RETURN_WINDOW};
 use ft_import::identity::valid_provider_id;
 use serde_json::Value;
@@ -108,7 +108,32 @@ impl Recent {
     }
 }
 
-type Bucket = BTreeMap<Position, Side>;
+// 金额不属于订单身份。同号的其他消费或退款即使金额不同，也会影响唯一性。
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Scope {
+    account: Option<i64>,
+    currency: String,
+    reversal: bool,
+}
+
+impl From<&super::Key> for Scope {
+    fn from(key: &super::Key) -> Self {
+        Self {
+            account: key.account,
+            currency: key.currency.clone(),
+            reversal: key.reversal,
+        }
+    }
+}
+
+type Bucket<'a> = BTreeMap<Position, &'a Side>;
+
+#[derive(Default)]
+struct Orders<'a> {
+    expenses: Bucket<'a>,
+    refunds: Bucket<'a>,
+}
+
 type Lookup<'a> = BTreeMap<Reference<'a>, Recent>;
 
 fn unique(side: &Side, peers: &Lookup<'_>) -> Option<Position> {
@@ -149,7 +174,9 @@ fn match_orders(
             }
         }
         if let Some(expense) = unique(side, &orders) {
-            candidates.insert(*refund, expense);
+            if expenses[&expense].part.amount.magnitude() == side.part.amount {
+                candidates.insert(*refund, expense);
+            }
         }
     }
     if candidates.is_empty() {
@@ -186,14 +213,19 @@ fn match_orders(
 
 pub(super) fn preferred(index: &Index) -> BTreeMap<i64, Position> {
     let mut pairs = BTreeMap::new();
-    for (key, expenses) in index {
-        if !key.negative || expenses.is_empty() {
-            continue;
-        }
-        let mut opposite = key.clone();
-        opposite.negative = false;
-        if let Some(refunds) = index.get(&opposite).filter(|rows| !rows.is_empty()) {
-            match_orders(expenses, refunds, key.reversal, &mut pairs);
+    let mut scopes = BTreeMap::<Scope, Orders>::new();
+    for (key, rows) in index {
+        let group = scopes.entry(Scope::from(key)).or_default();
+        let bucket = if key.negative {
+            &mut group.expenses
+        } else {
+            &mut group.refunds
+        };
+        bucket.extend(rows.iter().map(|(&position, side)| (position, side)));
+    }
+    for (scope, group) in scopes {
+        if !group.expenses.is_empty() && !group.refunds.is_empty() {
+            match_orders(&group.expenses, &group.refunds, scope.reversal, &mut pairs);
         }
     }
     pairs
@@ -235,21 +267,24 @@ mod tests {
 
     #[test]
     fn many_unmatched_prefixes_do_not_displace_an_order() {
-        let expenses = Bucket::from([side(1, "purchase", "-26")]);
-        let mut refunds = Bucket::from([side(2, "purchase_1", "26")]);
+        let mut index = Index::new();
+        let insert = |index: &mut Index, (position, side): (Position, Side)| {
+            index
+                .entry(side.key().unwrap())
+                .or_default()
+                .insert(position, side);
+        };
+        insert(&mut index, side(1, "purchase", "-26"));
+        insert(&mut index, side(2, "purchase_1", "26"));
         let suffix = "_".repeat(500);
         for i in 3..1003 {
-            let (position, row) = side(i, &format!("{i}{suffix}1"), "26");
-            refunds.insert(position, row);
+            insert(&mut index, side(i, &format!("{i}{suffix}1"), "26"));
         }
-        let mut pairs = BTreeMap::new();
-        match_orders(&expenses, &refunds, false, &mut pairs);
+        let pairs = preferred(&index);
         assert_eq!(pairs.len(), 2);
         assert_eq!(pairs[&1].1, 2);
-        let (position, other) = side(1003, "purchase*2", "26");
-        refunds.insert(position, other);
-        pairs.clear();
-        match_orders(&expenses, &refunds, false, &mut pairs);
+        insert(&mut index, side(1003, "purchase*2", "26"));
+        let pairs = preferred(&index);
         assert!(pairs.is_empty());
     }
 }

@@ -26,6 +26,14 @@
 - [x] 6. 验证。2026-12-22 15:05 CST，HEAD 和基线 4d0d1b044 加本步暂存，隔离副本。cargo build --locked --offline -p ft-server -p ft-cli，cargo test --workspace --locked --offline 242 通过，投资专用 1 忽略。SQLite、PostgreSQL 18 临时专库执行 scripts/verify/{associations,cash-page}.py（含 CLI、跨月、PDF、分页、重放、回滚），scripts/verify/run-all.sh --pg 共 26 组通过。14 份固定脱敏样本 7897 行，新增两组红包退回均已按原始列检查，167 组关联全部命中。test_statement_diff.py 12 通过，real-vs-desensitized.py 仓库外临时目录 1 20261214 --pg，两库各 1 轮、14 份本机只读账单与重新生成的样本两侧各 7897 行、168 组关联、15 张收据、版本 18，逐项一致，临时数据已清理。固定样本未保留支付宝原单前缀。OpenSpec --all --strict 43 通过，变更文件 rustfmt 和 diff 检查通过。全工作区 clippy -D warnings 仍有暂停的投资代码 4 处，见 cash/investment.rs、finance.rs、legacy.rs。
 - [x] 7. 收尾。同步主规格、导入 delta、基线、功能地图、CLI 和测试说明。原订单唯一及微信原路退回为业务规则，无新增通用规则或部署配置。应用与服务一起回退并重新预览，不重写已保存决定。检查关联数和收据回放，不部署。
 
+## 跨金额检查原订单唯一性
+
+- [x] 1–3. C 类财务修复。按交易关联规格的唯一性与剩余额度要求，先用实际 CLI 复现同一商户单号有另一笔不同金额消费或退款时的误抵扣，再改订单索引。检查同批、跨批、不同账户、转账退回与性能。部分退款的建议另行验证。
+- [x] 4. CLI 先复现同单多笔消费时仍有一条自动确认。按账户、币种和退回类型归集候选，双向按编号和时间检查唯一性，等额独立验证。同批和跨批都排除误抵扣。
+- [x] 5. 独立 5a 复核财务风险、工程边界、索引、来源和时间窗口。修复独立提交不依赖的在途同笔支付扫描遗漏，并在相应步骤补回归。独立五文件差异无阻断。仅调整内部发现逻辑，无契约或 UI 变化，5b 不适用。
+- [x] 6. 2026-12-22 16:44 CST，HEAD 与基线 68c2af010 加本步，在隔离副本执行 cargo build --locked --offline -p ft-server -p ft-cli、cargo test --offline --locked -p ft-server relation:: 三项，scripts/verify/associations.py 通过 SQLite 和 PostgreSQL 18 专用测试库。覆盖真实 CLI 确认、收支与重复关系、同号不同账户和退回边界。500 笔同商户同向约 238、313 ms。独立差异及含在途改动的双库回归均通过。变更文件 rustfmt、OpenSpec 与 git diff --check 通过。
+- [x] 7. 沿用交易关联主规格的唯一性要求，功能地图、README、CLI、配置和词表无需改动，未新增通用规则。回退服务时重做未确认预览，不改既有账本。
+
 ## 同笔支付在平台与银行重复出现
 
 - [x] 1. 思考。2026-12-22 14:33 CST，HEAD 和基线 0968bba93。SQLite 与 PostgreSQL 18 专用临时库分别按两种顺序运行 ft import run，再用 ft cash summary --timezone Asia/Shanghai --json 查询。同一张卡的微信和建行账单各有茶馆 28 元消费，时间相同。第一份导入后支出 28 元，第二份导入后支出 56 元。两笔均为正式，未生成同笔支付关联。现有 associations.py 的 seed_joint 直接构造建议，只能验证其后的操作。

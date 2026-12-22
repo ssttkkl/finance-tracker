@@ -344,6 +344,7 @@ async fn scan(
         WorkspaceTx::Sqlite(_) => "t.occurred_at BETWEEN $3 AND $4",
         WorkspaceTx::Postgres(_) => "t.occurred_at BETWEEN $3::timestamptz AND $4::timestamptz",
     };
+    let scopes: std::collections::BTreeSet<_> = index.keys().map(orders::Scope::from).collect();
     let sql = format!(
         "{} AND t.id>$2 AND {range} ORDER BY t.id LIMIT 512",
         eligible(tx, 5)
@@ -380,8 +381,11 @@ async fn scan(
             let Some(key) = side.key() else { continue };
             if key.kind == Kind::TransferPair {
                 transfers.track(side, false);
-            } else if let Some(bucket) = index.get_mut(&key) {
-                bucket.insert((side.occurred.micros(), last), side);
+            } else if scopes.contains(&orders::Scope::from(&key)) {
+                index
+                    .entry(key)
+                    .or_default()
+                    .insert((side.occurred.micros(), last), side);
             }
         }
         if done {
