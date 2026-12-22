@@ -117,6 +117,13 @@ def capture_response(name, **values):
 def deny_during_read(table, read):
     import hashlib
     digest = hashlib.sha256(token.encode()).hexdigest()
+    error = change_during_read(table, read,
+        f"UPDATE user_sessions SET active_workspace_id=NULL WHERE token_digest='{digest}'",
+        f"UPDATE user_sessions SET active_workspace_id='{workspace}' WHERE token_digest='{digest}'")
+    assert error["error"]["code"] == "workspace_access_denied"
+
+
+def change_during_read(table, read, change, restore):
     with subprocess.Popen(["psql","-XAtq","-v","ON_ERROR_STOP=1",url],stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE,text=True) as writer, ThreadPoolExecutor(1) as pool:
         writer.stdin.write(f"BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE; SELECT 1;\n")
@@ -130,14 +137,14 @@ def deny_during_read(table, read):
                 time.sleep(0.02)
             else:
                 raise AssertionError("未等到账本读取")
-            assert sql(f"UPDATE user_sessions SET active_workspace_id=NULL WHERE token_digest='{digest}' RETURNING 1")=="1"
+            assert sql(change + " RETURNING 1") == "1"
             writer.stdin.write("COMMIT;\n")
             writer.stdin.close()
-            assert racing.result()["error"]["code"]=="workspace_access_denied"
+            return racing.result()
         finally:
             if not writer.stdin.closed:
                 writer.stdin.close()
-            sql(f"UPDATE user_sessions SET active_workspace_id='{workspace}' WHERE token_digest='{digest}'")
+            sql(restore)
 
 
 def members(projection, status=200, scope=True, path="members", capture=None):
@@ -248,6 +255,20 @@ with tempfile.TemporaryDirectory() as temp:
         for level in range(5,0,-1):
             sql(f"DELETE FROM cash_categories WHERE depth={level} AND workspace_id='{workspace}' AND id LIKE 'perf-%'")
     assert [a["id"] for a in first_catalog["accounts"]] == [int(account)]
+    account_path = f"accounts/by-id/{account}"
+    if pg:
+        for path in (account_path+"?view=cash", account_path+"?view=cash-details",
+                     "accounts?view=cash", "accounts", account_path):
+            deny_during_read("accounts", lambda: catalog(403, path=path))
+        for view in ("cash", "cash-details"):
+            response = change_during_read("accounts", lambda: catalog(409, path=account_path+"?view="+view),
+                f"UPDATE workspace_memberships SET role='viewer' WHERE workspace_id='{workspace}'",
+                f"UPDATE workspace_memberships SET role='admin' WHERE workspace_id='{workspace}'")
+            assert response["error"]["code"] == "workspace_conflict"
+    for path in (account_path, "accounts"):
+        for query in ("view=typo", "view=", "view=cash&view=cash", "view=wrong&view=cash"):
+            assert catalog(400, path=path+"?"+query)["error"]["code"] == "invalid_filter"
+    print("账户列表、详情与余额查询边界通过")
     options = first_catalog["options"]
     try:
         for role in ("viewer","editor","admin"):

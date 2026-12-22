@@ -5,7 +5,8 @@ use crate::{
     workspace_access::{WorkspaceAccess, WorkspaceTx},
 };
 use ft_contracts::cash_ledger::{
-    CashAccountPatch, CreateCashAccount, CurrencyRequirements, DeleteCashAccount, UpdateCashAccount,
+    CashAccountCapabilities, CashAccountPatch, CashAccountView, CreateCashAccount,
+    CurrencyRequirements, DeleteCashAccount, UpdateCashAccount,
 };
 use ft_core::{json::canonical_digest, FtError, FtResult, LedgerTime};
 use serde_json::{json, Value};
@@ -63,14 +64,34 @@ pub(crate) fn invalid() -> FtError {
         .with_details(json!({"commit_state":"not_committed"}))
 }
 
-pub async fn read(state: &AppState, access: &WorkspaceAccess, id: i64) -> FtResult<Value> {
+async fn finish_read(
+    tx: WorkspaceTx,
+    state: &AppState,
+    access: &WorkspaceAccess,
+    can_write: bool,
+) -> FtResult<()> {
+    tx.commit().await?;
+    let (check, _, writable) = access.begin_read_with_role(state).await?;
+    check.commit().await?;
+    if can_write != writable {
+        return Err(FtError::conflict("workspace_conflict"));
+    }
+    Ok(())
+}
+
+pub async fn read(state: &AppState, access: &WorkspaceAccess, id: i64) -> FtResult<CashAccountView> {
     let (mut tx, _, can_write) = access.begin_read_with_role(state).await?;
     let result = current(&mut tx, &access.workspace, id, can_write).await?;
-    tx.commit().await?;
+    finish_read(tx, state, access, can_write).await?;
     Ok(result)
 }
 
-async fn current(tx: &mut WorkspaceTx, w: &str, id: i64, can_write: bool) -> FtResult<Value> {
+async fn current(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    id: i64,
+    can_write: bool,
+) -> FtResult<CashAccountView> {
     const SQL: &str = "SELECT name,type,active,CAST(currencies AS TEXT),CAST(revision AS BIGINT)
         FROM accounts WHERE workspace_id=$1 AND id=$2 AND type IN ('cash','loan','lend')";
     type Account = (String, String, bool, Option<String>, i64);
@@ -92,10 +113,19 @@ async fn current(tx: &mut WorkspaceTx, w: &str, id: i64, can_write: bool) -> FtR
     let currencies: Vec<String> = serde_json::from_str(raw.as_deref().unwrap_or("[]"))
         .map_err(|_| FtError::internal("storage_decode_failed"))?;
     let can_delete = can_write && !active && catalog::account_usage(tx, w, id).await? == (0, false);
-    Ok(
-        json!({"account_id":id.to_string(),"name":name,"type":kind,"active":active,"currencies":currencies,
-        "account_revision":revision,"deleted":false,"capabilities":{"can_update":can_write,"can_delete":can_delete}}),
-    )
+    Ok(CashAccountView {
+        account_id: id.to_string(),
+        name,
+        r#type: kind,
+        active,
+        currencies,
+        account_revision: revision,
+        deleted: false,
+        capabilities: CashAccountCapabilities {
+            can_update: can_write,
+            can_delete,
+        },
+    })
 }
 
 pub async fn create(
@@ -254,13 +284,12 @@ pub async fn edit(
             .map_err(storage)?;
     }
     let mut account = current(&mut tx, w, id, true).await.map_err(refused)?;
-    if account["account_revision"] != revision {
+    if account.account_revision != revision {
         return Err(refused(FtError::conflict("account_changed")));
     }
     if let Some(mut patch) = patch {
         if append {
-            let mut current: Vec<String> = serde_json::from_value(account["currencies"].clone())
-                .map_err(|_| FtError::internal("storage_decode_failed"))?;
+            let mut current = account.currencies;
             for code in patch.currencies.take().ok_or_else(invalid)? {
                 if !current.contains(&code) {
                     current.push(code);
@@ -283,12 +312,15 @@ pub async fn edit(
         .map_err(refused)?;
         account = current(&mut tx, w, id, true).await?;
     } else {
-        catalog::remove_account(&mut tx, w, id, account["active"] == true)
+        catalog::remove_account(&mut tx, w, id, account.active)
             .await
             .map_err(refused)?;
-        account["deleted"] = json!(true);
-        account["account_revision"] = json!(revision + 1);
-        account["capabilities"] = json!({"can_update":false,"can_delete":false});
+        account.deleted = true;
+        account.account_revision = revision + 1;
+        account.capabilities = CashAccountCapabilities {
+            can_update: false,
+            can_delete: false,
+        };
     }
     save(tx, access, key, &digest, kind, account).await
 }
@@ -299,11 +331,12 @@ async fn save(
     key: &str,
     digest: &str,
     kind: &str,
-    mut account: Value,
+    account: CashAccountView,
 ) -> FtResult<Value> {
     let w = &access.workspace;
     let user = &access.user_id;
     let receipt_id = uuid::Uuid::new_v4().to_string();
+    let mut account = json!(account);
     account["receipt_id"] = json!(receipt_id);
     account["committed"] = json!(true);
     let now = LedgerTime::now().wire_text();

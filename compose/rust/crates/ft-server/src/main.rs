@@ -724,33 +724,47 @@ fn cors(origins: &[axum::http::HeaderValue]) -> CorsLayer {
 
 // ---- 账户、关联候选、分类和账本选项 ----
 
-async fn legacy_accounts(
-    State(state): State<AppState>,
-    access: WorkspaceAccess,
-    Query(query): Query<HashMap<String, String>>,
-) -> ApiResult<Value> {
-    if let Some(view) = query.get("view") {
-        let items = cash_page::account_list(&state, &access, view).await?;
-        return Ok(Json(json!({ "items": items })));
-    }
-    let active_only = query.get("active").map(|value| value == "true" || value == "1").unwrap_or(false);
-    Ok(Json(legacy::list_accounts(&state, &access.workspace, active_only).await?))
+#[derive(serde::Deserialize)]
+struct AccountQuery {
+    view: Option<String>,
+    active: Option<String>,
 }
 
-async fn legacy_account(
+async fn list_accounts(
+    State(state): State<AppState>,
+    access: WorkspaceAccess,
+    query: Result<Query<AccountQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<Value> {
+    let Query(query) = query.map_err(|_| FtError::bad_request("invalid_filter"))?;
+    if let Some(view) = query.view {
+        let items = cash_page::account_list(&state, &access, &view).await?;
+        return Ok(Json(json!({ "items": items })));
+    }
+    let active_only = matches!(query.active.as_deref(), Some("true" | "1"));
+    let result = legacy::list_accounts(&state, &access.workspace, active_only).await?;
+    access.recheck_read(&state).await?;
+    Ok(Json(result))
+}
+
+async fn get_account(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(account_id): Path<String>,
-    Query(query): Query<HashMap<String,String>>,
+    query: Result<Query<AccountQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<Value> {
-    let id = account_id.parse().map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
-    if query.get("view").is_some_and(|v| v == "cash-details") {
-        return Ok(Json(serde_json::json!(account::details(&state, &access, id).await?)));
-    }
-    if query.get("view").is_some_and(|v| v == "cash") {
-        return Ok(Json(account::read(&state, &access, id).await?));
-    }
-    Ok(Json(legacy::get_account(&state, &access.workspace, id).await?))
+    let Query(query) = query.map_err(|_| FtError::bad_request("invalid_filter"))?;
+    let id = account_id.parse().map_err(|_| FtError::not_found("account_not_found"))?;
+    let result = match query.view.as_deref() {
+        Some("cash-details") => json!(account::details(&state, &access, id).await?),
+        Some("cash") => json!(account::read(&state, &access, id).await?),
+        Some(_) => return Err(FtError::bad_request("invalid_filter").into()),
+        None => {
+            let result = legacy::get_account(&state, &access.workspace, id).await?;
+            access.recheck_read(&state).await?;
+            result
+        }
+    };
+    Ok(Json(result))
 }
 
 async fn legacy_association_targets(
@@ -1173,7 +1187,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/portfolio/summary", get(portfolio_summary))
         .route("/api/v1/ledger-assistant/inference", get(assistant_policy).post(assistant_inference))
         .route("/api/v1/ledger/pages", get(ledger_pages))
-        .route("/api/v1/accounts", get(legacy_accounts))
+        .route("/api/v1/accounts", get(list_accounts))
         .route("/api/v1/cash-records/{transaction_id}/association-targets", get(legacy_association_targets))
         .route("/api/v1/cash-categories", get(legacy_cash_categories))
         .route("/api/v1/cash-categories/{category_id}/deletion-impact", get(legacy_category_impact))
@@ -1187,7 +1201,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan", get(cash_edit_context_plan))
         .route("/api/v1/cash-mutations/receipts/by-key", get(receipt_by_key))
         .route("/openapi.json", get(openapi_document))
-        .route("/api/v1/accounts/by-id/{account_id}", get(legacy_account).patch(patch_account).delete(delete_account))
+        .route("/api/v1/accounts/by-id/{account_id}", get(get_account).patch(patch_account).delete(delete_account))
         .route("/api/v1/cash-categories/{category_id}/reorder", post(legacy_reorder_category))
         .route("/api/v1/cash-records/{transaction_id}/draft", patch(save_cash_draft))
         .route("/api/v1/cash-records/commands", post(manual_cash_command))

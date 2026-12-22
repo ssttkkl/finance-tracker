@@ -1179,7 +1179,7 @@
    "kind": "http",
    "method": "GET",
    "path": "/api/v1/accounts",
-   "handler": "legacy_accounts"
+   "handler": "list_accounts"
   },
   {
    "kind": "http",
@@ -1197,7 +1197,7 @@
    "kind": "http",
    "method": "GET",
    "path": "/api/v1/accounts/by-id/{account_id}",
-   "handler": "legacy_account"
+   "handler": "get_account"
   },
   {
    "kind": "http",
@@ -2311,7 +2311,7 @@
    {
     "method": "GET",
     "path": "/api/v1/accounts",
-    "handler": "legacy_accounts"
+    "handler": "list_accounts"
    },
    {
     "method": "POST",
@@ -2326,7 +2326,7 @@
    {
     "method": "GET",
     "path": "/api/v1/accounts/by-id/{account_id}",
-    "handler": "legacy_account"
+    "handler": "get_account"
    },
    {
     "method": "PATCH",

@@ -1,5 +1,5 @@
 use super::*;
-use ft_contracts::cash_ledger::{CashAccountBalance, CashAccountDetails, CashAccountView};
+use ft_contracts::cash_ledger::{CashAccountBalance, CashAccountDetails};
 use ft_core::cash::Amount;
 use futures_util::TryStreamExt;
 use std::collections::BTreeMap;
@@ -31,9 +31,7 @@ pub async fn details(
     id: i64,
 ) -> FtResult<CashAccountDetails> {
     let (mut tx, _, can_write) = access.begin_read_with_role(state).await?;
-    let account: CashAccountView =
-        serde_json::from_value(current(&mut tx, &access.workspace, id, can_write).await?)
-            .map_err(|_| FtError::internal("storage_decode_failed"))?;
+    let account = current(&mut tx, &access.workspace, id, can_write).await?;
     let mut totals = BTreeMap::<String, Amount>::new();
     macro_rules! accumulate {
         ($db:expr) => {{
@@ -50,12 +48,7 @@ pub async fn details(
         WorkspaceTx::Sqlite(db) => accumulate!(db),
         WorkspaceTx::Postgres(db) => accumulate!(db),
     }
-    tx.commit().await?;
-    let (check, _, writable) = access.begin_read_with_role(state).await?;
-    check.commit().await?;
-    if can_write != writable {
-        return Err(FtError::conflict("workspace_conflict"));
-    }
+    finish_read(tx, state, access, can_write).await?;
     let balances = totals
         .into_iter()
         .map(|(currency, amount)| CashAccountBalance {
