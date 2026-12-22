@@ -159,28 +159,53 @@ class AccessViewModel(
 
     private suspend fun resolveSession(initial: Session, requestedWorkspaceId: String?, request: Long) {
         if (request != actionRevision) return
-        var selected = initial
-        var errorCode: String? = null
-        val workspaceToRestore = workspaceSelectionToRestore(initial, requestedWorkspaceId)
-        if (workspaceToRestore != null) {
+        val target = workspaceSelectionToRestore(initial, requestedWorkspaceId)
+        val state = if (target == null) {
+            entryState(initial, request)
+        } else {
             try {
-                selected = repository.selectWorkspace(workspaceToRestore)
+                entryState(repository.selectWorkspace(target), request)
             } catch (cause: CancellationException) {
                 throw cause
-            } catch (cause: Throwable) {
+            } catch (cause: Exception) {
+                if (request != actionRevision) return
                 cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.AUTHENTICATION, DiagnosticAction.SELECT_WORKSPACE)
-                errorCode = cause.safeErrorCode()
+                if (cause is DomainFailure && cause.status == 401) throw cause
+                if (target == requestedWorkspaceId && cause is DomainFailure &&
+                    cause.status == 403 && cause.code == "workspace_access_denied"
+                ) {
+                    restoreAfterDeniedLink(initial, request)
+                } else {
+                    entryState(initial, request, cause.safeErrorCode())
+                }
             }
         }
-        if (request != actionRevision) return
-        val authenticated = selected.activeWorkspaceId != null && errorCode == null
-        mutableState.value = AccessUiState(
-            status = if (authenticated) AccessStatus.AUTHENTICATED else AccessStatus.WORKSPACE,
-            session = selected,
-            sessionRevision = request,
-            errorCode = errorCode,
-        )
+        if (request == actionRevision) mutableState.value = state
     }
+
+    private suspend fun restoreAfterDeniedLink(initial: Session, request: Long): AccessUiState {
+        // 选择工作区前已关闭原会话，必须按最新权限重新打开。
+        val refreshed = try {
+            repository.session()
+        } catch (cause: CancellationException) {
+            throw cause
+        } catch (cause: Exception) {
+            if (cause is DomainFailure && cause.status == 401) throw cause
+            cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.AUTHENTICATION, DiagnosticAction.RESTORE_SESSION)
+            return entryState(initial, request, cause.safeErrorCode())
+        }
+        return entryState(refreshed, request, if (refreshed.hasActiveWorkspace) null else "workspace_access_denied")
+    }
+
+    private val Session.hasActiveWorkspace: Boolean
+        get() = workspaces.any { it.id == activeWorkspaceId }
+
+    private fun entryState(session: Session, request: Long, errorCode: String? = null) = AccessUiState(
+        status = if (errorCode == null && session.hasActiveWorkspace) AccessStatus.AUTHENTICATED else AccessStatus.WORKSPACE,
+        session = session,
+        sessionRevision = request,
+        errorCode = errorCode,
+    )
 
     private fun launchBusy(action: DiagnosticAction, operation: suspend (Long) -> Unit) {
         val request = ++actionRevision
@@ -192,7 +217,13 @@ class AccessViewModel(
                 throw cause
             } catch (cause: Throwable) {
                 cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.AUTHENTICATION, action)
-                if (request == actionRevision) mutableState.value = mutableState.value.copy(errorCode = cause.safeErrorCode())
+                if (request == actionRevision) {
+                    mutableState.value = if (cause is DomainFailure && cause.status == 401) {
+                        AccessUiState(status = AccessStatus.SIGNED_OUT, errorCode = cause.safeErrorCode())
+                    } else {
+                        mutableState.value.copy(errorCode = cause.safeErrorCode())
+                    }
+                }
             } finally {
                 if (request == actionRevision) mutableState.value = mutableState.value.copy(busy = false)
             }

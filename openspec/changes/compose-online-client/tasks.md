@@ -188,6 +188,16 @@
 - [x] 6. 浏览器。Chromium 151 在 http://127.0.0.1:29828/ 检查 320 至 1440 宽布局。390×900 验证密码过长不提交、不一致时定位后键盘直接修正、预期 409 和修改邮箱清除旧错误、成功注册不发送确认密码。截图 pairqa.mmPMQ 下 register-validation-390.png、already-registered.png。首次字体回退加载时截图可能缺字，稳定布局后显示正常。
 - [x] 7. 收尾。用户确认保留重复注册提示，已更新认证规格和功能地图，无新通用规则。无新增权限、命令、持久化或部署配置。可回退表单和本地校验，保留服务端认证边界。
 
+## 恢复工作区
+
+- [x] 1. 思考。C 类。workspace-entry 要求拒绝目标后回到有权访问的当前工作区。选择前旧会话已关闭，原入口停在工作区列表。
+- [x] 2. 计划。只在指定链接的选择被明确拒绝时重新读会话。沿用现有账本、访问错误和登录页。无新增路由、权限或后端变更。
+- [x] 3. 拆分。未修复版本的访问模型在被拒后自动返回、重读失败后重试两例失败。补无可用工作区、登录失效和迟到响应，验证只读身份、URL 和账本请求。
+- [x] 4. 构建。Web 指定工作区选择返回 workspace_access_denied 后重读会话，恢复并校验当前工作区。共享访问模型按操作序号发布结果，401 清除已失效的入口状态，断网保留重试。原生端共用身份失效处理，不增加 URL 路由。
+- [x] 5. 审查。独立 5a 工程、安全、范围和最终差异，5b 防劣化、契约、UI 复用和独立设计复核无阻断。采纳刷新后工作区改变和成员移除测试，等目录与分页请求后一起检查工作区 ID。复用现有会话和页面。Hallmark audit 复查只读和可写账本入口，无新增组件、提示或排版变化。
+- [x] 6. 验证。2026-12-22 13:09 CST，HEAD 及比较基线 286d2730e 加本步暂存。离线 Gradle :shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDistribution、:shared:testAndroidHostTest 非投资 905 项、:client-operations:jvmTest 35 项通过。iOS 直连同版 SQLCipher 的 :shared:compileKotlinIosArm64、:shared:iosSimulatorArm64Test 访问、会话、收支、导入 464 项通过。标准 Xcode 环境限制同上，未做设备交互。Chromium 在 http://127.0.0.1:29828 的注册、登录、创建校验、只读链接、在线记账恢复及临时 Rust SQLite 双用户会话共 6 项通过。1440×1050 打开另一用户的工作区，403 后只读取当前账本。本机 tmp.gEq7ci3vpJ/wrestore.LxMa2 有 viewer.png 和 current.png。29831 加强请求断言后只读链接重复 3 次通过，无异常控制台或网络失败。node --test compose/tools/*.node-test.mjs 7 项、online-client.py、openspec validate --all --strict 43 项、git diff --check 通过。未修改服务端或存储合同，无需数据库矩阵。
+- [x] 7. 收尾。用户确认链接被拒后自动回到可访问的当前工作区，无可用工作区时显示可操作错误。沿用 workspace-entry 要求，已更新总览和工作区功能地图，无新增通用规则、术语、命令或配置。可单独回退访问模型与测试，无需回滚数据。未归档整体迁移，未部署。
+
 ## 在线预览区分关联建议和流水草稿
 
 - [x] 1. 思考。B 类。三端使用同一在线预览，缺少关联详情，待确认数量与待补流水草稿混用。遵循 statement-import 和 transaction-relations 的只读预览。

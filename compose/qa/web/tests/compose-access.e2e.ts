@@ -510,7 +510,7 @@ test("Compose 工作区名称校验写入固定字段的诊断日志", async ({ 
   expect(diagnosticLog).not.toContain("Sample-password-123");
 });
 
-test("viewer 登录遇到不可访问的 URL 工作区后仍可选择有权限的工作区", async ({ page }) => {
+test("viewer 登录遇到不可访问的 URL 工作区后自动返回当前工作区", async ({ page }, info) => {
   const viewerSession = {
     user: { id: "user-1", email: "viewer@example.com" },
     active_workspace_id: "workspace-1",
@@ -519,29 +519,49 @@ test("viewer 登录遇到不可访问的 URL 工作区后仍可选择有权限�
   const fixture = await installComposeApiFixtures(page, {
     seedToken: false,
     initialSession: null,
-    loginSession: viewerSession,
+    loginSession: {
+      ...viewerSession,
+      active_workspace_id: "previous",
+      workspaces: [{ id: "previous", name: "原账本", role: "viewer" }],
+    },
     inaccessibleWorkspaceIds: ["workspace-created"],
+  });
+  await page.route("**/auth/workspaces/workspace-created/select", async route => {
+    fixture.state.session = viewerSession;
+    await route.fallback();
+  });
+  const ledgerWorkspaces: Array<string | undefined> = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname.startsWith("/api/v1/cash-ledger/")) {
+      ledgerWorkspaces.push(request.headers()["x-ft-workspace-id"]);
+    }
   });
   await page.goto("/w/workspace-created/");
   await typeIntoComposeInput(page, '[id="auth.email"]', "viewer@example.com");
   await typeIntoComposeInput(page, '[id="auth.password"]', "Sample-password-123");
   await page.locator('[id="auth.submit"]').last().click({ force: true });
 
-  await expect(page.locator('[id="workspace.screen"]').last()).toBeVisible();
-  await expect(page.getByText("无法打开该工作区，请检查权限后重试。", { exact: true }).first()).toBeVisible();
-  await page.getByRole("button", { name: /家庭账本/ }).last().click({ force: true });
-
   await expect(page.locator('[id="ledger.screen"]').last()).toBeVisible();
   await expect(page).toHaveURL(/\/w\/workspace-1\/$/);
   await expect(page.locator('[id="ledger.add"]')).toHaveCount(0);
   await expect(page.locator('[id="record.screen"]')).toHaveCount(0);
   expect(fixture.calls.some((call) => call.method === "POST" && call.path === "/api/v1/cash-records")).toBe(false);
+  await expect.poll(() => fixture.calls.map(call => call.path)).toEqual(expect.arrayContaining([
+    "/api/v1/cash-ledger/catalog", "/api/v1/cash-ledger/page",
+  ]));
+  const paths = fixture.calls.map(call => call.path);
+  const denied = paths.indexOf("/api/v1/auth/workspaces/workspace-created/select");
+  const refreshed = paths.indexOf("/api/v1/auth/session", denied + 1);
+  expect(denied).toBeGreaterThanOrEqual(0);
+  expect(refreshed).toBeGreaterThan(denied);
+  expect(paths.findIndex(path => path.startsWith("/api/v1/cash-ledger/"))).toBeGreaterThan(refreshed);
+  expect([...new Set(ledgerWorkspaces)]).toEqual(["workspace-1"]);
+  await page.screenshot({ path: info.outputPath("restored-workspace.png") });
   await page.goto("/w/workspace-1/cash-import");
   await expect(page.getByText("当前账户无权访问此工作区。", { exact: true }).first()).toBeVisible();
   await expect(page.locator('[id="import.choose-file"]')).toHaveCount(0);
   expect(fixture.calls.filter((call) => call.path.endsWith("/select")).map((call) => call.path)).toEqual([
     "/api/v1/auth/workspaces/workspace-created/select",
-    "/api/v1/auth/workspaces/workspace-1/select",
   ]);
 });
 

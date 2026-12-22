@@ -106,6 +106,95 @@ class AccessViewModelTest {
         } finally { Dispatchers.resetMain() }
     }
 
+    @Test fun deniedDeepLinkReopensTheCurrentWorkspaceButConnectionFailureDoesNot() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            for (denied in listOf(true, false)) {
+                val repository = FakeSessionRepository()
+                repository.selectFailure = if (denied)
+                    DomainFailure("workspace_access_denied", 403, FailureCategory.RECOVERABLE)
+                else DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
+                val model = AccessViewModel(repository)
+                model.initialize("other")
+                advanceUntilIdle()
+                assertEquals(if (denied) AccessStatus.AUTHENTICATED else AccessStatus.WORKSPACE, model.state.value.status)
+                assertEquals(if (denied) null else "network_unavailable", model.state.value.errorCode)
+                assertEquals("workspace-1", model.state.value.session?.activeWorkspaceId)
+                assertEquals(if (denied) 1 else 0, repository.sessionCalls)
+                assertEquals(listOf("other"), repository.selectedWorkspaceIds)
+            }
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @Test fun failureToRefreshAfterDeniedLinkKeepsWorkspaceRetry() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val repository = FakeSessionRepository()
+            repository.selectFailure = DomainFailure("workspace_access_denied", 403, FailureCategory.RECOVERABLE)
+            repository.sessionFailure = DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
+            val model = AccessViewModel(repository)
+            model.initialize("other")
+            advanceUntilIdle()
+            assertEquals(AccessStatus.WORKSPACE, model.state.value.status)
+            assertEquals("network_unavailable", model.state.value.errorCode)
+            repository.sessionFailure = null
+            repository.refreshed = repository.restoreSession().copy(activeWorkspaceId = "workspace-2")
+            model.retrySession("other")
+            advanceUntilIdle()
+            assertEquals(AccessStatus.AUTHENTICATED, model.state.value.status)
+            assertEquals("workspace-2", model.state.value.session?.activeWorkspaceId)
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @Test fun rejectedLinkNeedsAnAccessibleActiveWorkspaceFromTheNewSession() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val repository = FakeSessionRepository().apply {
+                selectFailure = DomainFailure("workspace_access_denied", 403, FailureCategory.RECOVERABLE)
+                refreshed = restoreSession().copy(activeWorkspaceId = null)
+            }
+            val model = AccessViewModel(repository)
+            model.initialize("other")
+            advanceUntilIdle()
+            assertEquals(AccessStatus.WORKSPACE, model.state.value.status)
+            assertEquals("workspace_access_denied", model.state.value.errorCode)
+            assertNull(model.state.value.session?.activeWorkspaceId)
+
+            val original = repository.restoreSession()
+            repository.refreshed = original.copy(workspaces = original.workspaces.filterNot { it.id == original.activeWorkspaceId })
+            model.retrySession("other")
+            advanceUntilIdle()
+            assertEquals(AccessStatus.WORKSPACE, model.state.value.status)
+            assertEquals("workspace_access_denied", model.state.value.errorCode)
+
+            repository.sessionFailure = DomainFailure("authentication_required", 401, FailureCategory.RECOVERABLE)
+            model.retrySession("other")
+            advanceUntilIdle()
+            assertEquals(AccessStatus.SIGNED_OUT, model.state.value.status)
+            assertNull(model.state.value.session)
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @Test fun deniedLinkRefreshCannotReplaceANewerSession() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val resume = CompletableDeferred<Unit>()
+            val repository = FakeSessionRepository().apply {
+                selectFailure = DomainFailure("workspace_access_denied", 403, FailureCategory.RECOVERABLE)
+                beforeSession = { resume.await() }
+            }
+            val model = AccessViewModel(repository)
+            model.initialize("other")
+            runCurrent()
+            assertEquals(1, repository.sessionCalls)
+            val newer = repository.restoreSession().copy(activeWorkspaceId = "workspace-2")
+            model.replaceSession(newer)
+            resume.complete(Unit)
+            advanceUntilIdle()
+            assertSame(newer, model.state.value.session)
+        } finally { Dispatchers.resetMain() }
+    }
+
     @Test fun loginDoesNotReapplyRegistrationLengthRules() = runTest {
         val repository = FakeSessionRepository()
         val login = AuthenticateUserUseCase(repository)
@@ -261,6 +350,8 @@ class AccessViewModelTest {
 
 internal class FakeSessionRepository : SessionRepository {
     val selectedWorkspaceIds = mutableListOf<String>()
+    var refreshed: Session? = null
+    var selectFailure: Throwable? = null
     var loginFailure: Throwable? = null
     var registerCalls = 0
     var sessionCalls = 0
@@ -279,7 +370,12 @@ internal class FakeSessionRepository : SessionRepository {
 
     override suspend fun hasStoredSessionToken(): Boolean = true
     override suspend fun restoreSession(): Session = signedIn
-    override suspend fun session(): Session { sessionCalls++; beforeSession?.invoke(); sessionFailure?.let { throw it }; return signedIn }
+    override suspend fun session(): Session {
+        sessionCalls++
+        beforeSession?.invoke()
+        sessionFailure?.let { throw it }
+        return refreshed ?: signedIn
+    }
     override suspend fun login(email: String, password: String): Session {
         loginFailure?.let { throw it }
         return signedIn
@@ -291,6 +387,7 @@ internal class FakeSessionRepository : SessionRepository {
     override suspend fun logout() = Unit
     override suspend fun selectWorkspace(id: String): Session {
         selectedWorkspaceIds += id
+        selectFailure?.let { throw it }
         return signedIn.copy(activeWorkspaceId = id)
     }
     override suspend fun createWorkspace(name: String): Session = signedIn
