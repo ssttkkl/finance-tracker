@@ -14,6 +14,12 @@
 
 [自动建议](../../compose/rust/crates/ft-server/src/relation/transfers.rs)按[登记账号](cash-ledger/counterparty-account-transfer-matching/spec.md)排除明确不符的账户。唯一目标可在转出后 7 天内匹配，跨币种不比较面额。缺少可靠归属时仅在 72 小时内建议同币种等额、方向和类型合规的转账。非空同名只辅助排序。两种情况都要手动确认。[人工关联](cash-ledger/transaction-relations/spec.md)另按关系的共同约束判断。
 
+### 同笔支付和原路退回
+
+[导入匹配](../../compose/rust/crates/ft-server/src/relation.rs)可为等额消费和退款提出建议。同商户有多笔候选时优先采用[来源一致且唯一对应的订单](../../compose/rust/crates/ft-server/src/relation/orders.rs)。确认导入时没有单独接受的建议会留到收支详情处理。[主规格](cash-ledger/transaction-relations/spec.md)对跨商户候选中证据唯一的消费另有自动确认要求。
+
+支付平台与银行分别记录的同一笔消费，导入时未自动建立同笔支付关联，可能重复计支出。微信转账及原路退回即使有互相对应的原交易号，也可能分计收入和支出。[整组处理](../../compose/rust/crates/ft-server/src/cash_page/draft/addition/suggestion/joint.rs)支持已存在的固定成员建议，不能据此认定导入会生成这类建议。
+
 ## 认证与工作区
 
 ### 注册反馈
