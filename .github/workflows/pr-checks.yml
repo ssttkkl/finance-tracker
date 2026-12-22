@@ -250,25 +250,9 @@ jobs:
         working-directory: compose/rust
         run: python3 scripts/gen-routes.py --check
 
-      - name: Run the SQLite verification scripts
+      - name: Verify SQLite and PostgreSQL with isolated test databases
         working-directory: compose/rust
-        run: scripts/verify/run-all.sh
-
-      - name: Run the PostgreSQL verification scripts
-        working-directory: compose/rust
-        env:
-          VERIFY_PG_URL: postgresql://postgres:postgres@127.0.0.1:5432/finance_tracker_test
-        run: |
-          for script in ws cat inv rel mb fin chain deprecated upload-limits fault; do
-            echo "=== postgres: $script ==="
-            scripts/verify/$script.sh "/tmp/ft-verify-pg-$script" "$VERIFY_PG_URL" "$((18300 + RANDOM % 300))"
-          done
-
-      - name: Run the corpus replay on PostgreSQL
-        working-directory: compose/rust
-        run: |
-          scripts/corpus/run-corpus.sh /tmp/ft-corpus-pg \
-            "postgresql://postgres:postgres@127.0.0.1:5432/finance_tracker_test" 18999
+        run: scripts/verify/run-all.sh --pg
 
       - name: Build the deployment image
         run: docker build -f compose/rust/Dockerfile -t finance-tracker-api:ci compose/rust

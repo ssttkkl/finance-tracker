@@ -119,7 +119,7 @@ Compose Android：
 
 Compose Web、Android、iOS 使用 `compose/` 下的 Compose Multiplatform 工程；浏览器自动化入口位于 `compose/qa/web/`。仓库没有根级 npm workspace。
 
-上面的 `run-all.sh` 默认只验证 SQLite。另测 PostgreSQL 时，按 [Rust 验证说明](compose/rust/scripts/verify/README.md) 为 `cash-page.py` 等单项脚本准备独立空库。将服务端 `FT_DATABASE_URL` 和测试进程 `FT_TEST_POSTGRES_URL` 指向同一个专用库，库名必须以 `_test` 结尾。`run-all.sh --pg` 会自行重建 Docker 容器，不能用于显式指定的专用库。
+`run-all.sh` 默认只验证 SQLite。按 [Rust 验证说明](compose/rust/scripts/verify/README.md) 准备本机专用 PostgreSQL 控制库，设置 `FT_TEST_POSTGRES_URL` 后运行 `scripts/verify/run-all.sh --pg`，每组使用独立临时库。另跑 `cash-page.py` 等单项脚本时，将服务端 `FT_DATABASE_URL` 和测试进程 `FT_TEST_POSTGRES_URL` 指向同一个专用空库，库名以 `_test` 结尾。
 
 不要把测试指向业务库或非 `_test` 库名。项目规则、变更记录和当前行为事实源见 [`AGENTS.md`](AGENTS.md)、[`openspec/project-context.md`](openspec/project-context.md) 和 [业务能力规格导航](openspec/specs/README.md)。
 

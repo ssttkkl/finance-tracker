@@ -1,6 +1,8 @@
-# 双端验证脚本
+# SQLite 和 PostgreSQL 验收
 
-每支脚本都是「起一个独立 ft-server → 用真实 HTTP/CLI 打一串请求 → 断言关键状态」。
+从 `compose/rust` 运行。准备 Python 3.11、openpyxl、xlrd、xlwt、curl 和 sqlite3。每组测试用独立空库启动 ft-server，通过 HTTP 或 CLI 验证业务结果。测试目录默认建在系统临时目录，可把 `VERIFY_WORK_DIR` 指向仓库外的目录。目录内有测试会话和日志，请勿上传。
+
+同时验证 PostgreSQL 时，先准备本机 PostgreSQL 18 和 psql。用环境变量 `FT_TEST_POSTGRES_URL` 指定已存在的专用控制库，例如 `postgresql://127.0.0.1:5432/finance_tracker_test`。库名使用字母、数字、下划线或连字符，以 `_test` 结尾，URL 不带连接参数。测试用户需要建库权限。脚本在同一实例为各组创建随机命名的临时库，用后删除。控制库只用于建库和清理，实例由操作者管理。
 
 ```bash
 cargo build --locked
@@ -10,10 +12,10 @@ python3 -B scripts/verify/web-origins.py
 # 在独立测试环境安装 pypdf[crypto] 后运行合成 PDF 测试
 python3 scripts/verify/parse-worker.py target/debug/ft-server
 scripts/verify/run-all.sh         # 只跑 SQLite
-scripts/verify/run-all.sh --pg    # SQLite + PostgreSQL 18（每支脚本重建空库容器）
+scripts/verify/run-all.sh --pg    # SQLite + PostgreSQL 18
 ```
 
-单支脚本可以单独跑：`scripts/verify/rel.sh <工作目录> <数据库URL> <端口> [pg]`。
+新目录需使用绝对路径。单独测试关联时运行 `scripts/verify/rel.sh <新目录> <数据库URL> <端口> [pg]`。SQLite 的 URL 指向新目录下的 `l.db`。PostgreSQL 使用单独的空测试库并追加 `pg`，单项脚本会直接写入指定的库。
 
 会话到期与跨域预检使用独立空库。先设置 `FT_DATABASE_URL`，SQLite 使用临时文件，PostgreSQL 使用显式指定的 `FT_TEST_POSTGRES_URL`，数据库名称以 `_test` 结尾。每次测试启动一个新的服务。
 
@@ -31,11 +33,11 @@ python3 scripts/verify/session-expiry.py http://127.0.0.1:29724
 
 | 脚本 | 覆盖 |
 |---|---|
-| `cat.sh` | 账户改名/停用、分类新建/改名/子分类约束、导入确认与账户映射。调用 `category-cli.py` 验证分类目录、版本冲突、批量设置与清除、分类与收支删除确认及 JSON 输出 |
+| `cat.sh` | 分类新建、父子分类改名和导入确认。调用 `category-cli.py` 验证分类目录、版本冲突、批量设置与清除、分类与收支删除确认及 JSON 输出 |
 | `inv.sh` | 投资事件创建/改名、同步游标 upsert 与列表 |
 | `rel.sh` | 退款与转账两类关系、候选生命周期、采纳/拒绝 |
 | `mb.sh` | 成员增删查、邀请签发/接受/重复接受 |
 | `fin.sh` | 融资关系写入与 revision 校验、组合聚合、助手入口 |
 | `chain.sh` | 端到端冒烟：注册 → 建工作区 → 记账 → 重放 → 收据 → 导入 → 确认 → 关系 → 分页 |
 | `upload-limits.sh` | 上传安全：字节上限 413、行数上限 422、解压比炸弹 400（收紧限额启动） |
-| `fault.sh` | 幂等与故障：批次/暂存 TTL 过期 410、核对页版本冲突 409、重放与同键异摘要、写集基线过期不留半笔；附带日志载荷泄露检查 |
+| `fault.sh` | 批次过期、预览后账本变化、重放和操作键冲突，以及日志载荷泄露检查 |

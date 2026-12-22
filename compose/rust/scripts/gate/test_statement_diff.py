@@ -5,6 +5,8 @@ import runpy
 from unittest.mock import Mock, patch
 import unittest
 
+from verification_db import sqlite_query
+
 gate = runpy.run_path(str(Path(__file__).with_name("real-vs-desensitized.py")))
 
 
@@ -43,7 +45,7 @@ class StatementDiffTest(unittest.TestCase):
         env = {"FT_TEST_POSTGRES_URL": "postgresql://localhost/ft_test"}
         manage = gate["temporary_database"]
         query = Mock(side_effect=[[], SystemExit(), []])
-        with patch.dict("os.environ", env), patch.dict(manage.__wrapped__.__globals__, pg_query=query):
+        with patch.dict("os.environ", env), patch("verification_db.pg_query", query):
             with self.assertRaises(ValueError), manage("postgres", ""):
                 raise ValueError()
             create, drop, retry = query.call_args_list
@@ -88,7 +90,7 @@ class StatementDiffTest(unittest.TestCase):
             check_columns(["备注", "备 注"], {"备注"})
 
     def test_embedded_line_break_and_separator(self):
-        row = gate["sqlite_query"](":memory:", "SELECT 'a' || char(10) || 'b', char(31)")
+        row = sqlite_query(":memory:", "SELECT 'a' || char(10) || 'b', char(31)")
         self.assertEqual(row, [["a\nb", "\x1f"]])
 
     def test_args_and_precision(self):
