@@ -1,32 +1,15 @@
 package com.finance.tracker.presentation
 
-import com.finance.tracker.business.contracts.AccountCommandViewDto
-import com.finance.tracker.client.AccountCompensationAction
-import com.finance.tracker.client.AccountCompensationKind
-import com.finance.tracker.client.AccountWriteAction
-import com.finance.tracker.client.AccountWriteEvidence
-import com.finance.tracker.client.AccountWriteExpectation
-import com.finance.tracker.client.accountResponseEvidence
-import com.finance.tracker.client.executeAccountWrite
-import com.finance.tracker.client.isAccountWriteRefusal
-import com.finance.tracker.client.validateAccountWrite
-import com.finance.tracker.client.isSelectableCashAccount
-import com.finance.tracker.client.missingCashAccountCurrencies
-import com.finance.tracker.client.validateCashAccountCurrencyChange
-import com.finance.tracker.data.toDomain
-import com.finance.tracker.client.ClientOperationFailure
-import com.finance.tracker.client.ImportAccountCompensationHost
-import com.finance.tracker.client.ImportAccountEffect
-import com.finance.tracker.client.ImportAccountEffectChain
-import com.finance.tracker.client.compensateImportAccounts
-import com.finance.tracker.data.toStructuredObject as structureAccountPatch
-
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.finance.tracker.core.ImportAccountRecovery
 import com.finance.tracker.domain.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,10 +46,9 @@ class ImportAccountViewModel(
     private var nextStep = 0L
     private data class Step(val order: Long, val before: ImportAccount?, val after: ImportAccount)
     private class Chain(val steps: MutableList<Step>, var revision: Long, var blocked: Boolean = false)
-    private enum class Undo { NONE, RESTORE, DEACTIVATE, DELETE }
     private data class Command(val key: String, val kind: String, val accountId: String?, val revision: Long?,
         val name: String? = null, val type: String? = null, val currencies: List<String>? = null,
-        val patch: StructuredObject? = null, val before: ImportAccount? = null, val undo: Undo = Undo.NONE, val order: Long = 0,
+        val patch: StructuredObject? = null, val before: ImportAccount? = null, val undo: AccountUndo? = null, val order: Long = 0,
         val currencyRequirement: ImportCurrencyRequirement? = null, val sourceRef: String? = null)
     private class Pending(val command: Command?, var result: ImportAccount? = null, var proofApplied: Boolean = false,
         var refused: Boolean = false, var uncertain: Boolean = false, var recoveredCreation: Boolean = false)
@@ -132,7 +114,7 @@ class ImportAccountViewModel(
             catch (cancelled: CancellationException) { throw cancelled }
             catch (cause: DomainFailure) {
                 if (cause.category == FailureCategory.UNKNOWN || cause.code == "internal_error") throw cause
-                if (cause.status == 404 && cause.code == "receipt_not_found" && cause.commitState != "unknown") absent += key
+                if (cause.accountReceiptAbsent) absent += key
             }
             if (!current(token)) return emptySet()
         }
@@ -169,7 +151,7 @@ class ImportAccountViewModel(
         }
         if (!current(token)) return@execute
         adoptCurrent(token, account, accountId)
-        if (!isSelectableCashAccount(account.compensationAccount())) {
+        if (!account.selectableForCash) {
             mutableState.value = state.value.copy(errorCode = "account_unavailable")
         } else onLoaded(account)
     }
@@ -239,12 +221,11 @@ class ImportAccountViewModel(
                         read
                     }
                 }
-                val operationAccount = snapshot.compensationAccount()
-                if (!isSelectableCashAccount(operationAccount)) {
+                if (!snapshot.selectableForCash) {
                     mutableState.value = state.value.copy(errorCode = "account_unavailable")
                     return@execute
                 }
-                val missing = missingCashAccountCurrencies(operationAccount, required)
+                val missing = snapshot.missingCurrencies(required)
                 if (missing.isEmpty()) { ready[accountId] = snapshot; continue }
                 if (shown == null || missing.any { it in shown }) {
                     mutableState.value = state.value.copy(errorCode = "import_account_currency_required")
@@ -258,11 +239,8 @@ class ImportAccountViewModel(
                     mutableState.value = state.value.copy(errorCode = "network_unavailable")
                     return@execute
                 }
-                try { validateCashAccountCurrencyChange(operationAccount) }
-                catch (failure: ClientOperationFailure) {
-                    mutableState.value = state.value.copy(errorCode = failure.code)
-                    return@execute
-                }
+                if (snapshot.capabilities["can_update"] != true)
+                    throw DomainFailure("workspace_forbidden", 403, FailureCategory.RECOVERABLE)
                 val key = newKey()
                 prepared += Command(
                     key, "account_update", accountId, snapshot.revision,
@@ -292,30 +270,12 @@ class ImportAccountViewModel(
                 mutableState.value = state.value.copy(errorCode = "network_unavailable")
                 return@execute
             }
-            val newCommands = prepared.filterNot { it.key in pending }
-            if (existingKeys.size + newCommands.size > 64) {
+            val newCount = prepared.count { it.key !in pending }
+            if (existingKeys.size + newCount > 64) {
                 mutableState.value = state.value.copy(errorCode = "account_recovery_limit")
                 return@execute
             }
-            val persisted = mutableListOf<Command>()
-            try {
-                for (command in newCommands) {
-                    if (!current(token) || !canSubmit()) break
-                    recovery.add(command.key)
-                    persisted += command
-                }
-            } catch (failure: DomainFailure) {
-                for (command in persisted) {
-                    try { recovery.complete(command.key) } catch (_: DomainFailure) { }
-                }
-                throw failure
-            }
-            if (!current(token) || !canSubmit()) {
-                for (command in persisted) recovery.complete(command.key)
-                if (current(token)) mutableState.value = state.value.copy(errorCode = "network_unavailable")
-                return@execute
-            }
-            for (command in newCommands) pending[command.key] = Pending(command)
+            register(token, prepared, canSubmit)
             val previouslyUncertain = prepared.filter { pending[it.key]?.uncertain == true }.map { it.key }.toSet()
             for (command in prepared) pending.getValue(command.key).uncertain = true
             publish()
@@ -323,15 +283,11 @@ class ImportAccountViewModel(
                 repository.ensureAccountCurrencies(prepared.map { requireNotNull(it.currencyRequirement) })
             } catch (failure: DomainFailure) {
                 // 整请求被明确拒绝（或服务端保证未执行）时，批量中的每条命令都未执行；其余结果保留恢复键。
-                val definite = failure.commitState == "not_committed" ||
-                    (failure.category != FailureCategory.UNKNOWN && failure.status in 400..499 && failure.code in batchRefusals)
-                if (definite) {
-                    for (command in prepared) {
-                        if (command.key in previouslyUncertain) continue
-                        if (!current(token)) return@execute
-                        pending[command.key]?.refused = true
-                        finish(token, command.key)
-                    }
+                for (command in prepared) {
+                    if (!failure.rejectsAccountWrite(command.key !in previouslyUncertain, batch = true)) continue
+                    if (!current(token)) return@execute
+                    pending.getValue(command.key).refused = true
+                    finish(token, command.key)
                 }
                 throw failure
             }
@@ -345,11 +301,8 @@ class ImportAccountViewModel(
                 val operation = pending[key] ?: invalidAccount()
                 val failure = (byAccount[command.accountId] ?: invalidAccount()).failure
                 if (failure != null) {
-                    if (failure.category != FailureCategory.UNKNOWN && failure.code != "internal_error" &&
-                        isAccountWriteRefusal(ClientOperationFailure(failure.code, failure.status, failure, failure.commitState),
-                            firstAttempt = key !in previouslyUncertain)) {
+                    if (failure.rejectsAccountWrite(key !in previouslyUncertain)) {
                         operation.refused = true
-                        if (command.undo != Undo.NONE) failUndo(command.accountId!!, failure.code)
                         if (failure.code == "account_changed") chains[command.accountId]?.blocked = true
                         finish(token, key)
                     }
@@ -368,35 +321,65 @@ class ImportAccountViewModel(
                 // 收据视图不含能力位；沿用选择时快照的最近一次读取结果。
                 val account = ((byAccount[command.accountId] ?: invalidAccount()).account ?: invalidAccount())
                     .let { it.copy(capabilities = command.before?.capabilities ?: it.capabilities) }
-                validateResult(account, command)
+                account.requireWriteResult(command.kind, command.accountId, command.revision)
                 operation.result = account
                 // 批量结果是提交事务写入的收据视图，不再逐项回读。
                 finish(token, key, verify = key in previouslyUncertain)
                 val latest = state.value.currentAccounts[command.accountId]
-                if (latest == null || !latest.active || latest.type !in setOf("cash", "loan", "lend")) {
+                if (latest?.selectableForCash != true) {
                     if (failureCode == null) failureCode = "account_unavailable"
                 } else ready[command.accountId!!] = latest
             }
             if (!current(token)) return@execute
             unknownFailure?.let { throw it }
             if (failureCode != null) mutableState.value = state.value.copy(errorCode = failureCode)
-            else if (ready.any { (id, account) -> missingCashAccountCurrencies(account.compensationAccount(), requiredByAccount.getValue(id)).isNotEmpty() }) {
+            else if (ready.any { (id, account) -> account.missingCurrencies(requiredByAccount.getValue(id)).isNotEmpty() }) {
                 mutableState.value = state.value.copy(errorCode = "account_changed")
             } else if (state.value.errorCode == null) onComplete(ready)
         }
     }
 
+    // 只有本次登记完成后才允许发送。取消期间只清理新键，不能清掉先前已发出的请求。
+    private suspend fun register(token: Long, commands: List<Command>, canPrepare: () -> Boolean = { true }) {
+        val added = mutableListOf<Command>()
+        suspend fun checkActive() {
+            currentCoroutineContext().ensureActive()
+            if (!current(token)) throw CancellationException("account_task_superseded")
+            if (!canPrepare()) throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
+        }
+        try {
+            for (command in commands) {
+                if (command.key in pending) continue
+                checkActive()
+                added += command
+                recovery.add(command.key)
+            }
+            for (command in commands) {
+                checkActive()
+                if (!recovery.verify(command.key))
+                    throw DomainFailure("account_recovery_unavailable", 0, FailureCategory.RECOVERABLE)
+            }
+            checkActive()
+        } catch (failure: Exception) {
+            withContext(NonCancellable) {
+                for (command in added) {
+                    try { recovery.complete(command.key) }
+                    catch (cleanup: DomainFailure) { failure.addSuppressed(cleanup) }
+                }
+            }
+            throw failure
+        }
+        for (command in added) pending[command.key] = Pending(command)
+    }
+
     private fun begin(original: Command) = execute { token ->
-        val command = original.copy(order = ++nextStep)
-        recovery.add(command.key)
-        if (!current(token)) return@execute
-        pending[command.key] = Pending(command); publish()
-        send(token, command.key)
+        send(token, original.copy(order = ++nextStep))
     }
 
     fun retryOriginal(key: String) {
-        if (pending[key]?.command == null || !available()) return
-        execute { send(it, key) }
+        if (!available()) return
+        val command = pending[key]?.command ?: return
+        execute { send(it, command) }
     }
 
     fun resolve(key: String) {
@@ -404,43 +387,47 @@ class ImportAccountViewModel(
         execute { resolveOne(it, key) }
     }
 
-    private suspend fun send(token: Long, key: String, canSubmit: () -> Boolean = { true }): Boolean {
-        val operation = pending[key] ?: return false
-        if (operation.result != null || operation.refused) return finish(token, key)
-        val command = operation.command ?: return false
-        // 每次原请求重试仍先确认恢复键在本机可保存。
-        recovery.add(key)
-        if (!current(token)) return false
+    private suspend fun send(token: Long, command: Command, canSubmit: () -> Boolean = { true }): Boolean {
+        val key = command.key
+        val previous = pending[key]
+        if (previous?.result != null || previous?.refused == true) return finish(token, key)
+        if (previous?.uncertain == true) {
+            val receipt = try { repository.accountReceiptByKey(key) }
+            catch (failure: DomainFailure) {
+                if (!failure.accountReceiptAbsent) throw failure
+                null
+            }
+            if (!current(token)) return false
+            if (receipt != null) {
+                previous.confirm(receipt)
+                return finish(token, key)
+            }
+        }
+        register(token, listOf(command))
+        val operation = pending.getValue(key)
+        publish()
         if (!canSubmit()) {
-            // The original command was frozen online. Retain its key and body before the first HTTP too.
             command.accountId?.let { failUndo(it, "network_unavailable") }
             return false
         }
-        val previouslyUncertain = operation.uncertain
+        val firstAttempt = !operation.uncertain
         operation.uncertain = true
         val result = try {
-            val action = if (previouslyUncertain) AccountWriteAction.RESUME else AccountWriteAction.SUBMIT
-            executeAccountWrite(command.expectation(), action, read = { lookupAccountWrite(key) }, submit = {
-                val response = clientAccountCall {
-                    when (command.kind) {
-                        "account_create" -> repository.createAccount(command.name!!, command.type!!, command.currencies!!, key)
-                        "account_update" -> repository.updateAccount(command.accountId!!, command.revision!!, command.patch!!, key)
-                        else -> repository.deleteAccount(command.accountId!!, command.revision!!, key)
-                    }
-                }
-                accountResponseEvidence(response.compensationAccount(), command.kind, Unit)
-            }).account.toDomain()
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (cause: ClientOperationFailure) {
+            when (command.kind) {
+                "account_create" -> repository.createAccount(command.name!!, command.type!!, command.currencies!!, key)
+                "account_update" -> repository.updateAccount(command.accountId!!, command.revision!!, command.patch!!, key)
+                "account_delete" -> repository.deleteAccount(command.accountId!!, command.revision!!, key)
+                else -> invalidAccount()
+            }.requireWriteResult(command.kind, command.accountId, command.revision)
+        } catch (failure: DomainFailure) {
             if (!current(token)) return false
-            val failure = accountDomainFailure(cause)
-            if (failure.category == FailureCategory.UNKNOWN || failure.code == "internal_error") throw failure
-            if (cause.commitState == "not_committed") {
+            if (failure.rejectsAccountWrite(firstAttempt)) {
                 operation.refused = true
-                if (command.undo != Undo.NONE) failUndo(command.accountId!!, failure.code)
+                if (command.undo != null) failUndo(command.accountId!!, failure.code)
                 if (failure.code == "account_changed") chains[command.accountId]?.blocked = true
                 finish(token, key)
             }
+            if (failure.category == FailureCategory.UNKNOWN || failure.code == "internal_error") throw failure
             if (current(token)) mutableState.value = state.value.copy(errorCode = failure.code)
             return false
         }
@@ -452,45 +439,16 @@ class ImportAccountViewModel(
     private suspend fun resolveOne(token: Long, key: String): Boolean {
         val operation = pending[key] ?: return false
         if (operation.result == null && !operation.refused) {
-            val confirmed = try {
-                executeAccountWrite(operation.command.expectation(), AccountWriteAction.VERIFY,
-                    read = { lookupAccountWrite(key) }, submit = { error("verify_has_no_write") })
-            } catch (failure: ClientOperationFailure) {
-                throw accountDomainFailure(failure)
-            }
+            val receipt = repository.accountReceiptByKey(key)
             if (!current(token)) return false
-            operation.result = confirmed.account.toDomain()
-            operation.recoveredCreation = trackRecoveredCreation && confirmed.kind == "account_create"
+            operation.confirm(receipt)
         }
         return finish(token, key)
     }
 
-    private fun Command?.expectation() = AccountWriteExpectation(this?.kind, this?.accountId, this?.revision)
-
-    private suspend fun lookupAccountWrite(key: String): AccountWriteEvidence<Unit>? {
-        val receipt = try { clientAccountCall { repository.accountReceiptByKey(key) } }
-        catch (failure: ClientOperationFailure) {
-            if (failure.status == 404 && failure.code == "receipt_not_found") return null
-            throw failure
-        }
-        return AccountWriteEvidence(Unit, receipt.account?.compensationAccount(), receipt.operationKind, receipt.receiptId,
-            receipt.accountId, receipt.accountRevision, receipt.committed)
-    }
-
-    private suspend fun <T> clientAccountCall(read: suspend () -> T): T = try { read() }
-    catch (failure: DomainFailure) {
-        throw ClientOperationFailure(failure.code, failure.status, failure, failure.commitState)
-    }
-
-    private fun accountDomainFailure(failure: ClientOperationFailure): DomainFailure {
-        val original = generateSequence<Throwable>(failure.cause) { it.cause }.filterIsInstance<DomainFailure>().firstOrNull()
-        if (original != null) {
-            val classified = failure.commitState ?: original.commitState
-            return if (classified == original.commitState) original else DomainFailure(original.code, original.status,
-                original.category, original.receiptId, classified, original.diagnostic, cause = failure)
-        }
-        if (generateSequence<Throwable>(failure) { it.cause }.any { it is ClientOperationFailure && it.code == "protocol_error" }) invalidAccount()
-        return DomainFailure(failure.code, failure.status ?: 0, FailureCategory.RECOVERABLE, commitState = failure.commitState, cause = failure)
+    private fun Pending.confirm(receipt: ImportReceipt) {
+        result = receipt.requireAccountResult(command?.kind, command?.accountId, command?.revision)
+        recoveredCreation = trackRecoveredCreation && receipt.operationKind == "account_create"
     }
 
     private suspend fun finish(token: Long, key: String, verify: Boolean = true): Boolean {
@@ -512,6 +470,7 @@ class ImportAccountViewModel(
                 catch (failure: DomainFailure) {
                     if (failure.code != "account_not_found" || failure.status != 404) throw failure
                     if (!current(token)) return false
+                    chains.remove(result.accountId)
                     mutableState.value = state.value.copy(currentAccounts = state.value.currentAccounts - result.accountId,
                         accounts = state.value.accounts.filterNot { it.id == result.accountId })
                 }
@@ -521,7 +480,8 @@ class ImportAccountViewModel(
         recovery.complete(key)
         if (!current(token)) return false
         pending.remove(key)
-        if (result != null && (operation.command?.kind == "account_create" || operation.recoveredCreation)) {
+        if (result != null && result.accountId in state.value.currentAccounts &&
+            (operation.command?.kind == "account_create" || operation.recoveredCreation)) {
             mutableState.value = state.value.copy(createdAccountId = result.accountId)
         }
         publish()
@@ -531,7 +491,7 @@ class ImportAccountViewModel(
     private fun applyProof(command: Command, result: ImportAccount) {
         val id = result.accountId
         val chain = chains[id]
-        if (command.undo == Undo.NONE) {
+        if (command.undo == null) {
             if (chain == null) chains[id] = Chain(mutableListOf(Step(command.order, command.before, result)), result.revision)
             else {
                 if (command.revision != chain.revision) chain.blocked = true
@@ -539,7 +499,7 @@ class ImportAccountViewModel(
             }
         } else if (chain != null) {
             chain.revision = result.revision
-            if (command.undo != Undo.DEACTIVATE) chain.steps.removeAt(chain.steps.lastIndex)
+            if (command.undo != AccountUndo.DEACTIVATE) chain.steps.removeAt(chain.steps.lastIndex)
             if (chain.steps.isEmpty()) chains.remove(id)
         }
     }
@@ -547,70 +507,41 @@ class ImportAccountViewModel(
     fun undo(canSubmit: () -> Boolean = { true }) {
         if (!available()) return
         if (!canSubmit()) { mutableState.value = state.value.copy(errorCode = "network_unavailable"); return }
-        val allowed = canSubmit
         execute { token ->
-            compensateImportAccounts(object : ImportAccountCompensationHost {
-                override fun chains() = this@ImportAccountViewModel.chains.mapValues { (_, chain) ->
-                    ImportAccountEffectChain(chain.steps.map { ImportAccountEffect(it.order.toString(), it.order,
-                        it.before?.compensationAccount(), it.after.compensationAccount()) }, chain.revision, chain.blocked)
-                }
-
-                override fun hasUnresolvedWrite(accountId: String) =
-                    pending.values.any { it.command == null || it.command.accountId == accountId }
-
-                override suspend fun requireActive() {
-                    if (!current(token)) throw CancellationException("account_task_superseded")
-                }
-
-                override fun canSubmit() = allowed()
-
-                override suspend fun read(accountId: String): AccountCommandViewDto = try {
-                    val account = repository.account(accountId)
-                    requireActive()
-                    if (canSubmit()) adoptCurrent(token, account, accountId)
-                    account.compensationAccount()
-                } catch (cause: DomainFailure) {
-                    if (cause.category == FailureCategory.UNKNOWN || cause.code == "internal_error") throw cause
-                    throw ClientOperationFailure(safeCode(cause), cause.status, cause)
-                }
-
-                override suspend fun apply(effect: ImportAccountEffect, action: AccountCompensationAction): Boolean {
-                    val id = action.current.accountId
-                    if (!canSubmit()) { failUndo(id, "network_unavailable"); return false }
-                    val undo = when (action.kind) {
-                        AccountCompensationKind.DEACTIVATE -> Undo.DEACTIVATE
-                        AccountCompensationKind.DELETE -> Undo.DELETE
-                        AccountCompensationKind.RESTORE -> Undo.RESTORE
+            val paused = mutableSetOf<String>()
+            while (current(token)) {
+                val (id, chain) = chains.entries.asSequence()
+                    .filterNot { it.key in paused }
+                    .maxByOrNull { it.value.steps.last().order } ?: break
+                try {
+                    if (pending.values.any { it.command == null || it.command.accountId == id })
+                        throw DomainFailure("account_result_unknown", 409, FailureCategory.RECOVERABLE)
+                    if (chain.blocked) throw DomainFailure("account_changed", 409, FailureCategory.RECOVERABLE)
+                    val account = repository.account(id)
+                    if (!current(token)) return@execute
+                    if (!canSubmit()) {
+                        failUndo(id, "network_unavailable")
+                        break
                     }
-                    val kind = if (undo == Undo.DELETE) "account_delete" else "account_update"
-                    val command = Command(newKey(), kind, id, action.current.accountRevision,
-                        patch = action.patch?.structureAccountPatch(), undo = undo)
-                    recovery.add(command.key)
-                    requireActive()
-                    pending[command.key] = Pending(command)
-                    publish()
-                    if (!canSubmit()) { failUndo(id, "network_unavailable"); return false }
-                    return send(token, command.key, allowed)
+                    adoptCurrent(token, account, id)
+                    val step = chain.steps.last()
+                    val undo = account.reversal(step.before, step.after, chain.revision)
+                    val kind = if (undo.action == AccountUndo.DELETE) "account_delete" else "account_update"
+                    val command = Command(newKey(), kind, id, account.revision, patch = undo.patch, undo = undo.action)
+                    val succeeded = send(token, command, canSubmit)
+                    if (!current(token)) return@execute
+                    if (succeeded) mutableState.value = state.value.copy(undoFailures = state.value.undoFailures - id)
+                    else paused += id
+                } catch (failure: DomainFailure) {
+                    if (!current(token)) return@execute
+                    if (failure.category == FailureCategory.UNKNOWN || failure.code == "internal_error") throw failure
+                    if (failure.code == "account_changed") chain.blocked = true
+                    failUndo(id, failure.code)
+                    paused += id
                 }
-
-                override fun fail(effect: ImportAccountEffect, code: String, skipped: Boolean) {
-                    if (skipped || !current(token)) return
-                    val id = effect.after.accountId
-                    if (code == "account_changed") this@ImportAccountViewModel.chains[id]?.blocked = true
-                    failUndo(id, code)
-                }
-
-                override fun succeeded(effect: ImportAccountEffect, complete: Boolean) {
-                    if (current(token)) mutableState.value = state.value.copy(undoFailures = state.value.undoFailures - effect.after.accountId)
-                }
-            })
-            publish()
+            }
         }
     }
-
-    private fun ImportAccount.compensationAccount() = AccountCommandViewDto(
-        accountId, name, type, active, currencies, revision, deleted, capabilities, receiptId, committed,
-    )
 
     private fun freeze(value: StructuredValue): StructuredValue = when (value) {
         is StructuredObject -> StructuredObject(value.fields.mapValues { freeze(it.value) })
@@ -641,11 +572,6 @@ class ImportAccountViewModel(
         else state.value.copy(currentAccounts = state.value.currentAccounts + (expectedId to account),
             accounts = state.value.accounts.filterNot { it.id == expectedId } + ImportAccountListItem(account.accountId, account.name, account.type, account.active, account.currencies))
     }
-    private fun validateResult(account: ImportAccount, command: Command) {
-        try { validateAccountWrite(command.expectation(), accountResponseEvidence(account.compensationAccount(), command.kind, Unit)) }
-        catch (_: ClientOperationFailure) { invalidAccount() }
-    }
-
     private fun publish() {
         mutableState.value = state.value.copy(
             pendingKeys = pending.keys.toList(),
@@ -676,7 +602,4 @@ class ImportAccountViewModel(
     }
     private fun safeCode(cause: Exception) = (cause as? DomainFailure)?.code ?: "unknown_error"
     private fun invalidAccount(): Nothing = throw IllegalStateException("account_result_invalid")
-    private companion object {
-        val batchRefusals = setOf("account_payload_invalid", "workspace_forbidden", "idempotency_key_required")
-    }
 }

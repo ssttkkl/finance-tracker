@@ -1,10 +1,13 @@
 package com.finance.tracker
 
 import com.finance.tracker.core.*
+import com.finance.tracker.data.ImportCurrencyRequirementResultDto
+import com.finance.tracker.data.toDomain
 import com.finance.tracker.domain.*
 import com.finance.tracker.presentation.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
+import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -40,13 +43,14 @@ class ImportAccountViewModelTest {
     }
 
     @Test fun onlineFrozenUndoSurvivesGoingOfflineBeforeItsFirstRequest() = runTest {
-        for (pausedSave in listOf(1, 2)) accountTask { vm, repo, recovery ->
+        for (pauseAtVerification in listOf(false, true)) accountTask { vm, repo, recovery ->
             vm.restore(); advanceUntilIdle()
             val original = repo.current
             vm.update(original, accountPatch("Temporary")); advanceUntilIdle()
             val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
-            var online = true; var saves = 0
-            recovery.beforeAdd = { if (++saves == pausedSave) { entered.complete(Unit); release.await() } }
+            var online = true
+            val pause: suspend (String) -> Unit = { entered.complete(Unit); release.await() }
+            if (pauseAtVerification) recovery.beforeVerify = pause else recovery.beforeAdd = pause
             vm.undo(canSubmit = { online })
             entered.await(); online = false; release.complete(Unit); advanceUntilIdle()
             assertEquals(1, repo.writes.size)
@@ -370,12 +374,12 @@ class ImportAccountViewModelTest {
 
     @Test fun failedCurrencyExpansionStaysUnresolvedForTheCallingStep() = runTest { accountTask { vm, repo, recovery ->
         vm.restore(); advanceUntilIdle()
-        repo.currencyFailure = DomainFailure("workspace_forbidden", 403, FailureCategory.RECOVERABLE)
+        repo.currencyFailure = DomainFailure("workspace_role_insufficient", 403, FailureCategory.RECOVERABLE)
         var completed = false
         vm.ensureCurrencies(mapOf("1" to listOf("USD"))) { completed = true }
         advanceUntilIdle()
         assertFalse(completed)
-        assertEquals("workspace_forbidden", vm.state.value.errorCode)
+        assertEquals("workspace_role_insufficient", vm.state.value.errorCode)
         assertTrue(vm.state.value.changedAccountIds.isEmpty())
         assertEquals(1, repo.currencyCalls.size)
         assertTrue(vm.state.value.pendingKeys.isEmpty())
@@ -388,6 +392,192 @@ class ImportAccountViewModelTest {
         assertTrue(repo.writes.isEmpty())
         assertEquals("account_recovery_unavailable", vm.state.value.errorCode)
         assertFalse(vm.state.value.needsExitDecision)
+    } }
+
+    @Test fun cancelledPreparationReleasesOnlyKeysNotYetSubmitted() = runTest {
+        for (batch in listOf(false, true)) accountTask { vm, repo, recovery ->
+            repo.second = accountValue("Second").copy(accountId = "2")
+            vm.restore()
+            advanceUntilIdle()
+            val waiting = CompletableDeferred<Unit>()
+            recovery.beforeVerify = {
+                waiting.complete(Unit)
+                awaitCancellation()
+            }
+            if (batch) vm.ensureCurrencies(mapOf("1" to listOf("USD"), "2" to listOf("EUR"))) { fail("Cancelled batch") }
+            else vm.create("Created", "cash", listOf("CNY"))
+            waiting.await()
+            assertEquals(if (batch) 2 else 1, recovery.keys().size)
+            vm.detach()
+            advanceUntilIdle()
+            assertTrue(repo.writes.isEmpty())
+            assertTrue(repo.currencyCalls.isEmpty())
+            assertTrue(recovery.keys().isEmpty())
+        }
+    }
+
+    @Test fun cancelledCurrencyRetryKeepsTheOriginalKey() = runTest { accountTask { vm, repo, recovery ->
+        vm.restore()
+        advanceUntilIdle()
+        repo.unknownWrite = true
+        vm.ensureCurrencies(mapOf("1" to listOf("USD"))) { fail("Uncertain write") }
+        advanceUntilIdle()
+        val original = recovery.keys().single()
+        val waiting = CompletableDeferred<Unit>()
+        recovery.beforeVerify = {
+            waiting.complete(Unit)
+            awaitCancellation()
+        }
+        vm.ensureCurrencies(mapOf("1" to listOf("USD"))) { fail("Cancelled retry") }
+        waiting.await()
+        vm.detach()
+        advanceUntilIdle()
+        assertEquals(listOf(original), recovery.keys())
+        assertEquals(1, repo.currencyCalls.size)
+    } }
+
+    @Test fun clearedKeyCannotBeRecreatedByAccountRetryOrCurrencyExpansion() = runTest {
+        for (currency in listOf(false, true)) accountTask { vm, repo, recovery ->
+            vm.restore()
+            advanceUntilIdle()
+            repo.unknownWrite = true
+            fun save() {
+                if (currency) vm.ensureCurrencies(mapOf("1" to listOf("USD"))) { fail("No verified write") }
+                else vm.create("Created", "cash", listOf("CNY"))
+            }
+            save()
+            advanceUntilIdle()
+            val key = recovery.keys().single()
+            recovery.complete(key)
+            repo.unknownWrite = false
+            save()
+            advanceUntilIdle()
+            assertEquals(1, repo.writes.size + repo.currencyCalls.size)
+            assertTrue(recovery.keys().isEmpty())
+            assertTrue(vm.state.value.changedAccountIds.isEmpty())
+        }
+    }
+
+    @Test fun anAccessChangeDuringCurrencyExpansionKeepsTheWholeBatchForLookup() = runTest {
+        accountTask { vm, repo, recovery ->
+            repo.second = accountValue("Second").copy(accountId = "2")
+            vm.restore()
+            advanceUntilIdle()
+            repo.currencyFailure = DomainFailure("workspace_access_denied", 403, FailureCategory.RECOVERABLE)
+            vm.ensureCurrencies(mapOf("1" to listOf("USD"), "2" to listOf("EUR"))) { fail("Batch interrupted") }
+            advanceUntilIdle()
+            assertEquals(repo.currencyCalls.single().map { it.idempotencyKey }, recovery.keys())
+        }
+    }
+
+    @Test fun ambiguousMissingReceiptNeverAuthorizesAnotherWrite() = runTest { accountTask { vm, repo, recovery ->
+        vm.restore()
+        advanceUntilIdle()
+        repo.unknownWrite = true
+        vm.create("Created", "cash", listOf("CNY"))
+        advanceUntilIdle()
+        val key = recovery.keys().single()
+        repo.unknownWrite = false
+        repo.accountReceiptFailure = DomainFailure("receipt_not_found", 404, FailureCategory.RECOVERABLE, commitState = "unknown")
+        vm.retryOriginal(key)
+        advanceUntilIdle()
+        assertEquals(1, repo.writes.size)
+        assertEquals(listOf(key), recovery.keys())
+        assertTrue(vm.state.value.currentAccounts.isEmpty())
+    } }
+
+    @Test fun contradictedRejectionCannotReleaseAnAccountOrCurrencyKey() = runTest {
+        val failure = DomainFailure("workspace_role_insufficient", 403, FailureCategory.RECOVERABLE, commitState = "unknown")
+        accountTask { vm, repo, recovery ->
+            vm.restore()
+            advanceUntilIdle()
+            repo.writeFailure = failure
+            vm.create("Created", "cash", listOf("CNY"))
+            advanceUntilIdle()
+            assertEquals(listOf(repo.writes.single().key), recovery.keys())
+        }
+        for (wholeBatch in listOf(false, true)) accountTask { vm, repo, recovery ->
+            vm.restore()
+            advanceUntilIdle()
+            if (wholeBatch) repo.currencyFailure = failure
+            else repo.currencyResults = { ImportCurrencyRequirementResult(it.accountId, null, failure) }
+            vm.ensureCurrencies(mapOf("1" to listOf("USD"))) { fail("No verified write") }
+            advanceUntilIdle()
+            assertEquals(listOf(repo.currencyCalls.single().single().idempotencyKey), recovery.keys())
+        }
+    }
+
+    @Test fun refusalOfRetryDoesNotDisproveOriginalWrite() = runTest { accountTask { vm, repo, recovery ->
+        vm.restore()
+        advanceUntilIdle()
+        repo.unknownWrite = true
+        vm.create("Created", "cash", listOf("CNY"))
+        advanceUntilIdle()
+        val key = recovery.keys().single()
+        repo.writeFailure = DomainFailure("workspace_role_insufficient", 403, FailureCategory.RECOVERABLE, commitState = "not_committed")
+        vm.retryOriginal(key)
+        advanceUntilIdle()
+        assertEquals(listOf(key, key), repo.writes.map { it.key })
+        assertEquals(listOf(key), recovery.keys())
+    } }
+
+    @Test fun ambiguousBatchItemsKeepOnlyTheirOwnKeys() = runTest {
+        for (status in listOf("updated", "failed")) accountTask { vm, repo, recovery ->
+            repo.second = accountValue("Second").copy(accountId = "2")
+            vm.restore()
+            advanceUntilIdle()
+            val raw = """{"account_id":"1","status":"$status",
+                "account":{"account_id":"1","name":"One","type":"cash","active":true,"deleted":false,
+                "account_revision":2,"currencies":["CNY","USD"],"receipt_id":"one","committed":true},
+                "error":{"code":"account_changed","status":409,"message":"changed","commit_state":"not_committed"}}"""
+            repo.currencyResults = { requirement ->
+                if (requirement.accountId == "1") Json.decodeFromString<ImportCurrencyRequirementResultDto>(raw).toDomain() else null
+            }
+            vm.ensureCurrencies(mapOf("1" to listOf("USD"), "2" to listOf("EUR"))) { fail("Ambiguous batch") }
+            advanceUntilIdle()
+            assertEquals(listOf(repo.currencyCalls.single().first().idempotencyKey), recovery.keys())
+            assertEquals(setOf("2"), vm.state.value.changedAccountIds)
+            assertEquals(listOf("CNY", "EUR"), vm.state.value.currentAccounts["2"]?.currencies)
+        }
+    }
+
+    @Test fun contradictoryAccountReceiptOutcomesNeverCompleteRecovery() = runTest {
+        val original = accountReceipt()
+        for (receipt in listOf(original.copy(status = "failed"),
+            original.copy(commitOutcome = ImportCommitOutcome(true, false, emptyList())))) {
+            accountTask { vm, repo, recovery ->
+                recovery.add("prior-key")
+                repo.receipts["prior-key"] = receipt
+                vm.restore()
+                advanceUntilIdle()
+                assertEquals(listOf("prior-key"), recovery.keys())
+                assertTrue(vm.state.value.currentAccounts.isEmpty())
+            }
+        }
+    }
+
+    @Test fun outerReceiptCannotOverrideUncommittedAccount() = runTest { accountTask { vm, repo, recovery ->
+        recovery.add("prior-key")
+        repo.receipts["prior-key"] = accountReceipt().copy(account = accountValue().copy(committed = false))
+        vm.restore()
+        advanceUntilIdle()
+        assertEquals(listOf("prior-key"), recovery.keys())
+        assertTrue(vm.state.value.currentAccounts.isEmpty())
+    } }
+
+    @Test fun aDeletedCreationCannotLeaveAnUndoStepOrASelection() = runTest { accountTask { vm, repo, recovery ->
+        vm.restore()
+        advanceUntilIdle()
+        repo.accountFailure = DomainFailure("account_not_found", 404, FailureCategory.RECOVERABLE)
+        vm.create("Created", "cash", listOf("CNY"))
+        advanceUntilIdle()
+        assertTrue(recovery.keys().isEmpty())
+        assertTrue(vm.state.value.changedAccountIds.isEmpty())
+        assertNull(vm.state.value.createdAccountId)
+        assertTrue(vm.state.value.accounts.isEmpty())
+        vm.undo()
+        advanceUntilIdle()
+        assertEquals(1, repo.writes.size)
     } }
 
     @Test fun unknownCreationRetriesOnlyExactOriginalAndRefreshOnlyQueries() = runTest { accountTask { vm, repo, recovery ->
@@ -587,7 +777,7 @@ class ImportAccountViewModelTest {
         vm.restore(); advanceUntilIdle(); repo.unknownWrite = true
         vm.create("Created", "cash", listOf("CNY")); advanceUntilIdle()
         val key = recovery.keys().single()
-        repo.writeFailure = DomainFailure("workspace_forbidden", 403, FailureCategory.RECOVERABLE)
+        repo.writeFailure = DomainFailure("workspace_role_insufficient", 403, FailureCategory.RECOVERABLE)
         vm.retryOriginal(key); advanceUntilIdle()
         assertEquals(listOf(key), recovery.keys())
         assertEquals(listOf(key), vm.state.value.pendingKeys)
@@ -628,7 +818,7 @@ class ImportAccountViewModelTest {
 
     @Test fun delayedLocalClearAfterDefiniteRefusalCannotPublishIntoDetachedState() = runTest { accountTask { vm, repo, recovery ->
         vm.restore(); advanceUntilIdle()
-        repo.writeFailure = DomainFailure("workspace_forbidden", 403, FailureCategory.RECOVERABLE)
+        repo.writeFailure = DomainFailure("workspace_role_insufficient", 403, FailureCategory.RECOVERABLE)
         val started = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
         recovery.beforeComplete = { withContext(NonCancellable) { started.complete(Unit); release.await() } }
         vm.create("Created", "cash", listOf("CNY")); started.await()
@@ -701,17 +891,21 @@ internal fun accountValue(name: String = "Created", revision: Long = 1, active: 
         mapOf("can_update" to true, "can_delete" to !active), "account-receipt", true)
 internal fun accountPatch(name: String) = StructuredObject(mapOf("name" to StructuredText(name)))
 internal fun accountReceipt(operation: String = "account_create") = ImportReceipt("account-receipt", null, operation, true,
-    "now", "completed", emptyMap(), null, null, null, null, "1", 1, accountValue())
+    "2026-11-16T00:00:00Z", null, emptyMap(), null, null, null, null, "1", 1, accountValue())
 private data class AccountWrite(val kind: String, val key: String, val revision: Long? = null, val name: String? = null,
     val type: String? = null, val currencies: List<String>? = null, val patch: StructuredObject? = null)
 private class AccountRecovery : ImportAccountRecovery {
     var beforeAdd: suspend (String) -> Unit = {}
+    var beforeVerify: suspend (String) -> Unit = {}
     var beforeComplete: suspend () -> Unit = {}
     val pending = linkedSetOf<String>(); var failAdd = false; var failComplete = false
     override suspend fun keys() = pending.toList().take(64)
     override suspend fun add(key: String) { beforeAdd(key); if (failAdd) throw DomainFailure("account_recovery_unavailable", 0, FailureCategory.RECOVERABLE); pending += key }
     override suspend fun complete(key: String) { beforeComplete(); if (failComplete) throw DomainFailure("import_recovery_unavailable", 0, FailureCategory.RECOVERABLE); pending -= key }
-    override suspend fun verify(key: String) = key in pending
+    override suspend fun verify(key: String): Boolean {
+        beforeVerify(key)
+        return key in pending
+    }
 }
 private class AccountRepository : CashImportLifecycleRepository by TaskRepository() {
     var current = accountValue(name = "Current name")

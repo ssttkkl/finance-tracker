@@ -33,14 +33,17 @@ internal fun checkedReceiptLedgerSequence(text: String): String = text.also {
 internal fun CashMutationResultPageDto.toDomain() = ImportResultPage(items.map { ImportResultItem(it.resultId, it.resultKind, it.itemRef, it.outcome, it.code, it.message, it.operationRef, it.transactionId, it.relationId, it.accountId) }, nextAfter,
     projectionRefs.map { ImportProjectionRef(it.transactionId, it.projectionId) }, projectionVersion)
 internal fun CashMutationResolveDto.toDomain() = ImportResolveResult(status, receipt?.toDomain())
-internal fun ImportCurrencyRequirementResultDto.toDomain() = when (status) {
-    "updated" -> ImportCurrencyRequirementResult(accountId,
-        account?.toDomain() ?: throw IllegalStateException("account_result_invalid"), null)
-    "failed" -> {
-        val failure = error ?: throw IllegalStateException("account_result_invalid")
-        ImportCurrencyRequirementResult(accountId, null, DomainFailure(failure.code, failure.status,
-            if (failure.status in 400..599) FailureCategory.RECOVERABLE else FailureCategory.UNKNOWN,
-            receiptId = failure.receiptId, commitState = failure.commitState))
+internal fun ImportCurrencyRequirementResultDto.toDomain(): ImportCurrencyRequirementResult {
+    val updated = account
+    val failure = error
+    return when {
+        status == "updated" && updated != null && failure == null ->
+            ImportCurrencyRequirementResult(accountId, updated.toDomain(), null)
+        status == "failed" && updated == null && failure != null ->
+            ImportCurrencyRequirementResult(accountId, null, DomainFailure(failure.code, failure.status,
+                if (failure.status in 400..599) FailureCategory.RECOVERABLE else FailureCategory.UNKNOWN,
+                receiptId = failure.receiptId, commitState = failure.commitState))
+        else -> ImportCurrencyRequirementResult(accountId, null,
+            DomainFailure("account_result_invalid", 200, FailureCategory.UNKNOWN, commitState = "unknown"))
     }
-    else -> throw IllegalStateException("account_result_invalid")
 }

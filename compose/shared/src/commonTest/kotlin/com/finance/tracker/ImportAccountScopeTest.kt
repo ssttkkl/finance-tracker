@@ -25,6 +25,22 @@ class ImportAccountScopeTest {
     private val headers = headersOf(HttpHeaders.ContentType, "application/json")
     private val account = """{"account_id":"9007199254740993","name":"Original","type":"cash","active":false,"currencies":["CNY"],"account_revision":2,"deleted":false,"capabilities":{"can_update":true,"can_delete":true},"receipt_id":"receipt","committed":true}"""
     private val receipt = """{"receipt_id":"receipt","operation_kind":"account_update","committed":true,"created_at":"2026-11-16T00:00:00Z","account":$account}"""
+    @Test fun accountResponseCannotDiscardAnExplicitContradiction() = runTest {
+        for (payload in listOf(account, receipt)) {
+            val body = payload.dropLast(1) + ""","commit_state":"unknown"}"""
+            val client = FinanceApiClient({ "https://current.example.test" }, Store(), MockEngine {
+                respond(body, headers = headers)
+            })
+            try {
+                val api = ImportAccountApi(client, scope)
+                assertFailsWith<ApiFailure> {
+                    if (payload == account) api.create("Original", "cash", listOf("CNY"), "key")
+                    else api.receiptByKey("key")
+                }
+            } finally { client.close() }
+        }
+    }
+
     @Test fun onlineEditsAndCurrencyRequirementsUseTheBoundWorkspaceWithoutLocalImports() = runTest {
         val store = Store()
         val seen = mutableListOf<HttpMethod>()

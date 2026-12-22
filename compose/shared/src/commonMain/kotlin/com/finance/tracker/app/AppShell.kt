@@ -1,6 +1,7 @@
 package com.finance.tracker.app
 
 import com.finance.tracker.core.*
+import com.finance.tracker.data.PlatformCashImportFileSource
 import com.finance.tracker.domain.*
 import com.finance.tracker.presentation.*
 import com.finance.tracker.resources.Res
@@ -1156,7 +1157,7 @@ internal fun DestinationScaffold(
         CashImportTaskScreen(state.cashImportRepository, state.financeRepository,
             importTask, accounts, state.session.activeWorkspaceId.orEmpty(),
             state.sizeClass, canWrite, state.registerImportExit, state.onCloseSecondaryPage, state.onImportDone,
-            state.onReviewImportPending, state.demoStatement)
+            state.onReviewImportPending, ::PlatformCashImportFileSource, state.demoStatement)
     }
 }
 

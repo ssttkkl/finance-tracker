@@ -31,13 +31,13 @@ import androidx.paging.PagingData
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.finance.tracker.core.*
-import com.finance.tracker.data.PlatformCashImportFileSource
 import com.finance.tracker.domain.*
 import com.finance.tracker.resources.Res
 import com.finance.tracker.resources.ic_arrow_back
 import com.finance.tracker.resources.ic_arrow_forward
 import com.finance.tracker.resources.ic_check
 import org.jetbrains.compose.resources.painterResource
+import io.github.vinceglb.filekit.PlatformFile
 import io.github.vinceglb.filekit.dialogs.FileKitMode
 import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
@@ -53,7 +53,7 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     task: CashImportTaskViewModel, account: ImportAccountViewModel, workspaceId: String,
     sizeClass: WindowSizeClass, canWrite: Boolean, registerExit: (((() -> Unit) -> Unit)?) -> Unit,
     onBack: () -> Unit, onDone: () -> Unit, onReviewPending: (CashFilters) -> Unit,
-    demoStatement: FileSource? = null) {
+    fileSource: (PlatformFile) -> BoundedFileSource, demoStatement: FileSource? = null) {
     val connection = LocalSessionConnection.current
     val currentConnection by rememberUpdatedState(connection)
     val canContinueWrite by rememberUpdatedState(canWrite && connection.canSubmit)
@@ -330,7 +330,7 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     }
     val picker = if (demoStatement == null) rememberFilePickerLauncher(
         type = FileKitType.File(listOf("csv", "xls", "xlsx", "pdf")), mode = FileKitMode.Multiple(maxItems = 20),
-        onError = { notice = ImportTaskNotice("picker", "copy_cb28b5a6f2"); replacementPassword = null; replacing = null; retryingLocal = null }, onResult = { result -> receive(result?.map(::PlatformCashImportFileSource)) }) else null
+        onError = { notice = ImportTaskNotice("picker", "copy_cb28b5a6f2"); replacementPassword = null; replacing = null; retryingLocal = null }, onResult = { result -> receive(result?.map(fileSource)) }) else null
     fun pick(ref: String?, password: String? = null) { replacing = ref; replacementPassword = password; if (notice?.source == "picker") notice = null; if (demoStatement != null) receive(listOf(demoStatement)) else picker?.launch() }
     val result = state.receipt != null || state.hasSubmission
     val busy = state.busy || accountState.busy || closingTaskId != null || connection.checking

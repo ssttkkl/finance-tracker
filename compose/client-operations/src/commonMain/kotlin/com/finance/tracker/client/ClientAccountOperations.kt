@@ -11,7 +11,6 @@ import com.finance.tracker.business.contracts.ImportCurrencyRequirementResultDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementsViewDto
 import com.finance.tracker.business.contracts.UpdateCashAccountDto
 import com.finance.tracker.business.domain.isCashOperationKey
-import com.finance.tracker.business.domain.pythonWhitespace
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -111,20 +110,3 @@ private fun requireRevision(revision: Long) {
 }
 
 private fun invalidAccountInput(): Nothing = throw ClientOperationFailure("plan_input_invalid", 400)
-
-fun isSelectableCashAccount(account: AccountCommandViewDto): Boolean =
-    !account.deleted && account.active && account.type in setOf("cash", "loan", "lend")
-
-fun missingCashAccountCurrencies(account: AccountCommandViewDto, required: List<String>): List<String> {
-    if (required.size > 100) throw ClientOperationFailure("account_payload_invalid", 422)
-    return required.map { value ->
-        val currency = value.trim { it.code in pythonWhitespace }
-        if (!currency.matches(Regex("[A-Za-z]{3}"))) throw ClientOperationFailure("account_payload_invalid", 422)
-        currency.uppercase()
-    }.distinct().filterNot { it in account.currencies }
-}
-
-fun validateCashAccountCurrencyChange(account: AccountCommandViewDto) {
-    if (account.deleted || account.capabilities["can_update"] != true)
-        throw ClientOperationFailure("workspace_forbidden", 403)
-}
