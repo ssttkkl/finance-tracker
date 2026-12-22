@@ -1,4 +1,4 @@
-//! 旧形状入口的读路径：账户、组合与收据子路径。
+//! 账户、工作区与投资查询。
 //!
 //! 这套入口只在 Compose 迁移完成前保留（D12），语义与分页读一致，不引入第二套事实来源。
 //! SQL 以 SQLite 结构书写，PostgreSQL 侧只把 `?` 换成 `$n`，两端共享同一份语句。
@@ -344,57 +344,6 @@ pub async fn pending_funding_relations(state: &AppState, workspace: &str) -> FtR
         })
         .collect();
     Ok(json!({ "items": items, "count": items.len() }))
-}
-
-/// 收据子路径：`row` / `relation` / `file` / `account` 分结果行与整体结果。
-pub async fn receipt_path(
-    state: &AppState,
-    access: &crate::workspace_access::WorkspaceAccess,
-    receipt_id: &str,
-    path: &str,
-) -> FtResult<Value> {
-    let receipt = crate::cash::receipt_by_id(state, access, receipt_id).await?;
-    let workspace = &access.workspace;
-    let mut segments = path.split('/').filter(|part| !part.is_empty());
-    let kind = segments.next().unwrap_or("");
-    let item = segments.next();
-    match (kind, item) {
-        ("", None) => Ok(receipt),
-        ("", Some(_)) => Err(FtError::not_found("receipt_path_not_found")),
-        (kind, item) => {
-            let mut sql = String::from(
-                "SELECT result_kind, item_ref, outcome, code, operation_ref, transaction_id, relation_id, account_id FROM cash_mutation_results WHERE workspace_id = ? AND receipt_id = ? AND result_kind = ?",
-            );
-            let mut binds = vec![
-                Bind::Text(workspace.to_string()),
-                Bind::Text(receipt_id.to_string()),
-                Bind::Text(kind.to_string()),
-            ];
-            if let Some(item) = item {
-                sql.push_str(" AND item_ref = ?");
-                binds.push(Bind::Text(item.to_string()));
-            }
-            sql.push_str(" ORDER BY id LIMIT 500");
-            let rows = select(state, &sql, &binds).await?;
-            let items: Vec<Value> = rows
-                .iter()
-                .map(|row| {
-                    json!({
-                        "result_kind": text_field(row, "result_kind"),
-                        "item_ref": text_field(row, "item_ref"),
-                        "outcome": text_field(row, "outcome"),
-                        "code": text_field(row, "code"),
-                        "operation_ref": text_field(row, "operation_ref"),
-                        "transaction_id": text_field(row, "transaction_id"),
-                        "relation_id": text_field(row, "relation_id"),
-                        "account_id": text_field(row, "account_id"),
-                    })
-                })
-                .collect();
-            access.recheck_read(state).await?;
-            Ok(json!({ "receipt_id": receipt_id, "kind": kind, "items": items, "count": items.len() }))
-        }
-    }
 }
 
 fn storage(error: sqlx::Error) -> FtError {

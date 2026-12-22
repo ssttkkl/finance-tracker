@@ -22,6 +22,12 @@
 - **WHEN** 用户在原工作区通过 `GET /api/v1/cash-mutations/receipts/by-key?key=...` 查询记账收据
 - **THEN** 服务端 MUST 只按一个完整的原操作键查询当前用户的收据。重复参数、别名、无效键返回 400，路径传键不能读取收据。合法键里经过编码的保留字符不改变键值
 
+#### Scenario: 读取收据明细
+
+- **WHEN** 原操作者在原工作区按收据 ID 读取 `rows` 或 `relations`
+- **THEN** 服务端 MUST 分别按结果 ID 升序返回流水或关联明细，使用 `after` 和 `limit` 翻页，结果 ID 与游标为十进制字符串。读取结束时 MUST 复验会话和当前工作区
+- **AND** 服务端 MUST NOT 通过旧单数路径、任意结果类型或附加路径段返回明细
+
 #### Scenario: 客户端按新契约调用
 
 - **WHEN** Rust CLI 或已适配的 Compose 客户端调用已移植能力

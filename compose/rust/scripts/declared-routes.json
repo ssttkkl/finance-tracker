@@ -112,6 +112,7 @@
   {
    "method": "GET",
    "path": "/api/v1/cash-mutations/receipts/{receipt_id}/$path",
+   "retired": true,
    "source": "FinanceModule.kt"
   },
   {

@@ -183,12 +183,17 @@ def batch_one(account_id):
     receipt_id = record["receipt_id"]
     status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/%s" % receipt_id)
     check("收据按 id", (status, payload.get("receipt_id")), (200, receipt_id))
-    status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/%s/row" % receipt_id)
-    check("收据子路径 row", (status, payload.get("kind")), (200, "row"))
+    root = "/api/v1/cash-mutations/receipts/" + receipt_id
+    for page in ("rows", "relations"):
+        status, payload, _ = call("GET", root + "/" + page + "?limit=1")
+        check("收据分页 " + page, (status, "next_after" in payload, "projection_version" in payload), (200, True, True))
+    for suffix in ("row?limit=0", "relation", "account", "file", "unknown", "row/1/extra", "rows/extra"):
+        status, payload, _ = call("GET", root + "/" + suffix)
+        check("无通配收据明细 " + suffix, (status, error_code(payload), "items" in payload), (501, "not_migrated", False))
     status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key?key=legacy-b1-1")
     check("收据按 key（查询参数）", (status, payload.get("receipt_id")), (200, receipt_id))
     status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key/legacy-b1-1")
-    check("路径不再接受操作键", status, 404)
+    check("路径不再接受操作键", (status, error_code(payload)), (501, "not_migrated"))
     for query in ("", "key=", "key=missing&key=legacy-b1-1", "idempotency_key=legacy-b1-1",
                   "key=legacy-b1-1&other=1", "key=%20legacy-b1-1", "key=a%00b",
                   "key=a%09b", "key=" + "a" * 256):
@@ -222,6 +227,8 @@ def batch_one(account_id):
     check("openapi 状态", status, 200)
     check("openapi 含账户路径", "/api/v1/accounts" in payload.get("paths", {}), True)
     check("openapi 方法", sorted(payload["paths"]["/api/v1/accounts"].keys()), ["get", "post"])
+    prefix = "/api/v1/cash-mutations/receipts/{receipt_id}/"
+    check("收据明细只列分页路径", sorted(p.removeprefix(prefix) for p in payload["paths"] if p.startswith(prefix)), ["relations", "rows"])
 
 
 def batch_two(account_id):

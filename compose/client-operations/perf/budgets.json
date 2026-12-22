@@ -1610,8 +1610,14 @@
   {
    "kind": "http",
    "method": "GET",
-   "path": "/api/v1/cash-mutations/receipts/{receipt_id}/{*path}",
-   "handler": "legacy_receipt_path"
+   "path": "/api/v1/cash-mutations/receipts/{receipt_id}/relations",
+   "handler": "receipt_relations"
+  },
+  {
+   "kind": "http",
+   "method": "GET",
+   "path": "/api/v1/cash-mutations/receipts/{receipt_id}/rows",
+   "handler": "receipt_rows"
   },
   {
    "kind": "http",
@@ -2300,7 +2306,7 @@
  },
  "routes": {
   "note": "Rust 服务端路由清单：implemented 来自 main.rs 和生成合同，not_migrated 来自旧 Kotlin 后端声明。",
-  "declaredTotal": 60,
+  "declaredTotal": 59,
   "implemented": [
    {
     "method": "GET",
@@ -2664,8 +2670,13 @@
    },
    {
     "method": "GET",
-    "path": "/api/v1/cash-mutations/receipts/{receipt_id}/{*path}",
-    "handler": "legacy_receipt_path"
+    "path": "/api/v1/cash-mutations/receipts/{receipt_id}/relations",
+    "handler": "receipt_relations"
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/cash-mutations/receipts/{receipt_id}/rows",
+    "handler": "receipt_rows"
    },
    {
     "method": "POST",
@@ -2909,6 +2920,14 @@
    {
     "method": "GET",
     "path": "/api/v1/cash-ledger/catalog"
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/cash-mutations/receipts/{receipt_id}/relations"
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/cash-mutations/receipts/{receipt_id}/rows"
    },
    {
     "method": "GET",

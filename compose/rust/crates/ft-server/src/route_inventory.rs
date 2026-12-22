@@ -4,7 +4,7 @@
 //! 本实现尚未移植的入口，统一由兜底 handler 返回 501 `not_migrated`，不做静默 404。
 
 /// 旧后端声明中尚需支持的入口总数（含 `/openapi.json`）。
-pub const DECLARED_TOTAL: usize = 60;
+pub const DECLARED_TOTAL: usize = 59;
 
 pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("DELETE", "/api/v1/accounts/by-id/{account_id}"),
@@ -35,7 +35,8 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("GET", "/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}"),
     ("GET", "/api/v1/cash-mutations/receipts/by-key"),
     ("GET", "/api/v1/cash-mutations/receipts/{receipt_id}"),
-    ("GET", "/api/v1/cash-mutations/receipts/{receipt_id}/{*path}"),
+    ("GET", "/api/v1/cash-mutations/receipts/{receipt_id}/relations"),
+    ("GET", "/api/v1/cash-mutations/receipts/{receipt_id}/rows"),
     ("GET", "/api/v1/cash-records/{transaction_id}/association-targets"),
     ("GET", "/api/v1/diagnostics/routes"),
     ("GET", "/api/v1/evidence/investment-events/{event_id}"),

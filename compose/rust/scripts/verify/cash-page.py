@@ -3745,7 +3745,7 @@ with tempfile.TemporaryDirectory() as temp:
             sql(f"UPDATE cash_mutation_receipts SET user_id='{original}' WHERE id='{rid}'")
         if pg:
             for path, table in [(root,"cash_mutation_receipts"),("receipts/by-key?key="+key,"cash_mutation_receipts"),
-                                (root+"/rows","cash_mutation_results"),(root+"/row","cash_mutation_results")]:
+                                (root+"/rows","cash_mutation_results"),(root+"/relations","cash_mutation_results")]:
                 deny_during_read(table,lambda: mutation(path,status=403))
         large = dict(receipt,summary=dict(merged_draft=2147483648))
         def replace(summary):

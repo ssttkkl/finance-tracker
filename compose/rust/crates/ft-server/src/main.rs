@@ -282,6 +282,24 @@ async fn receipt_by_id(
     Ok(Json(cash::receipt_by_id(&state, &access, &receipt_id).await?))
 }
 
+async fn receipt_rows(
+    State(state): State<AppState>,
+    access: WorkspaceAccess,
+    Path(receipt_id): Path<String>,
+    Query(query): Query<Vec<(String, String)>>,
+) -> ApiResult<Value> {
+    Ok(Json(cash::result_page(&state, &access, &receipt_id, "row", query).await?))
+}
+
+async fn receipt_relations(
+    State(state): State<AppState>,
+    access: WorkspaceAccess,
+    Path(receipt_id): Path<String>,
+    Query(query): Query<Vec<(String, String)>>,
+) -> ApiResult<Value> {
+    Ok(Json(cash::result_page(&state, &access, &receipt_id, "relation", query).await?))
+}
+
 async fn create_batch(State(state): State<AppState>, WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess) -> ApiResult<Value> {
     Ok(Json(import::create_batch(&state, &workspace, &actor).await?))
 }
@@ -830,20 +848,6 @@ async fn cash_edit_context_plan(
     Ok(Json(cash_page::draft::get(&state, &access, &edit_context_id, true).await?))
 }
 
-async fn legacy_receipt_path(
-    State(state): State<AppState>,
-    access: WorkspaceAccess,
-    Path((receipt_id, path)): Path<(String, String)>,
-    Query(query): Query<Vec<(String, String)>>,
-) -> ApiResult<Value> {
-    let kind = match path.as_str() {
-        "rows" => "row",
-        "relations" => "relation",
-        _ => return Ok(Json(legacy::receipt_path(&state, &access, &receipt_id, &path).await?)),
-    };
-    Ok(Json(cash::result_page(&state, &access, &receipt_id, kind, query).await?))
-}
-
 async fn legacy_current_workspace(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
     Ok(Json(legacy::current_workspace(&state, &workspace).await?))
 }
@@ -1146,6 +1150,8 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-categories/{category_id}", patch(update_category).delete(legacy_delete_category))
         .route("/api/v1/cash-records", post(create_investment_cash_record))
         .route("/api/v1/cash-mutations/receipts/{receipt_id}", get(receipt_by_id))
+        .route("/api/v1/cash-mutations/receipts/{receipt_id}/rows", get(receipt_rows))
+        .route("/api/v1/cash-mutations/receipts/{receipt_id}/relations", get(receipt_relations))
         .route("/api/v1/cash-import/files", post(upload_import_file).layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/api/v1/cash-import/batches", post(create_batch))
         .route("/api/v1/cash-import/batches/{batch_id}", get(get_batch))
@@ -1180,7 +1186,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}", get(cash_plan_item))
         .route("/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan", get(cash_edit_context_plan))
         .route("/api/v1/cash-mutations/receipts/by-key", get(receipt_by_key))
-        .route("/api/v1/cash-mutations/receipts/{receipt_id}/{*path}", get(legacy_receipt_path))
         .route("/openapi.json", get(openapi_document))
         .route("/api/v1/accounts/by-id/{account_id}", get(legacy_account).patch(patch_account).delete(delete_account))
         .route("/api/v1/cash-categories/{category_id}/reorder", post(legacy_reorder_category))
