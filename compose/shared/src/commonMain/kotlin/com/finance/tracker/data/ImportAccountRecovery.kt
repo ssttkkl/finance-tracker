@@ -1,21 +1,16 @@
-package com.finance.tracker.core
+package com.finance.tracker.data
 
+import com.finance.tracker.domain.ImportAccountRecovery
+import com.finance.tracker.core.ImportRecoveryStorage
 import com.finance.tracker.domain.DomainFailure
 import com.finance.tracker.domain.FailureCategory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-interface ImportAccountRecovery {
-    suspend fun keys(): List<String>
-    suspend fun add(key: String)
-    suspend fun complete(key: String)
-    suspend fun verify(key: String): Boolean
-}
-
-class ScopedImportAccountRecovery(scope: ImportRecoveryScope, private val storage: ImportRecoveryStorage,
+internal class ScopedImportAccountRecovery(scope: ImportRecoveryScope, private val storage: ImportRecoveryStorage,
     forManualBooking: Boolean = false) : ImportAccountRecovery {
-    private val prefix = importRecoveryNamespace(scope) +
+    private val prefix = recoveryNamespace(scope, "cash-import") +
         if (forManualBooking) ":booking-account-command:" else ":account-command:"
     private val mutex = Mutex()
 

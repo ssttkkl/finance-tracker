@@ -434,18 +434,10 @@ private fun FinanceTrackerAppContent(
                     val destination = remember(apiClient) {
                         movableContentOf<DestinationState> { state -> DestinationScaffold(state) }
                     }
-                    val maintenanceRecovery = remember(apiOrigin, demoMode, currentSession.user.email, currentSession.activeWorkspaceId) {
-                        if (demoMode || currentSession.activeWorkspaceId.isNullOrBlank()) InMemoryCashMaintenanceRecoveryStore()
-                        else ScopedCashMaintenanceRecoveryStore(ImportRecoveryScope(apiOrigin, currentSession.user.email, currentSession.activeWorkspaceId), createPlatformImportRecoveryStorage())
+                    val recovery = remember(apiOrigin, demoMode, currentSession.user.email, currentSession.activeWorkspaceId) {
+                        createCashRecoveryStores(apiOrigin, currentSession, demoMode)
                     }
-                    val importStores = remember(apiOrigin, demoMode, currentSession.user.email, currentSession.activeWorkspaceId) {
-                        val storage = if (demoMode) InMemoryImportRecoveryStorage() else createPlatformImportRecoveryStorage()
-                        val recoveryScope = ImportRecoveryScope(apiOrigin, currentSession.user.email, currentSession.activeWorkspaceId.orEmpty())
-                        Triple(ScopedImportRecoveryStore(recoveryScope, storage, online = !demoMode),
-                            ScopedImportAccountRecovery(recoveryScope, storage),
-                            ScopedImportAccountRecovery(recoveryScope, storage, forManualBooking = true))
-                    }
-                    val importRepository = remember(graph, importStores, SessionInstance(currentSession)) {
+                    val importRepository = remember(graph, recovery, SessionInstance(currentSession)) {
                         graph.cashImportRepository.forSession(currentSession)
                     }
                     val assistantWorkspaceId = currentSession.activeWorkspaceId
@@ -507,9 +499,9 @@ private fun FinanceTrackerAppContent(
                         cashMaintenanceRepository = graph.cashMaintenanceRepository,
                         cashCreationRepository = graph.cashCreationRepository,
                         cashImportRepository = importRepository,
-                        importRecovery = importStores.first,
-                        importAccountRecovery = importStores.second,
-                        bookingAccountRecovery = importStores.third,
+                        importRecovery = recovery.imports,
+                        importAccountRecovery = recovery.importAccounts,
+                        bookingAccountRecovery = recovery.bookingAccounts,
                         registerImportExit = registerImportExit,
                         onImportDone = { importCompletedAwaitingReturn = true },
                         onImportRecovered = {
@@ -522,7 +514,7 @@ private fun FinanceTrackerAppContent(
                         },
                         importPendingFilters = importPendingFilters,
                         onImportPendingFiltersApplied = { importPendingFilters = null },
-                        cashMaintenanceRecovery = maintenanceRecovery,
+                        cashMaintenanceRecovery = recovery.maintenance,
                         sessionRepository = graph.sessionRepository,
                         diagnosticLogger = graph.diagnosticLogger,
                         demoStatement = graph.demoStatement,

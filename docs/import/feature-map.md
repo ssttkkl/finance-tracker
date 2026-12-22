@@ -2,7 +2,7 @@
 
 [账单分类](../../compose/rust/crates/ft-import/src/record_type.rs)使用来源证据。银行摘要明确为跨境汇款时保留转入或转出方向。只有摘要明确购汇、结汇或汇兑等业务时才按换汇处理。有效交易缺少业务类型时保留金额和币种，保存为草稿，不参与统计。异常行跳过并在处理明细说明原因。完整对方账号仅在有权限的预览详情中读取。
 
-正式导入页一次读取账户、分类和账本选项。请求发不出去时显示“网络异常”，可以重试。账户恢复完成后才可确认导入。
+正式导入页一次读取账户、分类和账本选项。请求发不出去时显示“网络异常”，可以重试。[导入恢复记录](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/ImportRecoveryStore.kt)与[建户操作](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/ImportAccountRecovery.kt)分开保存。账户恢复完成后才可确认导入。
 
 Rust 服务用[独立进程](../../compose/rust/crates/ft-server/src/worker.rs)解析工行 PDF 和 XLS、XLSX 账单。PDFium 随镜像分发。服务先读取 CSV、XLS、XLSX 表头或 PDF 首页。只有一个渠道匹配时才解析业务行。识别失败时，三端允许移除文件后重新选择，CLI 停止准备，不入账。CLI 和在线文件请求复用同一解析逻辑，三端正式导入页共用[在线任务](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/OnlineImportWorkflow.kt)。
 

@@ -1,8 +1,7 @@
-package com.finance.tracker.core
+package com.finance.tracker.data
 
-import com.finance.tracker.domain.DomainFailure
-import com.finance.tracker.domain.FailureCategory
-import com.finance.tracker.domain.ImportFrozenCommand
+import com.finance.tracker.core.ImportRecoveryStorage
+import com.finance.tracker.domain.*
 import io.ktor.util.hex
 import io.ktor.util.sha256
 import kotlinx.coroutines.CancellationException
@@ -14,36 +13,17 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-data class ImportRecoveryScope(val apiOrigin: String, val principal: String, val workspaceId: String)
-
-sealed interface ImportRecoveryPointer {
-    data class Session(val sessionId: String) : ImportRecoveryPointer
-    data class Submission(val sessionId: String, val command: ImportFrozenCommand) : ImportRecoveryPointer
-    data class Receipt(val receiptId: String) : ImportRecoveryPointer
+internal data class ImportRecoveryScope(val apiOrigin: String, val principal: String, val workspaceId: String) {
+    override fun toString() = "ImportRecoveryScope(<redacted>)"
 }
 
-interface ImportRecoveryStore {
-    suspend fun load(): ImportRecoveryPointer?
-    suspend fun save(value: ImportRecoveryPointer)
-    suspend fun clear()
-}
-
-interface ImportRecoveryStorage {
-    suspend fun read(key: String): String?
-    suspend fun write(key: String, value: String)
-    suspend fun remove(key: String)
-    suspend fun keys(prefix: String, limit: Int): List<String> = error("import_recovery_unavailable")
-}
-
-expect fun createPlatformImportRecoveryStorage(): ImportRecoveryStorage
-
-class ScopedImportRecoveryStore(
+internal class ScopedImportRecoveryStore(
     scope: ImportRecoveryScope,
     private val storage: ImportRecoveryStorage,
     online: Boolean = false,
 ) : ImportRecoveryStore {
     private val mutex = Mutex()
-    private val key = importRecoveryNamespace(scope) + if (online) ":online" else ""
+    private val key = recoveryNamespace(scope, "cash-import") + if (online) ":online" else ""
 
     override suspend fun load(): ImportRecoveryPointer? = mutex.withLock {
         val text = access { storage.read(key) } ?: return@withLock null
@@ -71,12 +51,12 @@ class ScopedImportRecoveryStore(
     catch (_: Exception) { throw DomainFailure("import_recovery_unavailable", 0, FailureCategory.RECOVERABLE) }
 }
 
-internal fun importRecoveryNamespace(scope: ImportRecoveryScope): String {
+internal fun recoveryNamespace(scope: ImportRecoveryScope, topic: String): String {
     require(scope.apiOrigin.isNotBlank() && scope.apiOrigin.length <= 2048 && scope.principal.isNotBlank() &&
         scope.principal.length <= 320 && scope.workspaceId.isNotBlank() && scope.workspaceId.length <= 128) { "import_recovery_scope_invalid" }
     val namespace = listOf(scope.apiOrigin, scope.principal, scope.workspaceId).joinToString("") { "${it.length}:$it" }
     // 摘要只作本机命名空间，不替代服务端的所有者及权限校验。
-    return "finance-tracker:cash-import:v1:" + hex(sha256(namespace.encodeToByteArray()))
+    return "finance-tracker:$topic:v1:" + hex(sha256(namespace.encodeToByteArray()))
 }
 
 private val rustImportId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
@@ -151,11 +131,3 @@ private object StoredImportPointerSerializer : KSerializer<StoredImportPointer> 
 }
 
 private fun invalidRecovery(): Nothing = throw DomainFailure("import_recovery_invalid", 0, FailureCategory.RECOVERABLE)
-
-class InMemoryImportRecoveryStorage : ImportRecoveryStorage {
-    private val values = mutableMapOf<String, String>()
-    override suspend fun read(key: String) = values[key]
-    override suspend fun write(key: String, value: String) { values[key] = value }
-    override suspend fun remove(key: String) { values.remove(key) }
-    override suspend fun keys(prefix: String, limit: Int) = values.keys.filter { it.startsWith(prefix) }.take(limit)
-}

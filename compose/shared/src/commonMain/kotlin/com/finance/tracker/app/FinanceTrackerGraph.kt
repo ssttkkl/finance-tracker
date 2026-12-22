@@ -1,5 +1,15 @@
 package com.finance.tracker.app
 
+import com.finance.tracker.domain.CashMaintenanceRecoveryStore
+import com.finance.tracker.domain.ImportAccountRecovery
+import com.finance.tracker.domain.ImportRecoveryStore
+import com.finance.tracker.core.InMemoryImportRecoveryStorage
+import com.finance.tracker.core.createPlatformImportRecoveryStorage
+import com.finance.tracker.data.ImportRecoveryScope
+import com.finance.tracker.data.InMemoryCashMaintenanceRecoveryStore
+import com.finance.tracker.data.ScopedCashMaintenanceRecoveryStore
+import com.finance.tracker.data.ScopedImportAccountRecovery
+import com.finance.tracker.data.ScopedImportRecoveryStore
 import com.finance.tracker.core.TokenStore
 import com.finance.tracker.core.DiagnosticLogger
 import com.finance.tracker.core.createDiagnosticLogger
@@ -34,6 +44,24 @@ import com.finance.tracker.data.registerWithCredentials
 import com.finance.tracker.domain.FinanceRepository
 import com.finance.tracker.domain.FileSource
 import com.finance.tracker.domain.SessionRepository
+
+internal class CashRecoveryStores(
+    val imports: ImportRecoveryStore,
+    val importAccounts: ImportAccountRecovery,
+    val bookingAccounts: ImportAccountRecovery,
+    val maintenance: CashMaintenanceRecoveryStore,
+)
+
+internal fun createCashRecoveryStores(apiOrigin: String, session: Session, demo: Boolean): CashRecoveryStores {
+    val scope = ImportRecoveryScope(apiOrigin, session.user.email, checkNotNull(session.activeWorkspaceId))
+    val storage = if (demo) InMemoryImportRecoveryStorage() else createPlatformImportRecoveryStorage()
+    return CashRecoveryStores(
+        imports = ScopedImportRecoveryStore(scope, storage, online = !demo),
+        importAccounts = ScopedImportAccountRecovery(scope, storage),
+        bookingAccounts = ScopedImportAccountRecovery(scope, storage, forManualBooking = true),
+        maintenance = if (demo) InMemoryCashMaintenanceRecoveryStore() else ScopedCashMaintenanceRecoveryStore(scope, storage),
+    )
+}
 
 internal val importFileSource: (PlatformFile) -> BoundedFileSource = ::PlatformCashImportFileSource
 
