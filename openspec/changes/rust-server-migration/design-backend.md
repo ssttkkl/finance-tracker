@@ -177,7 +177,7 @@ struct FtError { status: StatusCode, code: &'static str, details: Option<Value> 
 - 请求日志只记录方法、路由模板、状态码、耗时、请求 ID 和构建版本，不记录用户或工作区标识、载荷和令牌。
 - 领域计数：导入批次各阶段耗时与行数、写集字节数、收据结果计数、弃用入口调用量（D12）。
 - 运行期读数：`GET /api/v1/diagnostics/deprecated-usage` 返回旧写集入口按天的调用计数（仅管理员），供判断下线时机。
-- 健康：`/healthz`（进程存活）、`/readyz`（依赖自检）。
+- CI 和本地反向代理使用 `/healthz` 检查 Rust 进程存活。依赖自检使用 `/readyz`，包括数据库和账单解析进程。后端不再提供 `/health`。局域网反向代理只公开 `/healthz`，拒绝将 `/health` 和 `/readyz` 重定向到网页首页。同结构版本备份只包含当前 Rust 数据库，不依赖离线增量表或旧迁移工具。
 - 错误上报：可选 Sentry（DSN 未配置时静默关闭）。
 
 ### 3.9 解析隔离 worker

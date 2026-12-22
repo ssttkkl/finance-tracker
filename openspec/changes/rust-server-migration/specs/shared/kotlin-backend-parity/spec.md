@@ -16,6 +16,12 @@
 
 未移植入口 MUST 以可识别状态返回并在清单中登记，且不得以代理旧后端或局部实现宣称全量迁移完成。
 
+#### Scenario: 运行环境使用正式存活探测路径
+
+- **WHEN** CI 或局域网反向代理探测 Rust 服务是否存活
+- **THEN** 调用方 MUST 使用 `/healthz`，Rust 服务 MUST NOT 为 `/health` 保留成功响应
+- **AND** 检查依赖是否就绪时 MUST 使用 `/readyz`
+
 #### Scenario: 现金流水必须明确记录来源
 
 - **WHEN** 在 SQLite 或 PostgreSQL 保存现金流水

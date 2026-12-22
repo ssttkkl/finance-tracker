@@ -1372,8 +1372,6 @@ fn router(state: AppState) -> Router {
         .merge(ft_contracts::cash_ledger_routes!(crate))
         .route("/api/v1/cash-ledger/evidence", post(cash_evidence))
         .route("/healthz", get(healthz))
-        // QA 与旧反代探测的是 `/health`，保留别名。
-        .route("/health", get(healthz))
         .route("/readyz", get(readyz))
         .route(
             "/api/v1/auth/workspaces/{workspace_id}/members",

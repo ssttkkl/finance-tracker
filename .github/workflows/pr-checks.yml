@@ -156,7 +156,7 @@ jobs:
               cat "$qa_runtime/backend.log"
               exit 1
             fi
-            if curl --fail --silent --connect-timeout 1 --max-time 2 "$FT_API_PROXY_ORIGIN/health" > /dev/null; then
+            if curl --fail --silent --connect-timeout 1 --max-time 2 "$FT_API_PROXY_ORIGIN/healthz" > /dev/null; then
               backend_ready=true
               break
             fi

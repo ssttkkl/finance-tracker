@@ -1,12 +1,12 @@
 # 本地 Docker + PostgreSQL 部署
 
-本部署在一台机器上运行 Kotlin 后端、Compose Web、PostgreSQL 和 Caddy TLS 入口，供同一局域网内的浏览器访问。Caddy 是唯一入口，后端、Web 和数据库不直接暴露到宿主机。
+本部署在一台机器上运行 Rust 后端、Compose Web、PostgreSQL 和 Caddy TLS 入口，供同一局域网内的浏览器访问。Caddy 是唯一入口，后端、Web 和数据库不直接暴露到宿主机。
 
 ```mermaid
 flowchart LR
   Browser["浏览器<br/>https://192.168.1.111:8443"] --> Caddy["caddy<br/>内部 CA + TLS"]
   Caddy --> Web["web<br/>nginx :80"]
-  Web -->|"/api/*、/health"| Api["api<br/>Rust :8080"]
+  Web -->|"/api/*、/healthz"| Api["api<br/>Rust :8080"]
   Api --> Db[("db<br/>PostgreSQL 17")]
 ```
 
@@ -75,10 +75,12 @@ iOS / iPadOS：
 
 ```bash
 curl --cacert certs/finance-tracker-local-ca.crt \
-  https://192.168.1.111:8443/health
+  https://192.168.1.111:8443/healthz
 ```
 
-浏览器打开 `https://192.168.1.111:8443`，注册第一个账号并创建 workspace；后端不会自动创建 workspace。若浏览器仍提示证书错误，先确认根证书已信任并重启浏览器，不要通过长期忽略证书错误来使用。
+`/healthz` 应返回 `{"status":"ok"}`。在 API 容器内使用 `docker compose exec -T api curl -fsS http://127.0.0.1:8080/readyz` 检查数据库和解析进程。Web 入口不公开就绪信息，访问 `/readyz` 或旧地址 `/health` 返回 404。
+
+浏览器打开 `https://192.168.1.111:8443`，注册第一个账号并创建工作区。若浏览器仍提示证书错误，先确认根证书已信任并重启浏览器，不要通过长期忽略证书错误来使用。
 
 如果其他设备无法访问，先在本机用局域网地址验证，再检查 macOS 防火墙是否允许 Docker 入站，以及路由器是否隔离了无线客户端。
 
@@ -111,24 +113,37 @@ Caddy 会为新 IP 自动签发新证书；根证书不变，已安装的设备�
 set -a
 . ./.env
 set +a
+umask 077
 mkdir -p "$HOME/finance-tracker-backups"
 docker compose exec -T db pg_dump -U "$FT_POSTGRES_USER" -d "$FT_POSTGRES_DB" -Fc \
   > "$HOME/finance-tracker-backups/finance-$(date +%Y%m%d-%H%M%S).dump"
 ```
 
-在仓库根目录确认备份文件可读，停止所有连接该库的应用写入进程。恢复完成后，在重开服务前为每个工作区更换增量同步标识，清除备份内的历史变更标记。支持增量同步的 `ft` 下次联网时重新获取完整快照，即使恢复后的账本版本号与设备缓存相同也适用。
+**备份也会恢复当时的会话和访问权限。** 备份后已退出的登录、撤销的邀请、移除的成员或修改过的密码都可能重新生效。恢复期间保持外部入口关闭。开放前根据备份后的权限变更逐项检查，作废旧会话和未使用的邀请，处理已撤销的成员权限或已更改的登录凭据。无法确认时保持隔离。
+
+只将可信备份恢复到相同结构版本的 Rust 数据库。先确认目标库名、备份时间和当前数据的独立备份。恢复会替换备份覆盖的对象，恢复期间停止所有连接该库的应用。建议先在单独的空库验证备份可读、服务能启动并能查到预期收支。
 
 ```bash
 set -e
+set -a
+. ./.env
+set +a
+backup="$HOME/finance-tracker-backups/<备份文件>.dump"
+test -s "$backup"
+docker compose exec -T db pg_restore --list < "$backup" >/dev/null
 docker compose stop caddy web api
 docker compose exec -T db pg_restore -U "$FT_POSTGRES_USER" -d "$FT_POSTGRES_DB" \
-  --clean --if-exists --single-transaction --exit-on-error < "$HOME/finance-tracker-backups/<备份文件>.dump"
-docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U "$FT_POSTGRES_USER" -d "$FT_POSTGRES_DB" \
-  < scripts/invalidate-restored-ledger-changes.sql
-docker compose start api web caddy
+  --clean --if-exists --single-transaction --exit-on-error < "$backup"
 ```
 
-跨数据库结构版本恢复时，先将旧备份还原到新建的空数据库，再按服务支持的迁移流程升级并切换。旧备份的清理清单不包含新版新增的数据表和约束。
+恢复失败时保持应用停止，检查备份、数据库结构版本和错误输出。恢复成功后，在隔离环境检查工作区、最近收支、余额和访问权限。确认可安全开放后再启动服务。
+
+```bash
+docker compose start api web
+docker compose exec -T api curl -fsS http://127.0.0.1:8080/readyz
+```
+
+看到 `ready` 和预期的结构版本后再运行 `docker compose start caddy`。用户需要重新登录，尚未确认的导入请重新上传并预览。
 
 数据库密码通过 `.env` 和容器环境传递，不要写进命令行或提交到 Git。
 
@@ -151,7 +166,7 @@ git checkout <本次变更前的提交>
 docker compose up -d --build
 ```
 
-如果旧代码不接受当前 schema 版本，先在旧环境验证数据库版本；不要通过修改 `alembic_version` 绕过校验。只有确认不再需要本地数据时，才执行 `docker compose down -v`。
+回滚前用备份验证目标服务能识别当前数据库结构版本。如果校验失败，保留原卷，使用与备份结构匹配的服务版本。不要手动修改 `ft_schema_version`。
 
 ## 排查
 
@@ -160,4 +175,4 @@ docker compose up -d --build
 3. 证书错误时重新安装根证书；`curl --cacert` 失败时检查地址、端口和系统时间。
 4. `curl -I --cacert certs/finance-tracker-local-ca.crt https://192.168.1.111:8443/` 的响应头应包含 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: require-corp`。
 5. 登录返回 CORS 或 origin 错误时，核对 `.env` 的 `FT_WEB_HOST`/`FT_WEB_PORT` 与浏览器地址是否完全一致（协议、主机、端口）。
-6. schema 版本不匹配时，后端会失败关闭；空库由 `ft-server` 启动时按 `compose/rust/schema/postgresql.sql` 建立基线。历史库按丢弃处理：清空后重建，不写迁移脚本（见 `openspec/changes/rust-server-migration/tasks.md` D7）。
+6. schema 版本不匹配时，后端会失败关闭；空库由 `ft-server` 启动时按 `compose/rust/schema/postgresql.sql` 建立基线。版本不匹配时保留原库和备份，使用匹配的服务版本或另建空库。

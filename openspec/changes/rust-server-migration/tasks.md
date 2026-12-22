@@ -1,5 +1,15 @@
 # 任务
 
+## Rust 部署探测与同版本备份
+
+- [x] 1. 思考。B 类。CI 和局域网代理依赖兼容路径 /health，启动规格使用 /healthz 和 /readyz。部署文档还要求恢复后运行仅适用于旧增量日志表的脚本，Rust 空库没有这些表。
+- [x] 2. 计划。按既定的无兼容要求移除后端别名，同步 CI、本地 Nginx、入口清单和部署说明。Web 预览工具独立检查自己的静态站，不改变其行为。只验证同版本合成备份，不迁移历史库，不操作真实账本、生产实例或第三方。
+- [x] 3. 拆分。先验证旧别名仍成功，复现旧 SQL 在 Rust 测试库失败，再检查正式探测、代理和备份恢复。
+- [x] 4. 构建。旧服务对 /health 返回成功，Rust 库恢复后执行旧 SQL 缺少 alembic_version，Nginx 去掉别名后还会返回首页 200。改用正式探测路径，删除旧 SQL，代理明确拒绝未公开的探测。
+- [x] 5. 审查。独立 5a 工程、安全和 5b 契约复核通过。保留独立 Web 预览进程的自检，隔离恢复后检查会话与成员权限再开放入口。无用户界面改动。
+- [x] 6. 验证。2026-12-22 13:52 CST，HEAD 和基线 3be4cda9b。cargo build 和 cargo test --locked --offline -p ft-server 29 项、web-origins.py、gen-routes.py --check、gen-entrypoints.py --check（111 个 HTTP、53 个 CLI）、rustfmt 改动文件、OpenSpec 全部严格校验 43 项和 git diff --check 通过。SQLite 与 PostgreSQL 18 的服务存活和就绪通过，旧路径不再成功。专用临时库 pg_dump、pg_restore 后登录和 ft cash list --json 读回合成收支。docker compose --env-file .env.example config --quiet 通过，断网 Nginx 1.27 容器对模拟上游实测 /healthz 返回 200 和预期 JSON，/health 及 /readyz 返回 404。
+- [x] 7. 收尾。同步部署和开发说明、生成清单与运维验证命令，沿用现有无兼容决定。无页面、业务术语或通用规则变化。未部署或接触生产数据。回退需同步服务、CI 和代理配置，旧离线恢复脚本不能用于 Rust 库。
+
 ## Rust 账单代码与静态检查
 
 - [x] 1. 思考。B 类内部整理。严格 Clippy 在生成路由和账单代码失败，rustfmt 会拆分路由声明，旧脚本按行提取后漏报。投资功能和在途市场数据改动不在范围内。
@@ -1596,7 +1606,7 @@ D5、D12 以 Rust 在线批次为唯一现金导入链路，客户端退出写�
 已同步主规格与 delta、compose/README.md、CLI 技能、功能地图和测试文档。根 README 无本步导入示例，版本 5 空库配置无变化。用户选择按来源先选账户、缺映射整批停止、已映射未分摊只存该笔草稿、预览只列即将保存的流水。多来源准备 ID、改选预览 ID 和处理明细命令是本次委托决定的接口。以上约束适用于现金导入，保留在业务规格，未扩展为通用规则。回退需配套恢复 CLI 和服务端，重新准备暂存文件，不自动清库。观察重复、冲突和草稿数。Compose 在线切换和旧写集退役仍待完成，不归档、不发布。
 
 - [x] 归档本变更前同步 delta 到主规格：5 个 delta 已合入主规格（`import/cash-import-session`、`import/local-import-pipeline`、`shared/client-operations`、`shared/kotlin-backend-parity`、`shared/ledger-cli`），其中 12 条要求新增/替换，4 条被取代的旧要求在 delta 里以 `## REMOVED Requirements` 登记后从主规格删除（CLI 端侧解析与端侧核对计算、`--no-wait` 持久受理、Kotlin 接口承载客户端操作）；新增「入口清单替代旧 ABI 清单并登记旧入口下线计划」一条。`openspec validate --all` 42 项全通过。
-- [x] 部署更新：Rust 二进制替换 API 进程（静态站与前端产物不变）；`Dockerfile`、`render.yaml`、`compose.yaml`、Caddy 路由同步。实现：`compose/rust/Dockerfile`（多阶段：`rust:1-bookworm` 构建 `ft-server` + `ft-cli`，运行时 `debian:bookworm-slim`、非 root、`/healthz` 健康检查）与 `.dockerignore`；`compose.yaml` 的 `api` 改为 `context: ./compose/rust`、`FT_BIND`、curl 探 `/healthz`；`render.yaml` 指同一 Dockerfile、`healthCheckPath: /healthz`；根 `Dockerfile`（Kotlin 构建）删除。实测：`docker build` 3m11s 通过；单容器 `/healthz` `/readyz` 200（schema_version 3）；`docker compose -p ft-rust-check up -d db api` 后 api healthy，旧 HTTP 记账入口返回收据和 `ledger_seq=1`；新增 `FT_WEB_ORIGIN` CORS 与 `/health` 别名。
+- [x] 部署配置。Compose 和 Render 均使用 `compose/rust/Dockerfile`，运行 `ft-server`。API、CI 和局域网 Nginx 使用 `/healthz`，依赖检查使用 `/readyz`。Compose 的 Web 来源由同一组主机和端口配置生成。恢复步骤只适用于相同结构版本的 Rust 备份，见[本地部署说明](../../../docs/deployment/local-docker-postgres.md)。上线前仍需按实际环境检查代理、数据库与 R2。
 - [x] 文档收尾：`docs/shared/product-coding-rules.md`、`DOMAIN_GLOSSARY.md` 按新技术栈校正；`ui-design-rules` 不改（前端未动）。已完成：`compose/README.md`（服务端/CLI 段与性能门禁段改写为 Rust）、`docs/deployment/local-docker-postgres.md`（api 图标与空库基线说明）、`compose/rust/scripts/perf/README.md`。待改（仍指已删除路径，属历史或待重写正文）：`docs/README.md`、`docs/feature-map.md`、`docs/shared/feature-map.md`、`docs/shared/kotlin-backend-migration.md`、`docs/cash-ledger/cash-ledger.md`、`docs/cash-ledger/feature-map.md`、`docs/import/cash-import-flow.md`、`docs/import/cash-import-fixtures.md`、`docs/import/cash-import-redesign-contracts.md`、`docs/investment/investment-management-architecture.md`、`references/*.md`（微信/建行/工行账单格式参考）、`.agents/skills/{statement-source-onboarding,investment-statement-importer-onboarding,openspec-apply-change}/SKILL.md`。另：`scripts/generate_cash_import_fixtures.py` 的 xls/xlsx 分支随 POI 下线改为明确报错，表格 fixture 需 Rust 侧生成器补齐。 **本轮已改**：`docs/README.md`、`docs/feature-map.md`、`docs/shared/feature-map.md`、`docs/shared/kotlin-backend-migration.md`（开头加「Kotlin 后端与 CLI 已删除」历史说明）、`docs/cash-ledger/cash-ledger.md`、`docs/cash-ledger/feature-map.md`、`docs/import/cash-import-flow.md`、`docs/import/cash-import-fixtures.md`、`docs/import/feature-map.md`、`docs/import/cash-import-redesign-contracts.md`、`docs/investment/investment-management-architecture.md`（表头标历史、实现链接改 Rust）、`references/` 5 份（`wechat-neutral-txns`、`ccb-debit-xls-format`、`icbc-statement-format`、`payment-statement-direction-audit`、`statement-row-handling`）、`.agents/skills` 3 份（`statement-source-onboarding`、`investment-statement-importer-onboarding`、`openspec-apply-change`）。`scripts/generate_cash_import_fixtures.py` 补齐 XLSX 生成（纯 Python zipfile + inlineStr，已用 `ft-import` 解析验证：`wechat` / 1 行 / `-28` / `星巴克`），XLS（BIFF8）显式报错并写明替代路径。
 - [x] Kotlin 服务端、CLI 和依赖它们的工作流已删除。Compose 保留在线操作、表单、助手和投资展示。Rust 继续读取 client-operations 的 cash-import-slice 脱敏样本及 business-domain 的原始对照资源。移除本地计算专用的旧生成脚本和账本快照夹具。
 - [x] 现金导入已切到服务端批次，原写集入口与过渡诊断一并移除。投资仍使用的 Worker 不属于本次退役。

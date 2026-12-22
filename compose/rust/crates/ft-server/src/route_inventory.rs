@@ -66,7 +66,6 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("GET", "/api/v1/ledger/version"),
     ("GET", "/api/v1/portfolio/summary"),
     ("GET", "/api/v1/sync-cursors"),
-    ("GET", "/health"),
     ("GET", "/healthz"),
     ("GET", "/openapi.json"),
     ("GET", "/readyz"),

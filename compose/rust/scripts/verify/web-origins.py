@@ -1,5 +1,6 @@
 """用同一组来源检查 Web 构建入口、服务端启动和实际的跨源响应头。"""
 import http.client
+import json
 import os
 from pathlib import Path
 import runpy
@@ -48,7 +49,7 @@ def check_cors(env, port, origins):
                     try:
                         conn.request("GET", "/healthz", headers={"Origin": origin})
                         response = conn.getresponse()
-                        assert response.status == 200
+                        assert response.status == 200 and json.load(response) == {"status": "ok"}
                         expected = origin if origins and configured in valid else None
                         assert response.getheader("access-control-allow-origin") == expected, origin
                         break
@@ -60,6 +61,18 @@ def check_cors(env, port, origins):
                         conn.close()
                 else:
                     raise AssertionError("server was not ready")
+            for path in ("/readyz", "/health"):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.request("GET", path)
+                    response = conn.getresponse()
+                    if path == "/readyz":
+                        body = json.load(response)
+                        assert response.status == 200 and body["status"] == "ready" and body["schema_version"]
+                    else:
+                        assert response.status >= 400, "Rust 服务仍提供旧的存活探测路径"
+                finally:
+                    conn.close()
         finally:
             proc.terminate()
 

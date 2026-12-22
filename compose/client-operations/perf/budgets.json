@@ -1826,12 +1826,6 @@
   {
    "kind": "http",
    "method": "GET",
-   "path": "/health",
-   "handler": "healthz"
-  },
-  {
-   "kind": "http",
-   "method": "GET",
    "path": "/healthz",
    "handler": "healthz"
   },
@@ -2838,11 +2832,6 @@
    },
    {
     "method": "GET",
-    "path": "/health",
-    "handler": "healthz"
-   },
-   {
-    "method": "GET",
     "path": "/healthz",
     "handler": "healthz"
    },
@@ -2926,10 +2915,6 @@
    {
     "method": "GET",
     "path": "/api/v1/sync-cursors"
-   },
-   {
-    "method": "GET",
-    "path": "/health"
    },
    {
     "method": "GET",
