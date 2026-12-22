@@ -64,25 +64,11 @@ pub(crate) fn invalid() -> FtError {
         .with_details(json!({"commit_state":"not_committed"}))
 }
 
-async fn finish_read(
-    tx: WorkspaceTx,
-    state: &AppState,
-    access: &WorkspaceAccess,
-    can_write: bool,
-) -> FtResult<()> {
-    tx.commit().await?;
-    let (check, _, writable) = access.begin_read_with_role(state).await?;
-    check.commit().await?;
-    if can_write != writable {
-        return Err(FtError::conflict("workspace_conflict"));
-    }
-    Ok(())
-}
-
 pub async fn read(state: &AppState, access: &WorkspaceAccess, id: i64) -> FtResult<CashAccountView> {
     let (mut tx, _, can_write) = access.begin_read_with_role(state).await?;
     let result = current(&mut tx, &access.workspace, id, can_write).await?;
-    finish_read(tx, state, access, can_write).await?;
+    tx.commit().await?;
+    access.recheck_editability(state, can_write).await?;
     Ok(result)
 }
 

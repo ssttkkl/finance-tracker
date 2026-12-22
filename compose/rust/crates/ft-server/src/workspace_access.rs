@@ -163,6 +163,16 @@ impl WorkspaceAccess {
         check.commit().await
     }
 
+    /// 响应包含可编辑字段或可用操作时，不能沿用读取开始时已失效的权限。
+    pub async fn recheck_editability(&self, state: &AppState, was_editable: bool) -> FtResult<()> {
+        let (check, _, editable) = self.begin_read_with_role(state).await?;
+        check.commit().await?;
+        if editable != was_editable {
+            return Err(FtError::conflict("workspace_conflict"));
+        }
+        Ok(())
+    }
+
     pub async fn begin_read(&self, state: &AppState) -> FtResult<(WorkspaceTx, i64)> {
         let (tx,version,_) = self.begin_read_with_role(state).await?;
         Ok((tx, version))

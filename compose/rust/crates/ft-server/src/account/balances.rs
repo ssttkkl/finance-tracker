@@ -48,7 +48,8 @@ pub async fn details(
         WorkspaceTx::Sqlite(db) => accumulate!(db),
         WorkspaceTx::Postgres(db) => accumulate!(db),
     }
-    finish_read(tx, state, access, can_write).await?;
+    tx.commit().await?;
+    access.recheck_editability(state, can_write).await?;
     let balances = totals
         .into_iter()
         .map(|(currency, amount)| CashAccountBalance {

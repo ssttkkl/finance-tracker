@@ -123,6 +123,18 @@ def deny_during_read(table, read):
     assert error["error"]["code"] == "workspace_access_denied"
 
 
+def role_during_read(table, read, role="viewer"):
+    import hashlib
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    member = (f"workspace_id='{workspace}' AND user_id="
+              f"(SELECT user_id FROM user_sessions WHERE token_digest='{digest}')")
+    original = sql(f"SELECT role FROM workspace_memberships WHERE {member}")
+    assert original in ("admin", "editor", "viewer") and original != role
+    return change_during_read(table, read,
+        f"UPDATE workspace_memberships SET role='{role}' WHERE {member}",
+        f"UPDATE workspace_memberships SET role='{original}' WHERE {member}")
+
+
 def change_during_read(table, read, change, restore):
     with subprocess.Popen(["psql","-XAtq","-v","ON_ERROR_STOP=1",url],stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE,text=True) as writer, ThreadPoolExecutor(1) as pool:
@@ -263,9 +275,7 @@ with tempfile.TemporaryDirectory() as temp:
                      "accounts?view=cash", "accounts", account_path):
             deny_during_read("accounts", lambda: catalog(403, path=path))
         for view in ("cash", "cash-details"):
-            response = change_during_read("accounts", lambda: catalog(409, path=account_path+"?view="+view),
-                f"UPDATE workspace_memberships SET role='viewer' WHERE workspace_id='{workspace}'",
-                f"UPDATE workspace_memberships SET role='admin' WHERE workspace_id='{workspace}'")
+            response = role_during_read("accounts", lambda: catalog(409, path=account_path+"?view="+view))
             assert response["error"]["code"] == "workspace_conflict"
     for path in (account_path, "accounts"):
         for query in ("view=typo", "view=", "view=cash&view=cash", "view=wrong&view=cash"):
@@ -578,6 +588,9 @@ with tempfile.TemporaryDirectory() as temp:
     manual = record(transaction)
     assert "amount" in manual["editable_fields"] and "amount" in manual["entry"]["editable_fields"]
     assert "source_payload" not in manual["editable_fields"]
+    if pg:
+        assert role_during_read("cash_entries", lambda: record(transaction,409))["error"]["code"] == "workspace_conflict"
+        assert role_during_read("cash_entries", lambda: record(transaction), "editor") == manual
     bill = Path(temp) / "refund.csv"
     bill.write_text("""微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
@@ -2173,6 +2186,8 @@ with tempfile.TemporaryDirectory() as temp:
         deny_during_read("cash_import_batches",lambda: online_page(original,"processing",403))
         preview_row = online_page(original)["items"][0]
         deny_during_read("cash_import_batches",lambda: detail(original,preview_row,403))
+        for read in (lambda: summary(original,status=409), lambda: detail(original,preview_row,409)):
+            assert role_during_read("cash_import_batches", read)["error"]["code"] == "workspace_conflict"
         deny_during_read("cash_mutation_receipts",lambda: restore(403,receipt_id=receipt))
         deny_during_read("cash_mutation_results",lambda: results(first,status=403))
         projection = pending_batch(receipt)["items"][0]["projection_id"]
@@ -2192,6 +2207,9 @@ with tempfile.TemporaryDirectory() as temp:
     readonly_detail = only_detail(original)
     assert summary(original)["can_commit"] is False
     assert readonly_detail["entry"]["editable_fields"] == [] and readonly_detail["allowed_actions"] == []
+    if pg:
+        response = role_during_read("cash_import_batches", lambda: summary(original,status=409), "editor")
+        assert response["error"]["code"] == "workspace_conflict"
     sql("UPDATE workspace_memberships SET role='admin'")
     choice = dict(edit_ref=ref,patch=fields)
     def replan(base,edits,status=200):

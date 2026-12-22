@@ -285,7 +285,7 @@ pub(crate) async fn online_plan_summary(
     let summary = crate::diagnostics::blocking(move || summarize(input, entry, writable))
         .await
         .map_err(|_| FtError::internal("summary_failed"))??;
-    access.recheck_read(&state).await?;
+    access.recheck_editability(&state, writable).await?;
     Ok(Json(summary))
 }
 
@@ -408,7 +408,7 @@ pub(crate) async fn online_plan_detail(
             .map_or(&raw.counterparty_account_attrs, |e| &e.counterparty_account_attrs).clone(),
     };
     let relation = super::pairing::detail(&state, &access, &entry, &input.session_id, planned).await?;
-    access.recheck_read(&state).await?;
+    access.recheck_editability(&state, writable).await?;
     Ok(Json(OnlinePlanDetail {
         relation,
         changes: planned.update.as_ref().map(|u| u.changes.clone()).unwrap_or_default(),
