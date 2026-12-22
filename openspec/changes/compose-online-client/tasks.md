@@ -1,5 +1,15 @@
 # Compose 在线迁移
 
+## 新建账户与收支自动刷新
+
+- [x] 1. 思考。C 类。记账中创建账户成功后，较早开始读取的目录仍可覆盖新账户或报告过期错误。版本请求与新筛选交错时，旧请求还能再次废弃刚启动的分页。
+- [x] 2. 计划。保持三端现有记账和筛选界面，已创建账户立即可用。只应用当前目录和当前查询的结果，版本由 Rust 提供。演示数据不模拟离线同步。
+- [x] 3. 拆分。先让测试覆盖晚到的成功和失败、实际在线版本变化、切换筛选与手动刷新，再修请求归属。
+- [x] 4. 构建。旧目录覆盖新账户、旧版本响应让新列表重复刷新均先失败。创建成功后使先前请求失效。目录按一次请求更新，版本响应只用于发起请求时的查询和页面，删除空同步入口。
+- [x] 5. 审查。独立 5a 工程和范围复核、5b 契约和 UI 复用检查通过。按建议增加同一查询替换首页的回归，复审通过。取消继续向上传播。分页、目录和操作复查分别处理异常。未改变 HTTP、组件、文案或交互。
+- [x] 6. 验证。2026-12-22 14:14 CST，HEAD 和比较基线 96b89c8b5 加暂存内容。Web、Android、iOS 共用收支状态。隔离副本中执行 :shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDistribution 通过。SQLite、PostgreSQL 18 专用临时库各跑 associations.py 和 FT_TEST_PDF=1 的 cash-page.py。用本次 FT_PAGE_FIXTURES 重跑 :shared:testAndroidHostTest 908 项（排除投资响应集成）、三模块 jvmTest 56 项通过。:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 871 项通过，临时直连同版 SQLCipher，标准 SwiftPM 仍缺 Xcode iOS 26.2 目标，未做原生设备交互。Chromium 151，http://127.0.0.1:29884/，390×844 首笔记账内新建账户保留 15.80 和选择，修改后模拟 503 查回收据。1440×1050 金额超限、重置草稿和应用筛选通过。截图 ref-web.lohTOh 中 first-booking-account.png 和 filter-too-long.png。除预期的校验诊断、注入的 503 和 Wasm 内存弃用提示外无异常。OpenSpec 严格校验 43 项、git diff --check 通过。
+- [x] 7. 收尾。沿用已有账户即时可用、查询和重试约定，核对功能地图、词表、README 及命令，无操作和规范变化。可单独回退客户端，回退后旧请求可能覆盖当前状态。未发布。
+
 ## 导入账户写入和撤销
 
 - [x] 1. 思考。B 类。导入页及记账内建账户共用账户表单。当前页面往返转换账户传输对象，按错误码判断可重发或清除恢复键时可能忽略相反证据。仅涉及三端共享客户端，不改服务端和 CLI。

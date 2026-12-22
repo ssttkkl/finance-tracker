@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.finance.tracker.domain.Account
 import com.finance.tracker.domain.CashFilters
+import com.finance.tracker.domain.CashCatalog
 import com.finance.tracker.domain.CashCatalogRepository
 import com.finance.tracker.domain.CashCategoryRepository
 import com.finance.tracker.domain.CashLedgerRepository
@@ -44,45 +45,47 @@ class CashLedgerViewModel(
                     enablePlaceholders = true,
                     jumpThreshold = 20,
                 ),
-                pagingSourceFactory = {
-                    CashProjectionPagingSource(
-                        repository = repository,
-                        filters = filters,
-                        diagnostics = diagnostics,
-                        onPageLoaded = { page, firstPage ->
-                            if (firstPage && mutableState.value.filters == filters && mutableState.value.listRevision == revision) {
-                                mutableState.value = mutableState.value.copy(
-                                    selectedIds = mutableState.value.selectedIds.takeIf { mutableState.value.projectionVersion == 0L || mutableState.value.projectionVersion == page.projectionVersion }.orEmpty(),
-                                    page = page.copy(items = emptyList()),
-                                    filterOptions = page.filterOptions,
-                                    projectionVersion = page.projectionVersion,
-                                    displayedListRevision = revision,
-                                    listLoadErrorCode = null,
-                                )
-                            }
-                        },
-                        onSnapshotInvalidated = {
-                            if (mutableState.value.filters == filters && mutableState.value.listRevision == revision)
-                                mutableState.value = mutableState.value.copy(selectedIds = emptySet())
-                        },
-                        onFirstPageError = { cause ->
-                            val current = mutableState.value
-                            if (current.filters == filters && current.listRevision == revision) {
-                                val code = cause.safeErrorCode()
-                                val retain = code == "network_unavailable"
-                                mutableState.value = current.copy(
-                                    selectedIds = emptySet(),
-                                    page = current.page.takeIf { retain },
-                                    projectionVersion = if (retain) current.projectionVersion else 0,
-                                    listLoadErrorCode = code,
-                                )
-                            }
-                        }
-                    )
-                },
+                pagingSourceFactory = { pagingSource(filters, revision) },
             ).flow
         }
         .cachedIn(viewModelScope)
+
+    internal fun pagingSource(filters: CashFilters, revision: Int) =
+        CashProjectionPagingSource(
+            repository = repository,
+            filters = filters,
+            diagnostics = diagnostics,
+            onPageLoaded = { page, firstPage ->
+                if (firstPage && mutableState.value.filters == filters && mutableState.value.listRevision == revision) {
+                    mutableState.value = mutableState.value.copy(
+                        selectedIds = mutableState.value.selectedIds.takeIf { mutableState.value.projectionVersion == 0L || mutableState.value.projectionVersion == page.projectionVersion }.orEmpty(),
+                        page = page.copy(items = emptyList()),
+                        filterOptions = page.filterOptions,
+                        projectionVersion = page.projectionVersion,
+                        displayedListRevision = revision,
+                        listLoadErrorCode = null,
+                    )
+                }
+            },
+            onSnapshotInvalidated = {
+                if (mutableState.value.filters == filters && mutableState.value.listRevision == revision)
+                    mutableState.value = mutableState.value.copy(selectedIds = emptySet())
+            },
+            onFirstPageError = { cause ->
+                val current = mutableState.value
+                if (current.filters == filters && current.listRevision == revision) {
+                    val code = cause.safeErrorCode()
+                    val retain = code == "network_unavailable"
+                    mutableState.value = current.copy(
+                        selectedIds = emptySet(),
+                        page = current.page.takeIf { retain },
+                        projectionVersion = if (retain) current.projectionVersion else 0,
+                        listLoadErrorCode = code,
+                    )
+                }
+            }
+        )
+
     private val retainWhileLoading = repository is CashCatalogRepository
     private var initialized = false
     fun initialize() {
@@ -98,53 +101,24 @@ class CashLedgerViewModel(
         viewModelScope.launch {
             if (request != referenceRequest) return@launch
             mutableState.value = mutableState.value.copy(referencesErrorCode = null)
-            if (repository is CashCatalogRepository && repository === categoryRepository) {
-                try {
-                    val catalog = repository.fetchCashCatalog()
-                    if (request != referenceRequest) return@launch
-                    mutableState.value = mutableState.value.copy(
-                        accounts = catalog.accounts, accountsReady = true,
-                        options = catalog.options, categories = catalog.categories.items,
-                    )
-                } catch (cause: CancellationException) {
-                    throw cause
-                } catch (cause: Throwable) {
-                    if (request != referenceRequest) return@launch
-                    cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_LEDGER, DiagnosticAction.LOAD)
-                    mutableState.value = mutableState.value.copy(accountsReady = false, referencesErrorCode = cause.safeErrorCode())
+            try {
+                val catalog = if (repository is CashCatalogRepository && repository === categoryRepository) {
+                    repository.fetchCashCatalog()
+                } else {
+                    CashCatalog(repository.fetchCashAccounts(), repository.fetchLedgerOptions(), categoryRepository.fetchCashCategories())
                 }
-                return@launch
-            }
-            var firstError: String? = null
-            try {
-                val accounts = repository.fetchCashAccounts()
-                mutableState.value = mutableState.value.copy(accounts = accounts, accountsReady = true)
+                if (request != referenceRequest) return@launch
+                mutableState.value = mutableState.value.copy(
+                    accounts = catalog.accounts, accountsReady = true,
+                    options = catalog.options, categories = catalog.categories.items,
+                )
             } catch (cause: CancellationException) {
                 throw cause
             } catch (cause: Throwable) {
+                if (request != referenceRequest) return@launch
                 cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_LEDGER, DiagnosticAction.LOAD)
-                firstError = cause.safeErrorCode()
-                mutableState.value = mutableState.value.copy(accountsReady = false)
+                mutableState.value = mutableState.value.copy(accountsReady = false, referencesErrorCode = cause.safeErrorCode())
             }
-            try {
-                val options = repository.fetchLedgerOptions()
-                mutableState.value = mutableState.value.copy(options = options)
-            } catch (cause: CancellationException) {
-                throw cause
-            } catch (cause: Throwable) {
-                cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_LEDGER, DiagnosticAction.LOAD)
-                firstError = firstError ?: cause.safeErrorCode()
-            }
-            try {
-                val categories = categoryRepository.fetchCashCategories().items
-                mutableState.value = mutableState.value.copy(categories = categories)
-            } catch (cause: CancellationException) {
-                throw cause
-            } catch (cause: Throwable) {
-                cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_LEDGER, DiagnosticAction.LOAD)
-                firstError = firstError ?: cause.safeErrorCode()
-            }
-            mutableState.value = mutableState.value.copy(referencesErrorCode = firstError)
         }
     }
 
@@ -189,21 +163,17 @@ class CashLedgerViewModel(
         }
     }
 
-    /** One cheap version check; reloads the listing only when the committed version changed. */
     internal suspend fun pollOnce() {
-        if (repository is CashCatalogRepository) {
-            val page = state.value.page ?: return
-            val current = repository.ledgerVersion()
-            if (current != null && state.value.page === page && current != page.projectionVersion) {
-                refreshListing(clearSelection = false)
-                loadReferences()
-            }
-            return
+        val observed = state.value
+        val page = observed.page ?: return
+        if (observed.displayedListRevision != observed.listRevision) return
+        val version = repository.ledgerVersion() ?: return
+        val current = state.value
+        if (current.listRevision != observed.listRevision || current.page !== page) return
+        if (version != page.projectionVersion) {
+            refreshListing(clearSelection = false)
+            loadReferences()
         }
-        val before = repository.ledgerVersion()
-        repository.refreshCashLedger()
-        val after = repository.ledgerVersion()
-        if (before != null && after != null && before != after) refreshListing(clearSelection = false)
     }
 
     fun refresh() = refreshFacts(reviewAction = false)
@@ -229,8 +199,6 @@ class CashLedgerViewModel(
                         deleteProjectionImpact = null,
                     )
                     deletePreviewSelection = null
-                } else {
-                    repository.refreshCashLedger()
                 }
                 refreshListing(clearSelection = true)
                 loadReferences()
@@ -238,11 +206,7 @@ class CashLedgerViewModel(
                 throw cancelled
             } catch (failure: Throwable) {
                 failure.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_LEDGER, DiagnosticAction.LOAD)
-                mutableState.value = if (reviewAction) {
-                    state.value.copy(actionReviewErrorCode = failure.safeErrorCode())
-                } else {
-                    state.value.copy(page = null, projectionVersion = 0, selectedIds = emptySet(), listLoadErrorCode = failure.safeErrorCode())
-                }
+                mutableState.value = state.value.copy(actionReviewErrorCode = failure.safeErrorCode())
             } finally {
                 mutableState.value = state.value.copy(refreshingFacts = false)
             }
@@ -256,6 +220,7 @@ class CashLedgerViewModel(
     }
 
     fun adoptCreatedAccount(account: Account) {
+        ++referenceRequest
         val current = mutableState.value
         mutableState.value = current.copy(accounts = current.accounts.filterNot { it.id == account.id } + account, accountsReady = true)
     }
