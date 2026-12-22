@@ -81,10 +81,31 @@ test("Compose 登录、创建工作区、恢复收支页与请求失败重试直
     authorization: "Bearer " + token,
     "x-ft-workspace-id": firstPage.request().headers()["x-ft-workspace-id"],
   };
-  const account = await page.request.post("/api/v1/accounts", { headers: { ...headers, "Idempotency-Key": crypto.randomUUID() }, data: { type: "cash", currencies: ["CNY"], name: "零钱" } });
+  const click = (id: string) => clickStableComposeTarget(page, page.locator(`[id="${id}"]:visible`).last());
+  await click("ledger.empty-create");
+  await expect(page.locator('[id="cash.create.new-account"]:visible')).toBeEnabled();
+  await typeIntoComposeInput(page, '[id="cash.create.amount"]', "15.80");
+  await click("cash.create.new-account");
+  await expect(page.locator('[id="cash.import.account-form.name"]:visible')).toBeVisible();
+  await expect(page.locator('[id="cash.import.account-form.progress"]:visible')).toHaveCount(0);
+  await typeIntoComposeInput(page, '[id="cash.import.account-form.name"]', "零钱");
+  const accountResponse = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/accounts" &&
+    r.request().method() === "POST");
+  const reread = page.waitForResponse(r => new URL(r.url()).pathname.startsWith("/api/v1/accounts/by-id/"));
+  await click("cash.import.account-form.save");
+  const account = await accountResponse;
   expect(account.status()).toBe(200);
+  const { account_id: accountId } = await account.json();
+  const reloaded = await reread;
+  expect(reloaded.status()).toBe(200);
+  expect(new URL(reloaded.url()).pathname).toBe(`/api/v1/accounts/by-id/${accountId}`);
+  await expect(page.locator('[id="cash.create.account_id"]:visible')).toHaveText("零钱");
+  await expect(page.locator('[id="cash.create.amount"]:visible')).toHaveText("15.80");
+  const savings = await page.request.post("/api/v1/accounts", { headers: { ...headers, "Idempotency-Key": crypto.randomUUID() }, data: { type: "cash", currencies: ["CNY"], name: "储蓄" } });
+  expect(savings.status()).toBe(200);
+  const { account_id: savingsId } = await savings.json();
   const created = await page.request.post("/api/v1/cash-records/commands", {
-    headers: { ...headers, "idempotency-key": "online-detail", "X-FT-Account-IDs": (await account.json()).account_id },
+    headers: { ...headers, "idempotency-key": "online-detail", "X-FT-Account-IDs": accountId },
     data: { account_name: "零钱", amount: "-28", currency: "CNY",
       occurred_at: "2026-12-10T10:45:00Z", record_type: "consumption", note: "早餐" },
   });
@@ -111,5 +132,78 @@ test("Compose 登录、创建工作区、恢复收支页与请求失败重试直
   await expect(detail).not.toContainText("网络异常");
   expect(requestedSources).toBe(2);
   await expect(detail).toContainText("早餐");
+  await page.reload();
+  await expect(row).toContainText("早餐");
+  await click("ledger.actions-fab");
+  await click("ledger.add");
+  await expect(page.locator('[id="cash.create.amount"]:visible')).toBeVisible();
+  await click("cash.create.mode-transfer");
+  await expect(page.locator('[id="cash.create.from-amount"]:visible')).toBeVisible();
+  await click("cash.create.direction-consumption");
+  await typeIntoComposeInput(page, '[id="cash.create.amount"]', "15.80");
+  let submissions = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/v1/cash-records/commands") submissions++;
+  });
+  let savedId: string | undefined;
+  let operationKey: string | undefined;
+  await page.route("**/api/v1/cash-records/commands", async route => {
+    operationKey = route.request().headers()["idempotency-key"];
+    const submitted = await route.fetch();
+    expect(submitted.status()).toBe(200);
+    savedId = (await submitted.json()).receipt_id;
+    await route.abort("internetdisconnected");
+  }, { times: 1 });
+  await click("cash.create.save");
+  const pending = page.locator('[id="cash.create.unknown"]:visible');
+  await expect(pending).toBeVisible();
+  await page.reload();
+  await click("ledger.actions-fab");
+  await click("ledger.add");
+  await expect(pending).toBeVisible();
+  expect(operationKey).toBeTruthy();
+  const lookup = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/v1/cash-mutations/receipts/by-key" && url.searchParams.get("key") === operationKey;
+  });
+  await click("cash.create.save");
+  expect(savedId).toBeTruthy();
+  expect((await (await lookup).json()).receipt_id).toBe(savedId);
+  await expect(page.locator('[id="cash.create.form"]:visible')).toHaveCount(0);
+  expect(submissions).toBe(1);
+  const ledger = await page.request.post("/api/v1/cash-ledger/page", {
+    headers,
+    data: { timezone: "Asia/Shanghai", start_index: 0, limit: 10, filters: {} },
+  });
+  expect(ledger.status()).toBe(200);
+  const { total_count, items } = await ledger.json();
+  expect(total_count).toBe(2);
+  expect(items.map((item: { amount: string }) => item.amount)).toEqual(expect.arrayContaining([
+    expect.stringMatching(/^-15\.80*$/), expect.stringMatching(/^-28(?:\.0+)?$/),
+  ]));
+
+  await page.reload();
+  await click("ledger.actions-fab");
+  await click("ledger.add");
+  await click("cash.create.mode-transfer");
+  await typeIntoComposeInput(page, '[id="cash.create.from-amount"]', "8.13");
+  const transfer = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/cashflow/transfer/commands");
+  await click("cash.create.save");
+  const result = await transfer;
+  expect(result.status()).toBe(200);
+  expect(await result.json()).toMatchObject({ operation_kind: "cash_create_transfer", status: "success" });
+  await expect(page.locator('[id="cash.create.form"]:visible')).toHaveCount(0);
+  const transfers = await page.request.post("/api/v1/cash-ledger/page", { headers,
+    data: { timezone: "Asia/Shanghai", start_index: 0, limit: 10,
+      filters: { economic_type: "internal_transfer", hide_zero_amount: "false" } },
+  });
+  expect(transfers.status()).toBe(200);
+  expect(await transfers.json()).toMatchObject({
+    total_count: 1,
+    items: [{ transfer: {
+      from_amount: "-8.13", to_amount: "8.13",
+      from_account: { id: Number(accountId) }, to_account: { id: Number(savingsId) },
+    } }],
+  });
   expect(rawLedgerRequests).toEqual([]);
 });
