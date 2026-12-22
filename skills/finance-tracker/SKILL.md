@@ -87,7 +87,7 @@ ft import preview --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34
 
 预览不入账。从 `batch_id` 取预览 ID，检查 `account_id` 或 `mappings`。预计保存的流水共 `total` 笔，明细 `items` 包含待分摊草稿和已有流水的更新，排除重复及跳过项。带 `transaction_id` 的更新行用 `changes` 列出变化，确认后计入 `updated`，不增加 `inserted`。按需选择以下操作。
 
-- 用 `ft import review "$BATCH_ID" --limit 50 --after 0` 翻看预计流水。预览和翻页都按每行的 `amount` 字符串和 `currency` 币种代码读金额。有 `relation` 时按 `suggestion_id` 去重，`action` 为 `defer` 的建议在导入后仍待确认。
+- 用 `ft import review "$BATCH_ID" --limit 50 --after 0` 翻看预计流水。预览和翻页都按每行的 `amount` 字符串和 `currency` 币种代码读金额。有 `relation` 时按 `suggestion_id` 去重。原订单唯一且通过校验的全额退款或微信原路退回默认显示 `action=accept`，确认导入后抵扣。`action=defer` 的建议在导入后仍待确认。
 - 用 `ft import processing "$BATCH_ID" --limit 50 --after 0` 查看来源行的处理结果。`duplicate` 表示账本已有，`batch_duplicate` 表示批内重复，`skipped` 表示冲突跳过，原因见 `issue`。两个命令独立分页，`next` 非空时用它作为下一页的 `--after`。
 - 需要处理关联建议时，用 `ft import preview --batch-id "$BATCH_ID" --decide "$SUGGESTION_ID=accept"` 查看预计合并结果。`defer` 保留待确认建议，`ignore` 关闭建议。可重复传 `--decide` 处理不同建议。若 `relation.conflict_fields` 列出手填值冲突，保留该建议待确认，导入后在流水详情选择公共值。改账户须单独预览。确认时使用最后返回的批次 ID。
 - 用 `ft import preview --batch-id "$BATCH_ID" --map s2=56` 返回改选账户，其他组保留原选择。改选成功后检查新预览，改用新 ID。不要把预览 ID 传给 `--preparation-id`。

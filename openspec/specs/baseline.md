@@ -16,9 +16,9 @@
 
 ### 同笔支付和原路退回
 
-[导入匹配](../../compose/rust/crates/ft-server/src/relation.rs)可为等额消费和退款提出建议。同商户有多笔候选时优先采用[来源一致且唯一对应的订单](../../compose/rust/crates/ft-server/src/relation/orders.rs)。确认导入时没有单独接受的建议会留到收支详情处理。[主规格](cash-ledger/transaction-relations/spec.md)对跨商户候选中证据唯一的消费另有自动确认要求。
+[导入匹配](../../compose/rust/crates/ft-server/src/relation.rs)按[交易关联规则](cash-ledger/transaction-relations/spec.md)处理全额退款和微信原路退回。原订单双向唯一、金额和来源一致且关联校验通过时默认抵扣。手填内容冲突时保留建议。普通消费缺少原订单证据时只给建议，微信转账或红包退回缺少明确原交易编号时不配对。
 
-支付平台与银行分别记录的同一笔消费，导入时未自动建立同笔支付关联，可能重复计支出。微信转账及原路退回即使有互相对应的原交易号，也可能分计收入和支出。[整组处理](../../compose/rust/crates/ft-server/src/cash_page/draft/addition/suggestion/joint.rs)支持已存在的固定成员建议，不能据此认定导入会生成这类建议。
+支付平台与银行分别记录的同一笔消费，导入时未自动建立同笔支付关联，可能重复计支出。[整组处理](../../compose/rust/crates/ft-server/src/cash_page/draft/addition/suggestion/joint.rs)支持已存在的固定成员建议，不能据此认定导入会生成这类建议。
 
 ## 认证与工作区
 

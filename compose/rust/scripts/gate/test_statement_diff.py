@@ -11,6 +11,19 @@ gate = runpy.run_path(str(Path(__file__).with_name("real-vs-desensitized.py")))
 
 
 class StatementDiffTest(unittest.TestCase):
+    def test_refund_keeps_only_masked_order_evidence(self):
+        generator = runpy.run_path(str(Path(__file__).with_name("make-fixtures-full.py")))
+        mapping = generator["Bijection"](set())
+        for value in ("private", "private_1", "private*2", "privateX_1"):
+            mapping.plan_order(value)
+        mapping.build()
+        masked = mapping.mapping
+        self.assertEqual(len(set(masked.values())), 4)
+        for value in ("private_1", "private*2"):
+            self.assertTrue(masked[value].startswith(masked["private"] + "_"))
+        self.assertFalse(masked["privateX_1"].startswith(masked["private"] + "_"))
+        self.assertNotIn("private", str(list(masked.values())))
+
     def test_bank_headers_keep_structure_but_never_the_account_number(self):
         generator = runpy.run_path(str(Path(__file__).with_name("make-fixtures-full.py")))
         rewrite = generator["rewrite_preamble_value"]

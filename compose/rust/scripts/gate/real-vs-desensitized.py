@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """真实账单 vs 脱敏账单：14 份全量差分（**本机必跑，CI 不可跑**）。
 
-原始语料不在仓库里（`~/.ft/bills/账单流水`），脱敏语料是 `scripts/gate/fixtures-full/`。
+原始语料不在仓库里（`~/.ft/bills/账单流水`），脱敏语料在本机私有临时目录生成并审计，完成后删除。
 脚本做的是核心不变量：**脱敏前后导入结果必须一致**。audit 通过 ≠ 等价，两个都要。
 
 每轮（默认 4 轮，每轮重新洗牌导入顺序）两侧各自起一个全新库，按**同一顺序**导入全部
@@ -33,14 +33,13 @@ from verification_server import BIN, ROOT, Server
 import json
 import os
 import random
+import subprocess
 import sys
 from collections import Counter
 from decimal import Decimal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DESENSITIZED = os.path.join(HERE, "fixtures-full")
 REAL = os.path.expanduser("~/.ft/bills/账单流水")
-MAP_PATH = os.path.join(DESENSITIZED, "map.json")
 
 SOURCES = {".csv": "alipay", ".xlsx": "wechat", ".xls": "ccb_debit"}
 SOURCE_ACCOUNT = {"alipay": "支付宝", "wechat": "微信", "ccb_debit": "建行储蓄卡"}
@@ -285,16 +284,16 @@ def compare_side(label, corpus, files, order, dialect, base_work, restore):
             return run_side(label, corpus, files, order, database, directory, restore)
 
 
-def run_matrix(label, dialect, rounds, files, order_of, seed, base_work):
+def run_matrix(label, dialect, rounds, files, order_of, corpus, base_work):
     """在一端上跑完全部轮次；返回失败数变化前的 FAILURES 起点。"""
-    restore = ReverseMap(MAP_PATH).restore
+    restore = ReverseMap(os.path.join(corpus, "map.json")).restore
     start = len(FAILURES)
     print("=== %s 端：%d 轮 ===" % (label, rounds))
     for round_index in range(1, rounds + 1):
         order = order_of(round_index)
         real = compare_side("real%d" % round_index, REAL, files, order, dialect, base_work,
                             lambda value: "" if value is None else str(value))
-        des = compare_side("des%d" % round_index, DESENSITIZED, files, order, dialect, base_work, restore)
+        des = compare_side("des%d" % round_index, corpus, files, order, dialect, base_work, restore)
         compare_round(round_index, real, des, order)
         print("第 %d 轮 真实 %d 行 / 脱敏 %d 行，关系 %d / %d，ledger_seq %d / %d 条收据 %d / %d" % (
             round_index,
@@ -326,15 +325,22 @@ def main():
         local_postgres(os.environ.get("FT_TEST_POSTGRES_URL", ""))
     if work:
         os.makedirs(work, exist_ok=True)
-    if not os.path.isfile(MAP_PATH):
-        raise SystemExit("缺少 %s：先跑 python3 scripts/gate/make-fixtures-full.py" % MAP_PATH)
     if not os.path.isdir(REAL):
         raise SystemExit("缺少原始账单目录 %s（本机必跑，CI 不可跑）" % REAL)
     if not os.access(os.path.join(BIN, "ft-server"), os.X_OK):
         raise SystemExit("缺少 target/debug/ft-server，先跑 cargo build")
 
+    with tempfile.TemporaryDirectory(dir=work, prefix="ft-corpus-") as corpus:
+        result = subprocess.run([sys.executable, "-B", os.path.join(HERE, "make-fixtures-full.py"), corpus, REAL],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode:
+            raise SystemExit("生成或审计临时脱敏账单失败，请检查本机账单及表格依赖")
+        return compare_corpus(corpus, work, rounds, seed, with_postgres)
+
+
+def compare_corpus(corpus, work, rounds, seed, with_postgres):
     real_files = files_in(REAL)
-    des_files = files_in(DESENSITIZED)
+    des_files = files_in(corpus)
     if len(real_files) != 14 or real_files != des_files:
         raise SystemExit("两侧需要同一组 14 份账单")
     files = real_files
@@ -347,9 +353,9 @@ def main():
 
     print("对照 %d 份账单 / %d 轮 / seed=%d / 数据库 %s" % (
         len(files), rounds, seed, "SQLite + PostgreSQL" if with_postgres else "SQLite"))
-    run_matrix("SQLite", "sqlite", rounds, files, order_of, seed, work)
+    run_matrix("SQLite", "sqlite", rounds, files, order_of, corpus, work)
     if with_postgres:
-        run_matrix("PostgreSQL", "postgres", rounds, files, order_of, seed, work)
+        run_matrix("PostgreSQL", "postgres", rounds, files, order_of, corpus, work)
 
     if FAILURES:
         print("差分结论：存在差异 %d 处" % len(FAILURES))

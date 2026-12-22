@@ -1,6 +1,6 @@
 //! 导入计划中的关联。来源行引用只在会话内使用，不向调用方暴露图的内部编号。
 use super::{AppState, Entry, Outcome, PlannedRow, WorkspaceAccess};
-use crate::relation::{self, Incoming, Proposal};
+use crate::relation::{self, Decision, Incoming, Proposal};
 use ft_contracts::cash_ledger::{OnlinePlanPeer, OnlinePlanRelation};
 use ft_contracts::{ImportRelationAction as Action, ImportRelationChoice};
 use ft_core::{json::canonical_digest, FtError, FtResult, LedgerTime};
@@ -10,14 +10,30 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Suggestions {
     pub pairs: Vec<Proposal>,
-    pub decisions: BTreeMap<usize, Action>,
+    pub decisions: BTreeMap<usize, Decision>,
     conflicts: BTreeMap<usize, Vec<String>>,
     by_row: BTreeMap<usize, (usize, Option<usize>)>,
 }
 
 impl Suggestions {
-    pub(super) fn contains(&self, index: usize) -> bool {
-        self.by_row.contains_key(&index)
+    fn action(&self, position: usize) -> Action {
+        self.decisions
+            .get(&position)
+            .copied()
+            .map(Decision::action)
+            .unwrap_or(Action::Defer)
+    }
+
+    pub(super) fn pending(&self, index: usize) -> bool {
+        self.by_row
+            .get(&index)
+            .is_some_and(|&(position, _)| self.action(position) == Action::Defer)
+    }
+
+    pub(super) fn offset(&self, index: usize) -> bool {
+        self.by_row.get(&index).is_some_and(|&(position, _)| {
+            self.action(position) == Action::Accept && self.pairs[position].kind == "refund_offset"
+        })
     }
 }
 
@@ -67,10 +83,25 @@ pub(super) async fn prepare(
         return Err(FtError::conflict("plan_changed"));
     }
     let pairs = relation::preview(&mut tx, &access.workspace, &rows, &updates).await?;
-    let conflicts = relation::merge::import_conflicts(&mut tx, &access.workspace, &pairs).await?;
+    let manual = edits
+        .iter()
+        .filter(|(_, edit)| !edit.manual.is_empty())
+        .map(|(index, edit)| {
+            (
+                relation::planned_id(*index),
+                (edit.manual.clone(), json!(edit.fields)),
+            )
+        })
+        .collect();
+    let conflicts =
+        relation::merge::import_conflicts(&mut tx, &access.workspace, &pairs, manual).await?;
     tx.commit().await?;
     let mut by_row = BTreeMap::new();
+    let mut decisions = BTreeMap::new();
     for (position, pair) in pairs.iter().enumerate() {
+        if pair.order_verified && !conflicts.contains_key(&position) {
+            decisions.insert(position, Decision::Automatic);
+        }
         for (endpoint, peer) in [
             (&pair.primary, &pair.secondary),
             (&pair.secondary, &pair.primary),
@@ -86,7 +117,7 @@ pub(super) async fn prepare(
         pairs,
         by_row,
         conflicts,
-        decisions: BTreeMap::new(),
+        decisions,
     };
     Ok(())
 }
@@ -140,7 +171,7 @@ pub(super) fn choose(
                 }
                 pair.projection()?;
             }
-            decisions.insert(index, action);
+            decisions.insert(index, Decision::Explicit(action));
         }
     }
     if !requested.is_empty() {
@@ -163,11 +194,7 @@ pub(super) fn describe(
     let Some(&(position, _)) = suggestions.by_row.get(&planned.index) else {
         return Ok(());
     };
-    let action = suggestions
-        .decisions
-        .get(&position)
-        .copied()
-        .unwrap_or(Action::Defer);
+    let action = suggestions.action(position);
     let pair = &suggestions.pairs[position];
     let (id, members) = references(entry, session, pair);
     item["row_ref"] = json!(super::pages::refs(entry, session, planned.index).0);
@@ -252,7 +279,12 @@ pub(super) async fn detail(
     Ok(Some(OnlinePlanRelation {
         suggestion_id: references(entry, session, pair).0,
         kind: pair.kind.clone(),
-        action: "defer".into(),
+        action: match suggestions.action(position) {
+            Action::Accept => "accept",
+            Action::Defer => "defer",
+            Action::Ignore => return Ok(None),
+        }
+        .into(),
         is_primary,
         peer: OnlinePlanPeer {
             row_ref,

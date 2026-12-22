@@ -164,7 +164,7 @@ def main():
 
     allowed = {"transfer_pair", "refund_offset"}
     issues = relation_issues(relations, by_id)
-    check("退款同对方，转账满足短窗口，金额等额反向", not issues, "；".join(issues[:3]))
+    check("消费退款同对方，原路退回已抵扣，转账满足短窗口，金额等额反向", not issues, "；".join(issues[:3]))
     check("关系种类在登记集合内", {relation.get("kind") for relation in relations} <= allowed,
           str(sorted({relation.get("kind") for relation in relations})))
 

@@ -104,6 +104,12 @@ class OnlineCashLedgerTest {
             "peer":{"row_ref":"other","transaction_id":null,"account_id":"42","currency":"CNY",
             "amount":"3","occurred_at":"2026-01-03T01:00:00Z","counterparty":"店","note":""}}"""
         val linked = pending.replace(""""relation":null""", """"relation":$peer""")
+        val excluded = json.replace(""""statistics_eligible":true""", """"statistics_eligible":false""")
+        assertFailsWith<ClientOperationFailure> { read(excluded) }
+        val accepted = excluded.replace(""""relation":null""", """"relation":${peer.replace("defer","accept")}""")
+        assertEquals("accept", read(accepted).relation?.action)
+        assertFailsWith<ClientOperationFailure> { read(accepted.replace("refund_offset","transfer_pair")) }
+        assertFailsWith<ClientOperationFailure> { read(accepted.replace("accept","defer")) }
         assertEquals("other", read(linked).relation?.peer?.rowRef)
         for (bad in listOf(pending, linked.replace("pending\"", "confirmed\""),
             linked.replace("other", "r"), linked.replace("other", " "),

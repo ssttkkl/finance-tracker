@@ -70967,6 +70967,22 @@
       "expected_kind": "refund_offset",
       "negative_at": "2026-08-23T06:05:30Z",
       "positive_at": "2026-08-23T06:47:19Z"
+    },
+    {
+      "counterparty": "测试对象000404",
+      "amount": "50",
+      "gap_days": 2,
+      "expected_kind": "refund_offset",
+      "negative_at": "2025-05-15T09:09:34Z",
+      "positive_at": "2025-05-16T09:09:37Z"
+    },
+    {
+      "counterparty": "测试对象000407",
+      "amount": "50",
+      "gap_days": 2,
+      "expected_kind": "refund_offset",
+      "negative_at": "2026-08-13T04:18:30Z",
+      "positive_at": "2026-08-14T04:18:33Z"
     }
   ],
   "relation_candidates": [
@@ -71243,6 +71259,14 @@
       "positive_at": "2025-05-27T08:32:31Z"
     },
     {
+      "counterparty": "测试对象000404",
+      "amount": "50",
+      "gap_days": 2,
+      "expected_kind": "refund_offset",
+      "negative_at": "2025-05-15T09:09:34Z",
+      "positive_at": "2025-05-16T09:09:37Z"
+    },
+    {
       "counterparty": "美团",
       "amount": "173",
       "gap_days": 1,
@@ -71353,6 +71377,14 @@
       "expected_kind": "refund_offset",
       "negative_at": "2026-08-24T12:59:33Z",
       "positive_at": "2026-08-24T13:06:21Z"
+    },
+    {
+      "counterparty": "测试对象000407",
+      "amount": "50",
+      "gap_days": 2,
+      "expected_kind": "refund_offset",
+      "negative_at": "2026-08-13T04:18:30Z",
+      "positive_at": "2026-08-14T04:18:33Z"
     },
     {
       "counterparty": "测试对象000777",

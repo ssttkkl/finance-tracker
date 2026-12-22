@@ -43,7 +43,7 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 - **WHEN** 调用方使用 `ft import preview --batch-id BATCH_ID --decide SUGGESTION_ID=accept`，或改用 `defer`、`ignore`
 - **THEN** 服务端 MUST 只处理当前工作区、用户及最新计划里的合法建议，返回新预览 ID 和实际选择，接受时给出预计合并结果。旧 ID 立即失效
 - **AND** `--decide` 可重复指定不同建议，重复、未知、过期的建议或同时改选账户 MUST 整批拒绝。确认前不改动账本
-- **AND** 最终确认 MUST 在同一事务中应用明确接受的关系、保留延后建议、关闭被忽略的建议，未选择的建议仍待确认。不得因确认导入自动接受转账或退款
+- **AND** 最终确认 MUST 在同一事务中应用预览已确定的自动抵扣和用户明确接受的关系、保留延后建议、关闭被忽略的建议。只有符合[交易关联规则](../../../../../specs/cash-ledger/transaction-relations/spec.md)的唯一原订单全额退款或微信原路全额退回可以默认抵扣。未选择的普通转账和其他退款建议仍待确认
 
 #### Scenario: Rust CLI 发起整批导入
 

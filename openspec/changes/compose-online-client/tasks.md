@@ -1,5 +1,13 @@
 # Compose 在线迁移
 
+## 已抵扣的导入关联
+
+- [x] 1–3. 思考、计划及拆分。B 类。客户端只接受待确认关联，服务端自动抵扣后打开详情将失败。沿用“关联流水”和“关联建议”，补已确认、待确认及矛盾响应回归。服务端范围见 [Rust 变更](../rust-server-migration/tasks.md#消费原订单和微信原路退回)。
+- [x] 4. 构建。先复现客户端拒收抵扣结果和详情误显示“待处理”。三端验证关联动作和统计资格，正式流水缺抵扣说明时拒绝残缺响应。
+- [x] 5. 独立 5a、5b 核对契约和组件复用。修复误报待处理和缺少关联仍接受响应两项，复审无阻断。Hallmark、文字搜索与独立设计复核未发现新增问题，复用原详情与关联组件。
+- [x] 6. 2026-12-22 15:05 CST，HEAD 和基线 4d0d1b044 加本步暂存。共享层、Web、Android、iOS 同一读取和状态逻辑。隔离副本 :shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDistribution、:shared:testAndroidHostTest 非投资 908、三个业务模块 jvmTest 56、:shared:compileKotlinIosArm64、:shared:iosSimulatorArm64Test 871 通过。iOS 沿用本地 SQLCipher 临时互操作和 18.3 模拟器运行时，未做原生设备交互。Chromium 1440×1100，http://127.0.0.1:29888 注册登录、上传、选账户、查看消费与退款、提交。auto-browser.XsmMtm 已抵扣无待办，normal-browser.bN5Rp5 两笔待关联。仅 Wasm 内存访问弃用提示，未见请求失败。
+- [x] 7. 用户保留“关联流水”详情和导入后生效说明，属本业务展示，无新增通用规范。功能地图及回退方式见服务端。列表合并净额另验。
+
 ## 新建账户与收支自动刷新
 
 - [x] 1. 思考。C 类。记账中创建账户成功后，较早开始读取的目录仍可覆盖新账户或报告过期错误。版本请求与新筛选交错时，旧请求还能再次废弃刚启动的分页。

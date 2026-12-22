@@ -158,6 +158,13 @@ pub(super) fn preview_time(time: LedgerTime) -> String {
     format!("{}+00:00", time.sqlite_text())
 }
 
+// 已全额抵扣的两端保留来源行，不再各自计入对应月份。
+fn eligible(entry: &Entry, planned: &super::PlannedRow) -> bool {
+    !planned.assigned.draft
+        && planned.update.is_none()
+        && !entry.plan.relations.offset(planned.index)
+}
+
 fn row(
     entry: &Entry,
     index: &Index,
@@ -180,7 +187,7 @@ fn row(
         }
     }
     let mut issue_codes = issues(entry, planned);
-    if entry.plan.relations.contains(planned.index) {
+    if entry.plan.relations.pending(planned.index) {
         issue_codes.push("relation_pending".into());
     }
     let fields = display_fields(entry, planned);
@@ -196,7 +203,7 @@ fn row(
         }
         .into(),
         anticipated_state: assigned.state().into(),
-        statistics_eligible: !assigned.draft && planned.update.is_none(),
+        statistics_eligible: eligible(entry, planned),
         occurred_at: preview_time(LedgerTime::parse_stored_text(&planned.occurred_at_utc)?),
         record_type: raw.record_type.clone(),
         record_subtype: raw.record_subtype.clone(),
@@ -316,7 +323,7 @@ fn summarize(
     for planned in &entry.plan.rows {
         let (_, raw) = entry.row(&entry.data.scan.lines[planned.index]);
         let needs_attention = entry.plan.pending(planned);
-        let eligible = !planned.assigned.draft && planned.update.is_none();
+        let eligible = eligible(&entry, planned);
         let amount = eligible
             .then(|| Amount::from_fact(&raw.amount))
             .transpose()?;

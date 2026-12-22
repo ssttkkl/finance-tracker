@@ -81,6 +81,12 @@ def relation_issues(relations, by_id):
             gap = instant(secondary) - instant(primary)
             if not timedelta() <= gap <= timedelta(days=3):
                 issues.append("转账超出短窗口")
+        elif "transfer_reversal" in (primary["record_type"], secondary["record_type"]):
+            if (relation["kind"] != "refund_offset" or relation["state"] != "confirmed"
+                    or (relation["primary_role"], relation["secondary_role"]) != ("p2p_out", "p2p_in")
+                    or primary["record_type"] != secondary["record_type"] or primary["currency"] != secondary["currency"]
+                    or not timedelta() < instant(secondary) - instant(primary) <= timedelta(days=60)):
+                issues.append("原路退回的角色、状态、币种或时间不符")
         elif primary["counterparty"].strip().lower() != secondary["counterparty"].strip().lower():
             issues.append("关系 %s 对方不一致" % relation.get("id"))
         if abs(Decimal(str(primary["amount"]))) != abs(Decimal(str(secondary["amount"]))):

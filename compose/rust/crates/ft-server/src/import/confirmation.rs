@@ -430,7 +430,7 @@ impl super::Plan {
     pub(super) fn pending(&self, row: &super::PlannedRow) -> bool {
         row.assigned.draft
             || matches!(self.outcomes[row.index], Outcome::Later)
-            || self.relations.contains(row.index)
+            || self.relations.pending(row.index)
     }
 
     pub(super) fn creation_counts(&self) -> (i32, i32) {

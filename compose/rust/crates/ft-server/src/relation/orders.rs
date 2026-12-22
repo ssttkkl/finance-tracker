@@ -1,5 +1,5 @@
-//! 同一商户、账户、金额和币种内，先找两端都唯一的订单对应。
-use super::{Index, Side, REFUND_WINDOW};
+//! 同一账户、金额和币种内，先找两端都唯一的订单对应。
+use super::{Index, Side, REFUND_WINDOW, RETURN_WINDOW};
 use ft_import::identity::valid_provider_id;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -34,16 +34,40 @@ impl Order {
 }
 
 type Position = (i64, i64);
-type Reference<'a> = (&'a str, Option<&'a str>, &'a str);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Number {
+    Order,
+    IncomingTransaction,
+    OutgoingTransaction,
+}
+type Reference<'a> = (&'a str, Option<&'a str>, Number, &'a str);
 
 fn references(side: &Side) -> Vec<Reference<'_>> {
     let Some(order) = &side.order else {
         return Vec::new();
     };
-    let scope = order.scope.as_deref();
     let source = side.source.as_str();
+    // 微信昵称不能把同号订单分成多个唯一订单。来源不一致只能否决匹配。
+    let scope = if source == "wechat" {
+        None
+    } else {
+        order.scope.as_deref()
+    };
     let transaction = order.transaction.as_str();
-    let reference = |number| (source, scope, number);
+    if side.part.record_type == "transfer_reversal" {
+        // 商户单号必须引用对侧交易单号。两边只写了相同商户单号不足以证明退回。
+        let (own, peer) = if side.part.amount.negative() {
+            (Number::OutgoingTransaction, Number::IncomingTransaction)
+        } else {
+            (Number::IncomingTransaction, Number::OutgoingTransaction)
+        };
+        let mut numbers = vec![(source, scope, own, transaction)];
+        if let Some(id) = order.merchant.as_deref() {
+            numbers.push((source, scope, peer, id));
+        }
+        return numbers;
+    }
+    let reference = |number| (source, scope, Number::Order, number);
     match (source, side.part.amount.negative()) {
         ("wechat", expense) => order
             .merchant
@@ -76,11 +100,11 @@ impl Recent {
         }
     }
 
-    fn within(&self, time: i64) -> impl Iterator<Item = Position> {
+    fn within(&self, time: i64, window: i64) -> impl Iterator<Item = Position> {
         [self.latest, self.previous]
             .into_iter()
             .flatten()
-            .filter(move |(at, _)| time.abs_diff(*at) <= REFUND_WINDOW as u64)
+            .filter(move |(at, _)| time.abs_diff(*at) <= window as u64)
     }
 }
 
@@ -89,9 +113,14 @@ type Lookup<'a> = BTreeMap<Reference<'a>, Recent>;
 
 fn unique(side: &Side, peers: &Lookup<'_>) -> Option<Position> {
     let mut matched = None;
+    let window = if side.part.record_type == "transfer_reversal" {
+        RETURN_WINDOW
+    } else {
+        REFUND_WINDOW
+    };
     for number in references(side) {
         if let Some(recent) = peers.get(&number) {
-            for position in recent.within(side.occurred.micros()) {
+            for position in recent.within(side.occurred.micros(), window) {
                 if matched.is_some_and(|prior| prior != position) {
                     return None;
                 }
@@ -102,13 +131,19 @@ fn unique(side: &Side, peers: &Lookup<'_>) -> Option<Position> {
     matched
 }
 
-fn match_orders(expenses: &Bucket, refunds: &Bucket, pairs: &mut BTreeMap<i64, Position>) {
+fn match_orders(
+    expenses: &Bucket,
+    refunds: &Bucket,
+    reversal: bool,
+    pairs: &mut BTreeMap<i64, Position>,
+) {
+    let precedes = |expense: i64, refund: i64| expense < refund || (!reversal && expense == refund);
     // 顺序扫描，只查退款发生前的消费。索引键只由消费产生。
     let mut orders = Lookup::new();
     let mut candidates = BTreeMap::new();
     let mut paid = expenses.iter().peekable();
     for (refund, side) in refunds {
-        while let Some((position, expense)) = paid.next_if(|(pos, _)| pos.0 <= refund.0) {
+        while let Some((position, expense)) = paid.next_if(|(pos, _)| precedes(pos.0, refund.0)) {
             for number in references(expense) {
                 orders.entry(number).or_default().add(*position);
             }
@@ -126,7 +161,8 @@ fn match_orders(expenses: &Bucket, refunds: &Bucket, pairs: &mut BTreeMap<i64, P
         .for_each(|recent| *recent = Recent::default());
     let mut returned = refunds.iter().rev().peekable();
     for (expense, side) in expenses.iter().rev() {
-        while let Some((position, refund)) = returned.next_if(|(pos, _)| pos.0 >= expense.0) {
+        while let Some((position, refund)) = returned.next_if(|(pos, _)| precedes(expense.0, pos.0))
+        {
             for number in references(refund) {
                 if let Some(recent) = orders.get_mut(&number) {
                     recent.add(*position);
@@ -136,7 +172,12 @@ fn match_orders(expenses: &Bucket, refunds: &Bucket, pairs: &mut BTreeMap<i64, P
         let Some(refund) = unique(side, &orders) else {
             continue;
         };
-        if candidates.get(&refund) == Some(expense) {
+        let same_source = side
+            .order
+            .as_ref()
+            .zip(refunds.get(&refund).and_then(|peer| peer.order.as_ref()))
+            .is_some_and(|(a, b)| a.scope == b.scope);
+        if same_source && candidates.get(&refund) == Some(expense) {
             pairs.insert(refund.1, *expense);
             pairs.insert(expense.1, refund);
         }
@@ -152,7 +193,7 @@ pub(super) fn preferred(index: &Index) -> BTreeMap<i64, Position> {
         let mut opposite = key.clone();
         opposite.negative = false;
         if let Some(refunds) = index.get(&opposite).filter(|rows| !rows.is_empty()) {
-            match_orders(expenses, refunds, &mut pairs);
+            match_orders(expenses, refunds, key.reversal, &mut pairs);
         }
     }
     pairs
@@ -202,13 +243,13 @@ mod tests {
             refunds.insert(position, row);
         }
         let mut pairs = BTreeMap::new();
-        match_orders(&expenses, &refunds, &mut pairs);
+        match_orders(&expenses, &refunds, false, &mut pairs);
         assert_eq!(pairs.len(), 2);
         assert_eq!(pairs[&1].1, 2);
         let (position, other) = side(1003, "purchase*2", "26");
         refunds.insert(position, other);
         pairs.clear();
-        match_orders(&expenses, &refunds, &mut pairs);
+        match_orders(&expenses, &refunds, false, &mut pairs);
         assert!(pairs.is_empty());
     }
 }

@@ -321,6 +321,7 @@ def entries_of(table):
         direction_column = table.column("收/支")
         counterparty_column = table.column("交易对方")
         note_column = table.column("商品", "备注")
+        merchant_column = table.column("商户单号")
         rows = []
         for row in table.rows:
             cell = row[time_column]
@@ -334,7 +335,8 @@ def entries_of(table):
             note = str(row[note_column] or "").strip()
             rows.append({"local": local.replace(microsecond=0), "amount": amount,
                          "counterparty": str(row[counterparty_column] or "").strip(),
-                         "note": note, "order": table.order_of(row)})
+                         "note": note, "order": table.order_of(row),
+                         "merchant_order": str(row[merchant_column] or "").strip()})
         return rows
     time_column = table.column("交易日期")
     amount_column = table.column("交易金额")
@@ -367,7 +369,7 @@ def relation_role(table, row):
         status = str(row[table.column("当前状态")]).strip()
         personal = any(w in kind for w in ("转账", "微信红包", "群收款", "二维码收款"))
         if (personal or "红包" in kind) and any(w in kind + status for w in ("退回", "退还", "退款")):
-            return None
+            return "reversal"
         if personal:
             return "transfer"
         if "退款" in kind:
@@ -394,6 +396,27 @@ def relation_role(table, row):
     return None
 
 
+def wechat_returns(entries):
+    """单一微信来源。用原始两列交叉比对，不用对方名称推断红包退回。"""
+    from collections import Counter
+    charges = [x for x in entries if x["amount"] < 0]
+    returns = [x for x in entries if x["amount"] > 0]
+    matches = []
+    counts = Counter()
+    for debit in charges:
+        for credit in returns:
+            if debit["amount"] != -credit["amount"] or not timedelta() < credit["local"] - debit["local"] <= timedelta(days=60):
+                continue
+            if not any(a["order"] not in ("", "/", "-") and a["order"] == b["merchant_order"]
+                       for a, b in ((debit, credit), (credit, debit))):
+                continue
+            matches.append((debit, credit))
+            counts.update((debit["order"], credit["order"]))
+    for debit, credit in matches:
+        if counts[debit["order"]] == counts[credit["order"]] == 1:
+            yield debit, credit
+
+
 def relation_expectations(batches):
     """按上传顺序选取时间最近的可用对侧。测试账本每个渠道对应一个账户。"""
     from collections import defaultdict
@@ -402,6 +425,7 @@ def relation_expectations(batches):
     pairs = []
     candidates = {}
     seen = set()
+    reversals = {}
 
     def identity(entry):
         return (entry["source"], entry["local"], entry["amount"], entry["counterparty"], entry["note"])
@@ -416,11 +440,13 @@ def relation_expectations(batches):
     for batch in batches:
         transfers = {}
         for entry in batch:
-            if entry["role"] and entry["amount"] and identity(entry) not in seen:
+            if entry["role"] == "reversal":
+                reversals.setdefault(entry["order"], entry)
+            elif entry["role"] and entry["amount"] and identity(entry) not in seen:
                 seen.add(identity(entry))
                 buckets[bucket(entry)].append(entry)
         for entry in batch:
-            if not entry["role"] or not entry["amount"]:
+            if not entry["role"] or entry["role"] == "reversal" or not entry["amount"]:
                 continue
             party, amount = group(entry)
             possible = []
@@ -456,6 +482,14 @@ def relation_expectations(batches):
             if debit not in paired and credit not in paired:
                 pairs.append(pair)
                 paired.update((debit, credit))
+    for debit, credit in wechat_returns(reversals.values()):
+        party, amount = group(debit)
+        delay = credit["local"] - debit["local"]
+        pair = dict(counterparty=party, amount=canonical(amount),
+                    gap_days=delay.days + int(bool(delay.seconds or delay.microseconds)), expected_kind="refund_offset",
+                    negative_at=utc_of(debit["local"]), positive_at=utc_of(credit["local"]))
+        pairs.append(pair)
+        candidates[party, amount, debit["local"], credit["local"]] = pair
     # 按语料中对方与金额首次出现的顺序列出所有合格备选。
     order = {}
     for batch in batches:

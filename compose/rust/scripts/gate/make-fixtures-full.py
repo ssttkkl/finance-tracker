@@ -356,11 +356,15 @@ def fake_account(raw: str) -> str:
     return "fixture-account-%s" % hashlib.sha256(text.encode()).hexdigest()[:8]
 
 
-def fake_order(raw: str) -> str:
+def fake_order(raw: str, specs: dict) -> str:
     text = raw.strip()
     if not text or text in EMPTY_VALUES:
         return text
-    return "fixture-order-%s" % hashlib.sha256(text.encode()).hexdigest()[:16]
+    # 保留原交易号的边界。每个摘要都覆盖完整前缀，后缀分隔符不同仍得到不同的占位。
+    parts = [text[:i] for i, sep in enumerate(text) if sep in "_*" and 0 < i < len(text) - 1
+             and specs.get(text[:i]) == ("order",)]
+    parts.append(text)
+    return "fixture-order-" + "_".join(hashlib.sha256(part.encode()).hexdigest()[:16] for part in parts)
 
 
 class Bijection:
@@ -537,7 +541,7 @@ class Bijection:
             if spec[0] == "account":
                 self._set(original, fake_account(original), "account")
             elif spec[0] == "order":
-                self._set(original, fake_order(original), "order")
+                self._set(original, fake_order(original, self.specs), "order")
             elif spec[0] == "identity":
                 self._set(original, original, "identity")
         for original, spec in self.specs.items():
@@ -825,11 +829,6 @@ def main():
                 if index < len(row) and row[index] not in (None, ""):
                     mapping.plan_order(str(row[index]).strip())
 
-    for value, spec in list(mapping.specs.items()):
-        if spec[0] == "account":
-            mapping.mapping[value] = fake_account(value)
-        elif spec[0] == "order":
-            mapping.mapping[value] = fake_order(value)
     mapping.build()
 
     rewrites = []
@@ -970,13 +969,7 @@ def main():
 
     # 写出后立刻跑隐私自检：脱敏口径靠断言守住，不靠自觉。
     checker = os.path.join(HERE, "audit-corpus.py")
-    if os.path.exists(checker):
-        result = subprocess.run([sys.executable, checker, out], capture_output=True, text=True)
-        sys.stdout.write(result.stdout)
-        sys.stderr.write(result.stderr)
-        if result.returncode != 0:
-            return 1
-    return 0
+    return subprocess.run([sys.executable, "-B", checker, out]).returncode
 
 
 if __name__ == "__main__":

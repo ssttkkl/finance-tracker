@@ -49,21 +49,29 @@ impl Candidates {
     }
 }
 
-/// 来源更新保留手填值。一次读取涉及的旧收支，预览只留冲突字段名。
+/// 新收支取本次编辑值，已入账收支保留手填值。仅双方都可能有手填值时检查冲突。
 pub(crate) async fn import_conflicts(
     tx: &mut WorkspaceTx,
     w: &str,
     pairs: &[crate::relation::Proposal],
+    mut entries: BTreeMap<i64, (Vec<String>, Value)>,
 ) -> FtResult<BTreeMap<usize, Vec<String>>> {
-    let stored = pairs.iter().enumerate().filter_map(|(index, pair)| {
-        let ids = [pair.primary.transaction, pair.secondary.transaction];
-        ids.iter().all(|id| *id > 0).then_some((index, ids))
-    });
-    let ids: Vec<_> = stored.clone().flat_map(|(_, ids)| ids).collect();
+    let check: Vec<_> = pairs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, pair)| {
+            let ids = [pair.primary.transaction, pair.secondary.transaction];
+            ids.iter()
+                .all(|id| *id > 0 || entries.contains_key(id))
+                .then_some((index, ids))
+        })
+        .collect();
+    let ids: Vec<_> = check
+        .iter()
+        .flat_map(|(_, ids)| *ids)
+        .filter(|id| *id > 0)
+        .collect();
     let mut conflicts = BTreeMap::new();
-    if ids.is_empty() {
-        return Ok(conflicts);
-    }
     let filter = match tx {
         WorkspaceTx::Sqlite(_) => "SELECT value FROM json_each($2)",
         WorkspaceTx::Postgres(_) => {
@@ -86,15 +94,15 @@ pub(crate) async fn import_conflicts(
         };
     }
     let rows = match tx {
+        _ if ids.is_empty() => Vec::new(),
         WorkspaceTx::Sqlite(db) => read!(db),
         WorkspaceTx::Postgres(db) => read!(db),
     };
-    let mut entries = BTreeMap::new();
     for (id, flags, category, note, party, account, attrs) in rows {
         let manual: Vec<String> = serde_json::from_str(&flags).map_err(|_| stale())?;
         entries.insert(id, (manual, fields(category, note, party, account, attrs)?));
     }
-    for (index, members) in stored {
+    for (index, members) in check {
         let mut candidates = Candidates::default();
         for member in members {
             let (manual, values) = entries.get(&member).ok_or_else(stale)?;

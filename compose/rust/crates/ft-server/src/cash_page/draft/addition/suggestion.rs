@@ -539,7 +539,7 @@ pub(super) async fn decide(
     relation: i64,
     state: &str,
 ) -> FtResult<()> {
-    crate::relation::set_state(tx, access, relation, state).await?;
+    crate::relation::set_state(tx, &access.workspace, relation, state, &access.user_id).await?;
     tx.execute("UPDATE cash_relation_candidates SET validity='stale'
             WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",&[&access.workspace,&relation.to_string()]).await?;
     Ok(())

@@ -1,5 +1,6 @@
 """在独立空库通过真实 CLI 准备数据，验证流水关联搜索。"""
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 import http.client
 import json
 import os
@@ -1101,7 +1102,7 @@ with tempfile.TemporaryDirectory() as temp:
         bill.write_text(header+"\n".join(rows)+"\n")
         cli("import","run",str(bill),"--account-id",chosen)
 
-    # 同商户同额消费，原订单可能比另一笔消费更早。确认导入不代表接受建议。
+    # 同商户同额消费，只有可唯一证明的原订单才自动抵扣。
     def refund_order(label, first, later, refund, expected, *, sources=None, alipay=False):
         def upload(suffix, rows, nickname):
             path = Path(temp) / f"order-{label}-{suffix}.csv"
@@ -1129,20 +1130,58 @@ with tempfile.TemporaryDirectory() as temp:
             JOIN cash_transactions a ON a.workspace_id=r.workspace_id AND a.id=r.primary_transaction_id
             JOIN cash_transactions b ON b.workspace_id=r.workspace_id AND b.id=r.secondary_transaction_id
             WHERE b.counterparty='{label}' AND r.kind='refund_offset' AND r.active""")
-        assert actual == expected + ":draft", (label, actual)
+        assert actual == expected, (label, actual)
 
-    refund_order("微信原单", "WA1,OA1", "WA2,OA2", "RA1,OA1", "早")
-    refund_order("微信跨批", "WB1,RB1", "WB2,OB2", "RB1,OB1", "早", sources=("甲", "甲"))
-    refund_order("微信异源", "WC1,OC1", "WC2,OC2", "RC1,OC1", "晚", sources=("乙", "甲"))
-    refund_order("微信空号", "WD1,/", "WD2,OD2", "RD1,/", "晚")
-    refund_order("支付宝原单", "PAY01,A1", "PAY02,A2", "PAY01_1,R1", "早", alipay=True)
-    refund_order("支付宝前缀", "PAY03,A3", "PAY04,A4", "PAY031,R2", "晚", alipay=True)
+    refund_order("微信原单", "WA1,OA1", "WA2,OA2", "RA1,OA1", "早:confirmed")
+    refund_order("微信跨批", "WB1,RB1", "WB2,OB2", "RB1,OB1", "早:confirmed", sources=("甲", "甲"))
+    refund_order("微信异源", "WC1,OC1", "WC2,OC2", "RC1,OC1", "晚:draft", sources=("乙", "甲"))
+    refund_order("微信空号", "WD1,/", "WD2,OD2", "RD1,/", "晚:draft")
+    refund_order("支付宝原单", "PAY01,A1", "PAY02,A2", "PAY01_1,R1", "早:confirmed", alipay=True)
+    refund_order("支付宝前缀", "PAY03,A3", "PAY04,A4", "PAY031,R2", "晚:draft", alipay=True)
 
-    refund_order("支付宝未知", "PAY05,A5", "PAY06,A6", "PAY05*1,R3", "晚", sources=(None, None), alipay=True)
-    refund_order("支付宝星号", "PAY07,A7", "PAY08,A8", "PAY07*1,R4", "早", alipay=True)
-    refund_order("微信缺来源", "WG1,OG1", "WG2,OG2", "RG1,OG1", "晚", sources=(None, "甲"))
-    refund_order("微信多单", "WE1,OE1", "WE2,OE1", "RE1,OE1", "晚")
-    refund_order("微信多证", "WF1,OF1", "WF2,RF1", "RF1,OF1", "晚")
+    refund_order("支付宝未知", "PAY05,A5", "PAY06,A6", "PAY05*1,R3", "晚:draft", sources=(None, None), alipay=True)
+    refund_order("支付宝星号", "PAY07,A7", "PAY08,A8", "PAY07*1,R4", "早:confirmed", alipay=True)
+    refund_order("微信缺来源", "WG1,OG1", "WG2,OG2", "RG1,OG1", "晚:draft", sources=(None, "甲"))
+    refund_order("微信多单", "WE1,OE1", "WE2,OE1", "RE1,OE1", "晚:draft")
+    refund_order("微信同号不同昵称", "WH1,OH1", "WH2,OH1", "RH1,OH1", "晚:draft", sources=("乙", "甲"))
+    refund_order("微信多证", "WF1,OF1", "WF2,RF1", "RF1,OF1", "晚:draft")
+
+    # 退回不按同名或金额猜测。双方都引用相同商户单号并不代表原交易编号相同。
+    def transfer_return(label, sent, received, date, matched):
+        import_rows(label, [
+            f"2026-01-01 08:00:00,转账,{label},转出,支出,71,零钱,已退回,{sent},",
+            f"{date},转账退回,{label},退回,收入,71,零钱,已退回,{received},",
+        ], account)
+        count = sql(f"""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+            ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id
+            WHERE t.counterparty='{label}' AND r.active""")
+        assert count == str(int(matched)), (label, count)
+        if matched:
+            assert sql(f"""SELECT r.state || ':' || r.primary_role || ':' || r.secondary_role
+                FROM transaction_relations r JOIN cash_transactions t
+                ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id
+                WHERE t.counterparty='{label}' AND r.active""") == "confirmed:p2p_out:p2p_in"
+
+    transfer_return("退回同单", "T01,T02", "T02,M02", "2026-03-02 08:00:00", True)
+    transfer_return("退回反向", "T03,M03", "T04,T03", "2026-01-02 08:00:00", True)
+    transfer_return("退回缺编号", "T05,M05", "T06,M05", "2026-01-02 08:00:00", False)
+    transfer_return("退回过期", "T07,T08", "T08,M08", "2026-03-02 08:00:01", False)
+    transfer_return("退回同时", "T11,T12", "T12,M12", "2026-01-01 08:00:00", False)
+    transfer_return("退回逆序", "T09,T10", "T10,M10", "2026-01-01 07:59:59", False)
+
+    # CLI 明确延后自动抵扣时，以本次预览决定为准。
+    order = Path(temp) / "defer.csv"
+    order.write_text("微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+                     "2026-04-12 08:00:00,商户消费,文具店,笔,支出,48,零钱,已支付,m01,mm1,\n"
+                     "2026-04-12 08:10:00,退款,文具店,退货,收入,48,零钱,退款成功,m02,mm1,\n")
+    selected = cli("import", "preview", str(order), "--account-id", account)
+    pair = selected["items"][0]["relation"]
+    assert pair["action"] == "accept" and Decimal(pair["projection"]["amount"]) == 0
+    deferred = cli("import", "preview", "--batch-id", selected["batch_id"], "--decide", pair["suggestion_id"] + "=defer")
+    assert all(row["relation"]["action"] == "defer" for row in deferred["items"])
+    cli("import", "confirm", deferred["batch_id"])
+    assert sql("""SELECT r.state FROM transaction_relations r JOIN cash_transactions t
+        ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id WHERE t.counterparty='文具店' AND r.active""") == "draft"
 
     import_rows("ordinary",[
         "2026-07-01 08:00:00,商户消费,用例甲,点心,支出,39,零钱,已支付,CS1,M1,",

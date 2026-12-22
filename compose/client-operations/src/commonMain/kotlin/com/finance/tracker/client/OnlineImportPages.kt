@@ -99,10 +99,19 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
     val detail = readClientResponse(OnlinePlanDetailDto.serializer(), response)
     val item = detail.item
     checkPlanRow(item, "all")
-    if ((detail.relation != null) != ("relation_pending" in item.issueCodes)) invalid()
+    val pending = "relation_pending" in item.issueCodes
+    val offset = !item.isUpdate && item.anticipatedState == "posted" && !item.statisticsEligible
+    if (offset && detail.relation?.action != "accept") invalid()
+    if (pending && detail.relation == null) invalid()
     detail.relation?.let { relation ->
         val peer = relation.peer
-        if (relation.suggestionId.isBlank() || relation.action != "defer" ||
+        when (relation.action) {
+            "defer" -> if (!pending) invalid()
+            "accept" -> if (pending || item.confirmationStatus != "confirmed" ||
+                item.anticipatedState != "posted" || item.statisticsEligible || relation.kind != "refund_offset") invalid()
+            else -> invalid()
+        }
+        if (relation.suggestionId.isBlank() ||
             relation.kind !in setOf("transfer_pair", "refund_offset") ||
             (peer.rowRef == null) == (peer.transactionId == null) ||
             peer.rowRef?.isBlank() == true || peer.rowRef == item.rowRef ||

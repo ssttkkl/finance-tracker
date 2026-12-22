@@ -9,7 +9,7 @@
 1. 每份文件的原始行数与 oracle 一致（解析层）；
 2. 去重后总行数与按来源行数一致（身份层：有订单号按订单号，没有的按内容摘要）；
 3. 同一份文件重复导入 `inserted` 必须为 0（幂等）；
-4. 关系配对条数与 oracle 完全一致，且本组无登记账号的转账在 72 小时内同币种等额反向，退款要求同对方（匹配层）。
+4. 关系配对条数与 oracle 完全一致，且本组无登记账号的转账在 72 小时内同币种等额反向，消费退款要求同对方，微信个人退回要求原交易编号唯一对应（匹配层）。
 
 这里仅覆盖表格账单，不验证 PDF 抽取。
 
@@ -130,7 +130,7 @@ def main():
 
     by_id = {row["id"]: row for row in rows}
     issues = relation_issues(relations, by_id)
-    check("退款同对方，转账满足短窗口，金额等额反向", not issues, "；".join(issues[:3]))
+    check("消费退款同对方，原路退回已抵扣，转账满足短窗口，金额等额反向", not issues, "；".join(issues[:3]))
 
     matched = matched_pairs(expected, relations, by_id)
     check("关系配对全部命中 oracle", matched == len(expected), "命中 %d / %d" % (matched, len(expected)))

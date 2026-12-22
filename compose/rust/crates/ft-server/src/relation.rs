@@ -32,12 +32,13 @@ struct Side {
 
 const DAY: i64 = 86_400_000_000;
 const REFUND_WINDOW: i64 = 30 * DAY;
+const RETURN_WINDOW: i64 = 60 * DAY;
 
 // 这里只处理独立、完整的正式流水，已参与关联或投资划转的组成项不可再用。
 const ELIGIBLE: &str = "SELECT CAST(t.id AS BIGINT), t.row_revision, t.record_type, t.record_subtype,
     CAST(t.amount AS TEXT), t.counterparty, CAST(t.occurred_at AS TEXT),
     CAST(c.id AS BIGINT), CAST(c.account_id AS BIGINT), c.currency, CAST(c.amount AS TEXT), t.source_type,
-      CASE WHEN t.source_type IN ('wechat','alipay') AND t.record_type IN ('refund','consumption') THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
+      CASE WHEN t.source_type IN ('wechat','alipay') AND t.record_type IN ('refund','consumption','transfer_reversal') THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
       t.counterparty_account, CAST(t.counterparty_account_attrs AS TEXT), t.record_id
     FROM cash_transactions t JOIN cash_transaction_components c
       ON c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.ordinal=0
@@ -176,17 +177,16 @@ struct Key {
     amount: Amount,
     currency: String,
     account: Option<i64>,
-    counterparty: String,
+    reversal: bool,
 }
 
 impl Side {
     fn key(&self) -> Option<Key> {
         let negative = self.part.amount.negative();
-        let counterparty = self.counterparty.trim().to_lowercase();
+        let reversal = self.part.record_type == "transfer_reversal";
         let kind = match (self.part.record_type.as_str(), negative) {
-            ("consumption" | "investment_out", true) | ("refund", _)
-                if !counterparty.is_empty() =>
-            {
+            ("consumption" | "investment_out", true) | ("refund", _) => Kind::RefundOffset,
+            ("transfer_reversal", _) if self.source == "wechat" && self.order.is_some() => {
                 Kind::RefundOffset
             }
             ("transfer_in" | "withdrawal_in" | "fx_in", false)
@@ -200,7 +200,7 @@ impl Side {
             amount: self.part.amount.magnitude(),
             currency: self.part.currency.to_ascii_uppercase(),
             account: (kind == Kind::RefundOffset).then_some(self.part.account),
-            counterparty,
+            reversal,
         })
     }
 }
@@ -338,8 +338,8 @@ async fn scan(
     // 两种落库时间格式允许带时区。数据库粗筛为时区偏移和日期分隔符各多留一天，精确窗口统一在 UTC 下判断。
     let first = LedgerTime::parse_stored_text("0001-01-01T00:00:00Z")?.micros();
     let last = LedgerTime::parse_stored_text("9999-12-31T23:59:59.999999Z")?.micros();
-    let start = LedgerTime::from_micros((low - REFUND_WINDOW - 2 * DAY).max(first))?.sqlite_text();
-    let end = LedgerTime::from_micros((high + REFUND_WINDOW + 2 * DAY).min(last))?.sqlite_text();
+    let start = LedgerTime::from_micros((low - RETURN_WINDOW - 2 * DAY).max(first))?.sqlite_text();
+    let end = LedgerTime::from_micros((high + RETURN_WINDOW + 2 * DAY).min(last))?.sqlite_text();
     let range = match tx {
         WorkspaceTx::Sqlite(_) => "t.occurred_at BETWEEN $3 AND $4",
         WorkspaceTx::Postgres(_) => "t.occurred_at BETWEEN $3::timestamptz AND $4::timestamptz",
@@ -473,6 +473,7 @@ pub(crate) struct Proposal {
     pub primary: Endpoint,
     pub secondary: Endpoint,
     roles: (String, String),
+    pub order_verified: bool,
 }
 
 impl Proposal {
@@ -527,6 +528,7 @@ impl Proposal {
             primary: primary.into(),
             secondary: secondary.into(),
             roles,
+            order_verified: false,
         }
     }
 }
@@ -579,6 +581,22 @@ async fn discover(
     .await?;
     let mut created = transfers.suggest(tx, workspace).await?;
     let preferred = orders::preferred(&index);
+    // 普通建议只在商户相同的流水中查找。商户名不参与判断订单是否唯一。
+    let mut merchants = BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+    for (key, bucket) in &index {
+        if key.reversal {
+            continue;
+        }
+        for (position, side) in bucket {
+            let name = side.counterparty.trim().to_lowercase();
+            if !name.is_empty() && !preferred.contains_key(&position.1) {
+                merchants
+                    .entry((key.clone(), name))
+                    .or_default()
+                    .insert(*position);
+            }
+        }
+    }
     ids.sort_by_key(|id| !preferred.contains_key(id));
     for id in &ids {
         let Some((key, time)) = anchors.get(id) else {
@@ -599,18 +617,26 @@ async fn discover(
         let Some(bucket) = index.get(&opposite) else {
             continue;
         };
-        let mut candidates = bucket.range((lo, i64::MIN)..=(hi, i64::MAX));
-        // 延续单对建议的先后顺序。相同时间只按 ID 稳定排序，不据此自动确认。
-        let candidate = if let Some(position) = preferred.get(id) {
-            bucket.get_key_value(position)
-        } else if key.negative {
-            candidates.next()
+        let name = side.counterparty.trim().to_lowercase();
+        let verified = preferred.get(id);
+        let position = if let Some(&position) = verified {
+            position
         } else {
-            candidates
-                .next_back()
-                .and_then(|((at, _), _)| bucket.range((*at, i64::MIN)..).next())
+            let Some(refs) = merchants.get(&(opposite.clone(), name.clone())) else {
+                continue;
+            };
+            let mut candidates = refs.range((lo, i64::MIN)..=(hi, i64::MAX));
+            let candidate = if key.negative {
+                candidates.next()
+            } else {
+                candidates
+                    .next_back()
+                    .and_then(|(at, _)| refs.range((*at, i64::MIN)..).next())
+            };
+            let Some(&position) = candidate else { continue };
+            position
         };
-        let Some((&position, other)) = candidate else {
+        let Some(other) = bucket.get(&position) else {
             continue;
         };
         let (primary, secondary) = if key.negative {
@@ -621,16 +647,38 @@ async fn discover(
         let Ok(edge) = graph::propose(key.kind, &primary.part, &secondary.part) else {
             continue;
         };
-        created.push(Proposal::new(
-            "refund_offset",
-            primary,
-            secondary,
-            edge.roles,
-        ));
+        let mut proposal = Proposal::new("refund_offset", primary, secondary, edge.roles);
+        proposal.order_verified = verified.is_some();
+        if proposal.order_verified {
+            proposal.projection()?;
+        } else {
+            if let Some(refs) = merchants.get_mut(&(key.clone(), name.clone())) {
+                refs.remove(&(time, *id));
+            }
+            if let Some(refs) = merchants.get_mut(&(opposite.clone(), name)) {
+                refs.remove(&position);
+            }
+        }
+        created.push(proposal);
         index.get_mut(key).and_then(|b| b.remove(&(time, *id)));
         index.get_mut(&opposite).and_then(|b| b.remove(&position));
     }
     Ok(created)
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Decision {
+    Automatic,
+    Explicit(ImportRelationAction),
+}
+
+impl Decision {
+    pub fn action(self) -> ImportRelationAction {
+        match self {
+            Self::Automatic => ImportRelationAction::Accept,
+            Self::Explicit(action) => action,
+        }
+    }
 }
 
 /// 在导入事务中用实际写入的事实重算。候选改变时整批失效，不改选其他流水。
@@ -640,7 +688,7 @@ pub(crate) async fn commit(
     ids: &[i64],
     new_rows: &BTreeMap<i64, usize>,
     expected: &[Proposal],
-    decisions: &BTreeMap<usize, ImportRelationAction>,
+    decisions: &BTreeMap<usize, Decision>,
 ) -> FtResult<Vec<i64>> {
     let workspace = &access.workspace;
     let mut sides = Vec::new();
@@ -671,11 +719,20 @@ pub(crate) async fn commit(
                     .ok_or_else(|| FtError::conflict("plan_changed"))?;
             }
         }
+        let decision = decisions.get(&index).copied();
+        if matches!(decision, Some(Decision::Automatic)) && !proposal.order_verified {
+            return Err(FtError::conflict("plan_changed"));
+        }
         let id = persist_relation(tx, workspace, proposal).await?;
-        match decisions.get(&index) {
-            Some(ImportRelationAction::Accept) => targets.push((id, "confirmed")),
-            Some(ImportRelationAction::Ignore) => targets.push((id, "ignored")),
-            Some(ImportRelationAction::Defer) | None => {}
+        match decision {
+            Some(Decision::Automatic) => targets.push((id, "confirmed", "matcher")),
+            Some(Decision::Explicit(ImportRelationAction::Accept)) => {
+                targets.push((id, "confirmed", access.user_id.as_str()))
+            }
+            Some(Decision::Explicit(ImportRelationAction::Ignore)) => {
+                targets.push((id, "ignored", access.user_id.as_str()))
+            }
+            Some(Decision::Explicit(ImportRelationAction::Defer)) | None => {}
         }
         created.push(id);
     }
@@ -693,10 +750,12 @@ async fn persist_relation(
         primary,
         secondary,
         roles: (primary_role, secondary_role),
+        order_verified,
     } = proposal;
     let amount = Amount::from_fact(&primary.amount)?.magnitude().to_string();
     let evidence = json!({
         "rule": kind,
+        "order_verified":order_verified,
         "amount": &amount,
         "gap_days": (secondary.occurred-primary.occurred) / DAY,
     })

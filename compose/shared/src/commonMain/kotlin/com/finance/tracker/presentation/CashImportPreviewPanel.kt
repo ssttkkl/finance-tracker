@@ -42,7 +42,7 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
             val statusTitle = when {
                 item.isUpdate -> null
                 item.anticipatedState == "draft" -> localizedText("cash_import_draft")
-                issues.isNotEmpty() || !item.statisticsEligible -> localizedText("cash_import_pending_title")
+                issues.isNotEmpty() -> localizedText("cash_import_pending_title")
                 else -> null
             }
             val statusBody = when {
@@ -53,7 +53,6 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                     )
                 }
                 issues.isNotEmpty() -> issues.joinToString("\n") { it.message }.ifBlank { localizedText("cash_import_excluded_statistics") }
-                !item.statisticsEligible -> localizedText("cash_import_excluded_statistics")
                 else -> null
             }
             if (statusTitle != null && statusBody != null) {

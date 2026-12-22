@@ -2502,6 +2502,62 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(related["items"]) == 1
         assert sql("SELECT count(*) FROM cash_transaction_issues WHERE code='relation_pending'") == "0"
 
+        # 已确认关系必须同时改变预览、提交收据及账本，不改变两行来源金额。
+        def verify_offset(label, text):
+            session = import_call("batches", {})["batch_id"]
+            view = add_file(label, 1, session=session, payload=(header + text).encode())
+            plan = import_call("plans", dict(session_id=session, expected_session_revision=view["session_revision"],
+                account_selections=[target(s, account) for s in view["source_accounts"]]))
+            totals = summary(plan)
+            assert totals["all"] == totals["confirmed"] and totals["pending"]["count"] == 0, totals
+            assert totals["confirmed"]["count"] == 2 and len(totals["all"]["months"]) == 2
+            assert all(not month["currencies"] for month in totals["all"]["months"]), totals
+            items = online_page(plan, limit=2, confirmation_status="confirmed")["items"]
+            assert len(items) == 2 and sum(Decimal(i["amount"]) for i in items) == 0
+            for item in items:
+                assert not item["statistics_eligible"] and not item["issue_codes"]
+                relation = detail(plan, item)["relation"]
+                assert relation["action"] == "accept" and relation["kind"] == "refund_offset"
+            receipt = submit(plan, label)
+            assert receipt == submit(plan, label)
+            assert results(receipt, kind="relation")["items"][0]["outcome"] == "confirmed"
+            assert pending_batch(receipt["receipt_id"])["pending_relation_count"] == 0
+            rows = results(receipt, limit=2)
+            assert len(rows["items"]) == 2 and len({r["projection_id"] for r in rows["projection_refs"]}) == 1
+
+        verify_offset("auto-order",
+            "2026-01-31 19:00:00,商户消费,咖啡店,咖啡,支出,26,零钱,已支付,auto-a,order-a,\n"
+            "2026-02-01 13:00:00,退款,咖啡店,退货,收入,26,零钱,已退款,auto-b,order-a,\n")
+        verify_offset("auto-return",
+            "2026-01-31 19:00:00,微信红包,朋友,红包,支出,71,零钱,已退回,auto-c,auto-d,\n"
+            "2026-02-01 13:00:00,红包退回,朋友,红包,收入,71,零钱,已退回,auto-d,auto-c,\n")
+
+        def manual_conflict(label, existing):
+            paid = f"2026-02-16 10:00:00,商户消费,{label},书,支出,32,零钱,已支付,{label}1,{label},\n"
+            returned = f"2026-02-17 10:00:00,退款,{label},退货,收入,32,零钱,已退款,{label}2,{label},\n"
+
+            def with_notes(name, text):
+                session = import_call("batches", {})["batch_id"]
+                view = add_file(name, 1, session=session, payload=(header + text).encode())
+                body = dict(session_id=session, account_selections=[target(s, account) for s in view["source_accounts"]])
+                plan = import_call("plans", dict(body, expected_session_revision=view["session_revision"]))
+                edits = [dict(edit_ref=detail(plan, item)["entry"]["edit_ref"], patch=dict(note=item["amount"]))
+                         for item in online_page(plan, limit=2)["items"]]
+                return import_call("plans", dict(body, entry_choices=edits, previous_plan_id=plan["plan_id"],
+                                                 expected_session_revision=plan["session_revision"]))
+
+            if existing:
+                submit(with_notes(label + "-first", paid), label + "-first")
+            plan = with_notes(label, returned if existing else paid + returned)
+            assert summary(plan)["pending"]["count"] == (1 if existing else 2), summary(plan)
+            for item in online_page(plan, limit=2)["items"]:
+                assert item["statistics_eligible"] and detail(plan, item)["relation"]["action"] == "defer"
+            saved = submit(plan, label)
+            assert results(saved, kind="relation")["items"][0]["outcome"] == "draft"
+
+        manual_conflict("edit-both", False)
+        manual_conflict("edit-existing", True)
+
         previous = purchase.replace("paired01","prev01").replace("图书馆","花店").replace("18.00","27.00")
         returned = refund.replace("paired02","prev02").replace("图书馆","花店").replace("18.00","27.00")
         path = Path(temp) / "existing-consumption.csv"
