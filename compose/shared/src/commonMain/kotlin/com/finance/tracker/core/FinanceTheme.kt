@@ -113,7 +113,8 @@ fun FinanceTheme(
     content: @Composable () -> Unit,
 ) {
     val fontFamily = platformFinanceFontFamily()
-    var fontReady by remember(fontFamily) { mutableStateOf(!platformFinanceFontRequiresPreload) }
+    // 字体异步替换时保持页面挂载，保留输入焦点和页面状态。
+    var fontReady by remember { mutableStateOf(!platformFinanceFontRequiresPreload) }
     val fontFamilyResolver = LocalFontFamilyResolver.current
 
     LaunchedEffect(fontFamily, fontFamilyResolver) {

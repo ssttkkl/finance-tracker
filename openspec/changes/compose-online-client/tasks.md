@@ -10,6 +10,16 @@
 - [x] 6. 验证。2026-12-22 11:37 CST，HEAD 与基线 b10e0bdf4。两份隔离副本逐一比对 11 个代码与测试文件，包含两项删除。:shared:testAndroidHostTest 897 项通过，排除投资集成，含 Rust 两库真实响应样本。:client-operations:jvmTest 35 项，:shared:iosSimulatorArm64Test 定向 197 项通过。JS、Wasm、iOS Arm64 编译与 :webApp:wasmJsBrowserDistribution 通过。iOS 直连同版本 SQLCipher，标准 SwiftPM 缺目标。未跑设备 QA，无服务端存储改动，未重复运行服务端双库。Chromium 151 在 http://127.0.0.1:29828/w/{id}/cash-import 以 1440×1100 验证微信、工行信用卡、建行补币种后撤销，以 960×900 验证新建失败后沿用原键正文及返回刷新，另在账本完成首笔记账内建账户。5 项通过，截图 acctweb.ylfd3/results。除测试安排的 404、503 外未报告请求或页面错误。online-client.py、OpenSpec 严格检查 43 项、功能地图新增链接与 git diff --check 通过。node --test compose/tools/*.node-test.mjs 仍有三项失败，资源检查包含中文注释和演示数据，两个分层检查剩下登录和助手 7 个文件，导入文件已清零。
 - [x] 7. 收尾。总览、导入和账户地图已同步。命令、外部接口、数据库和配置不变。回退前先查清未决账户操作，不从本地重造请求。本次沿用已确认的账户独立保存和结果未知处理原则，无新增通用规则。未归档整体迁移，未部署。
 
+## Web 账单中文字体
+
+- [x] 1. 思考。C 类。英文界面中，初次打开的合成微信账单详情有多处方框。临时库的交易时间、交易对方等字段完整。Wasm 在首帧记住了可异步替换的字体对象。
+- [x] 2. 计划。恢复原有字体选择，保留可操作页面和同源回退。无账本数据或服务端变更。
+- [x] 3. 任务拆分。先延迟随包字体，验证加载后常用汉字无需按字回退。检查已有输入、原始账单及启动首帧。
+- [x] 4. 构建。Chromium 延迟主字体后输入账单常用字，原版仍请求回退子集。Wasm 按实际字体更新字族，共享主题只在首次预加载期间显示等待页，更新时保留输入和焦点。Android、iOS 的系统字体和启动路径不变。
+- [x] 5. 审查。独立 5a 工程、范围与最终差异，5b 防劣化、UI 复用和设计复核无阻断。沿用主题、字号和同源资源，无新组件、协议、存储或财务写入。采纳等待绘制和明确输入生僻字的建议，检查新增回退请求。Hallmark audit 对照中英文截图，交易对方、来源和账单原文字形清晰，无新增截断。无产品文案变更。
+- [x] 6. 验证。2026-12-22 12:50 CST，HEAD 和比较基线 310f85761 加本步暂存。隔离目录离线 Gradle :shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDistribution、:shared:testAndroidHostTest 非投资 901、:client-operations:jvmTest 35 通过。iOS 同版 SQLCipher 直连，:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 导入、收支、访问 416 项通过。标准 Xcode 环境限制见全局验证，未跑设备交互。Chromium 在 http://127.0.0.1:29828 桌面和窄屏启动、登录、注册、字体共 6 项通过，字体两例追加各 3 次通过。1440×1100 中英文各完成一次导入、查看待关联流水及建议，截图见本机 tmp.gEq7ci3vpJ/locweb.UtkFr。仅见既有 Wasm memory 弃用提示，无异常网络失败。node --test compose/tools/*.node-test.mjs 7 项、online-client.py、openspec validate --all --strict 43 项、git diff --check 通过。
+- [x] 7. 收尾。用户确认保留字形修复。已更新功能地图。沿用原字体规范和术语，README、命令、配置、接口及词表无需调整。不涉及双库、上线或存储桶。可单独回退主题和 Wasm 字体变更，迁移仍在途。
+
 ## 关联说明与导入账户用词
 
 - [x] 1. 思考。C 类。固定文案检查失败，关联说明在英文环境也使用中文连接词，旧检查还误报注释、来源词和带标记的演示数据。
