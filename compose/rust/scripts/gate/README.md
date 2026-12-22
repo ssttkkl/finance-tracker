@@ -1,13 +1,10 @@
-# 写集语义门禁
+# 批量导入一致性
 
-`write-set-gate.sh [small|large|all]`
+在 `compose/rust` 运行 `scripts/gate/write_set_gate.py [small|large|all] [--pg]`。默认使用两个独立的 SQLite 空库。按[双库验收说明](../verify/README.md) 准备好本机 PostgreSQL 后，加 `--pg` 会再导入到独立的临时测试库并比较结果。
 
-- `small`：3 文件 / 1,000 行；`large`：19 文件 / 14,424 行（`gen-fixtures.py`，seed 20231209，确定性）。
-- 每一规模跑两次独立导入，比较事实摘要（`facts_digest.py`，sha256 over 规范化行）验证确定性。
-- 设置 `FT_GATE_PG_URL` 时再跑一次 PostgreSQL，比较两端事实摘要验证双端等价。
-- `FACTS_DUMP=<path>` 导出明细行，用于逐字段 diff。
+`small` 生成 3 份文件、1,000 行，`large` 生成 19 份文件、14,424 行。默认运行两组，种子为 20231209。每次通过 CLI 建账、逐份导入。流水数和确认收据数必须与输入匹配，任一操作或查询失败都会退出。
 
-时间列按方言归一到 UTC ISO（`YYYY-MM-DDTHH:MM:SSZ`），金额走规范化文本，收据 `request_digest` 含随机 batch_id 故不参与摘要（只计 `receipt_count`）。
+脚本将时间统一为 UTC，按固定顺序比较流水、收支、金额组成、关联和各类收据的数量。随机批次标识不参与摘要。需要逐字段对比时，传入 `--dump-dir <仓库外的新目录>`，每次导入的合成数据单独保存为 JSON。
 
 # 差分模糊
 

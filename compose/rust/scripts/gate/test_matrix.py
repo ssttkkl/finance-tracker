@@ -3,9 +3,10 @@ from pathlib import Path
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import run_matrix
+import write_set_gate
 
 
 class MatrixTest(unittest.TestCase):
@@ -53,6 +54,35 @@ class MatrixTest(unittest.TestCase):
             with self.subTest(directory=directory), self.assertRaises(SystemExit):
                 with run_matrix.temporary_database("sqlite", directory):
                     pass
+
+    def test_wrong_service_cannot_receive_statements(self):
+        server = Mock()
+        server.cli_json.return_value = {"active_workspace_id": "other"}
+        server.database.query.return_value = [["local"]]
+        with self.assertRaises(SystemExit):
+            write_set_gate.Server.create_workspace(server, "test", "Gate")
+
+    def test_abort_on_failed_query_or_incomplete_import(self):
+        with tempfile.TemporaryDirectory() as work, patch("write_set_gate.Server") as server:
+            server.return_value.cli_json.side_effect = [
+                {"id": 1}, {"confirm": {"inserted": 1}},
+            ] * 3
+            outcomes = [
+                SystemExit("query failed"),
+                ("digest", {"transactions": 0, "imports": 1}),
+                ("digest", {"transactions": 1, "imports": 0}),
+            ]
+            with patch("write_set_gate.facts_digest", side_effect=outcomes):
+                for index in range(len(outcomes)):
+                    with self.subTest(index=index), self.assertRaises(SystemExit):
+                        write_set_gate.import_once(Path(work) / str(index), "sqlite", [Path("a.csv")], 1, None)
+            self.assertEqual(server.return_value.stop.call_count, len(outcomes))
+
+    def test_postgres_mismatch_fails_even_when_sqlite_runs_agree(self):
+        with tempfile.TemporaryDirectory() as work, patch("write_set_gate.import_once") as run:
+            run.side_effect = [("same", {}), ("same", {}), ("different", {})]
+            with self.assertRaisesRegex(SystemExit, "入账结果不一致"):
+                write_set_gate.compare("small", Path(work), True, None)
 
     def test_failed_suite_fails_matrix(self):
         with tempfile.TemporaryDirectory() as work, patch("subprocess.call", return_value=1):

@@ -96,7 +96,7 @@ class StatementDiffTest(unittest.TestCase):
     def test_args_and_precision(self):
         self.assertEqual(gate["arguments"](["/tmp", "--pg"]).rounds, 4)
         with self.assertRaises(SystemExit):
-            gate["arguments"]([gate["ROOT"]])
+            gate["arguments"]([str(gate["ROOT"])])
         amount = "123456789012345678.123456789012345678"
         self.assertEqual(gate["canonical"](amount), amount)
 

@@ -2,12 +2,12 @@
 import argparse
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import tempfile
 
 from verification_db import isolated_environment, local_postgres, temporary_database
+from verification_server import free_port
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 SUITES = (
@@ -27,10 +27,7 @@ def run(work, postgres):
             directory = work / case
             print(f"=== {case} ===", flush=True)
             with temporary_database(dialect, directory, "l.db") as db:
-                with socket.socket() as sock:
-                    sock.bind(("127.0.0.1", 0))
-                    port = str(sock.getsockname()[1])
-                command = [script, directory, db.url, port]
+                command = [script, directory, db.url, str(free_port())]
                 if dialect == "postgres":
                     command.append("pg")
                 if subprocess.call(command, env=isolated_environment()):

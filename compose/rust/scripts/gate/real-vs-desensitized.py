@@ -29,20 +29,15 @@ from pathlib import Path
 import tempfile
 from fixture_mappings import map_cell, mapped_inputs
 from verification_db import local_postgres, temporary_database
+from verification_server import BIN, ROOT, Server
 import json
 import os
 import random
-import socket
-import subprocess
 import sys
-import time
-import urllib.request
 from collections import Counter
 from decimal import Decimal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
-BIN = os.path.join(ROOT, "target", "debug")
 DESENSITIZED = os.path.join(HERE, "fixtures-full")
 REAL = os.path.expanduser("~/.ft/bills/账单流水")
 MAP_PATH = os.path.join(DESENSITIZED, "map.json")
@@ -53,12 +48,6 @@ FAILURES = []
 
 
 # ---------- 基础工具 ----------
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 def canonical(text):
     value = Decimal(str(text))
     out = format(value, "f")
@@ -112,65 +101,6 @@ class ReverseMap:
         return map_cell(value, self.placeholder_to_original)
 
 
-# ---------- 数据库 ----------
-class Server:
-    def __init__(self, database, workdir):
-        self.database = database
-        self.workdir = workdir
-        self.port = free_port()
-        self.base = "http://127.0.0.1:%d" % self.port
-        os.makedirs(workdir, exist_ok=True)
-        self.env = dict(os.environ)
-        self.env.update({
-            "FT_DATABASE_URL": database.url,
-            "FT_BIND": "127.0.0.1:%d" % self.port,
-            "FT_IMPORT_STAGING_BACKEND": "memory",
-            "FT_IMPORT_STAGING_ALLOW_MEMORY": "1",
-            "FT_SERVER_URL": self.base,
-            "FT_CLI_STATE": os.path.join(workdir, "cli.json"),
-        })
-        self.process = subprocess.Popen(
-            [os.path.join(BIN, "ft-server")], env=self.env,
-            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-        try:
-            self.wait_ready()
-        except BaseException:
-            self.stop()
-            raise
-
-    def wait_ready(self):
-        for _ in range(160):
-            try:
-                with urllib.request.urlopen(self.base + "/healthz", timeout=1) as response:
-                    if response.status == 200:
-                        return
-            except Exception:
-                time.sleep(0.25)
-        raise SystemExit("服务端未就绪")
-
-    def cli(self, *args, expect_ok=True):
-        result = subprocess.run([os.path.join(BIN, "ft-cli")] + list(args),
-                                capture_output=True, text=True, env=self.env)
-        if expect_ok and result.returncode != 0:
-            raise SystemExit("ft-cli %s 失败，退出码 %d" % (" ".join(args[:2]), result.returncode))
-        return result
-
-    def cli_json(self, *args):
-        result = self.cli(*args)
-        try:
-            return json.loads(result.stdout)
-        except json.JSONDecodeError:
-            raise SystemExit("ft-cli 输出不是 JSON") from None
-
-    def stop(self):
-        self.process.terminate()
-        try:
-            self.process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
-
-
 def import_file(server, path, account_id, idempotency_key=None):
     args = ["import", "run", *mapped_inputs(server.cli_json, path, account_id)]
     if idempotency_key:
@@ -183,9 +113,7 @@ def run_side(label, corpus, files, order, database, workdir, restore):
     """导入全部账单并导出事实/关系/收据；返回可比较的规范化结构。"""
     server = Server(database, workdir)
     try:
-        server.cli("auth", "register", "--email", "%s@example.invalid" % label,
-                   "--password", "Compare-1234")
-        server.cli("workspace", "create", "--name", "对照-" + label)
+        server.create_workspace(label, "对照-" + label)
         accounts = {}
         for source in ("alipay", "wechat", "ccb_debit"):
             created = server.cli_json("account", "create", "--name", SOURCE_ACCOUNT[source])
