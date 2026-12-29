@@ -223,8 +223,9 @@ async fn create_account(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
-    Json(raw): Json<Value>,
+    Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<Value> {
+    let raw: Value = object_input(&body).ok_or_else(account::invalid)?;
     if raw.get("account_type").is_some() {
         let input: ft_contracts::investment::CreateInvestmentAccount =
             serde_json::from_value(raw).map_err(|_| account::invalid())?;
@@ -233,7 +234,8 @@ async fn create_account(
         ));
     }
     let key = account_key(&headers)?;
-    Ok(Json(account::create(&state, &access, &key, raw).await?))
+    let input = object_input(&body).ok_or_else(account::invalid)?;
+    Ok(Json(account::create(&state, &access, &key, input).await?))
 }
 
 async fn update_investment_account(
@@ -1049,26 +1051,25 @@ async fn delete_account(
     let id: i64 = account_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
-    let body: Value = if bytes.is_empty() {
-        json!({})
+    let body: Option<&serde_json::value::RawValue> = if bytes.is_empty() {
+        None
     } else {
-        serde_json::from_slice(&bytes)
-            .map_err(|_| FtError::bad_request("account_payload_invalid"))?
+        Some(serde_json::from_slice(&bytes).map_err(|_| account::invalid())?)
     };
-    if headers.contains_key("idempotency-key") || body != json!({}) {
+    if !headers.contains_key("idempotency-key")
+        && body.is_none_or(|raw| {
+            object_input::<serde_json::Map<String, Value>>(raw)
+                .is_some_and(|fields| fields.is_empty())
+        })
+    {
         return Ok(Json(
-            account::edit(
-                &state,
-                &access,
-                &account_key(&headers)?,
-                id,
-                account::Change::Delete(body),
-            )
-            .await?,
+            catalog::delete_investment_account(&state, &access, id).await?,
         ));
     }
+    let key = account_key(&headers)?;
+    let input = body.and_then(object_input).ok_or_else(account::invalid)?;
     Ok(Json(
-        catalog::delete_investment_account(&state, &access, id).await?,
+        account::edit(&state, &access, &key, id, account::Change::Delete(input)).await?,
     ))
 }
 
@@ -1077,30 +1078,24 @@ async fn patch_account(
     access: WorkspaceAccess,
     Path(account_id): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    Json(raw): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<Value> {
     let id: i64 = account_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
-    if headers.contains_key("idempotency-key")
-        || body.get("expected_revision").is_some()
-        || body.get("patch").is_some()
-    {
-        return Ok(Json(
-            account::edit(
-                &state,
-                &access,
-                &account_key(&headers)?,
-                id,
-                account::Change::Patch(body),
-            )
-            .await?,
-        ));
+    if !headers.contains_key("idempotency-key") {
+        let body: Value = object_input(&raw).ok_or_else(account::invalid)?;
+        if body.get("expected_revision").is_none() && body.get("patch").is_none() {
+            let name = body.get("name").and_then(Value::as_str);
+            let active = body.get("active").and_then(Value::as_bool);
+            return Ok(Json(
+                catalog::update_investment_account(&state, &access, id, name, active).await?,
+            ));
+        }
     }
-    let name = body.get("name").and_then(Value::as_str);
-    let active = body.get("active").and_then(Value::as_bool);
+    let key = account_key(&headers)?;
     Ok(Json(
-        catalog::update_investment_account(&state, &access, id, name, active).await?,
+        account::edit(&state, &access, &key, id, account::Change::Patch(raw)).await?,
     ))
 }
 

@@ -124,13 +124,9 @@ pub async fn create(
     state: &AppState,
     access: &WorkspaceAccess,
     key: &str,
-    raw: Value,
+    input: CreateCashAccount,
 ) -> FtResult<Value> {
-    if !raw.is_object() {
-        return Err(invalid());
-    }
-    let digest = canonical_digest(&raw);
-    let input: CreateCashAccount = serde_json::from_value(raw).map_err(|_| invalid())?;
+    let digest = canonical_digest(&json!(input));
     if !matches!(input.r#type.as_str(), "cash" | "loan" | "lend")
         || input.currencies.is_empty()
         || input.currencies.len() > 100
@@ -174,57 +170,56 @@ fn refused(mut e: FtError) -> FtError {
 }
 
 pub enum Change {
-    Patch(Value),
-    Delete(Value),
+    Patch(Box<serde_json::value::RawValue>),
+    Delete(DeleteCashAccount),
     Append(Vec<String>, i64),
 }
 
 impl Change {
-    fn input(self) -> FtResult<(i64, Option<CashAccountPatch>)> {
-        let (delete, raw) = match self {
-            Self::Delete(raw) => (true, raw),
-            Self::Patch(raw) => (false, raw),
+    fn input(self, id: i64) -> FtResult<(i64, Option<CashAccountPatch>, String)> {
+        let digest = |body: Value| canonical_digest(&json!({"account_id":id,"body":body}));
+        match self {
+            Self::Delete(input) => Ok((input.expected_revision, None, digest(json!(input)))),
             Self::Append(codes, revision) => {
                 if codes.is_empty() || codes.len() > 100 {
                     return Err(invalid());
                 }
                 ledger::validate_currencies(&codes).map_err(|_| invalid())?;
-                return Ok((
+                let digest = canonical_digest(
+                    &json!({"account_id":id,"append":codes,"expected_revision":revision}),
+                );
+                Ok((
                     revision,
                     Some(CashAccountPatch {
                         name: None,
                         active: None,
                         currencies: Some(codes),
                     }),
-                ));
+                    digest,
+                ))
             }
-        };
-        if !raw.is_object() {
-            return Err(invalid());
-        }
-        let (revision, patch) = if delete {
-            let input: DeleteCashAccount = serde_json::from_value(raw).map_err(|_| invalid())?;
-            (input.expected_revision, None)
-        } else {
-            let fields = raw["patch"].as_object().ok_or_else(invalid)?;
-            if fields.is_empty() || fields.values().any(Value::is_null) {
-                return Err(invalid());
-            }
-            let input: UpdateCashAccount = serde_json::from_value(raw).map_err(|_| invalid())?;
-            if input.patch.name.as_ref().is_some_and(|n| {
-                n.trim().is_empty() || n.contains('\0') || n.trim().chars().count() > 255
-            }) {
-                return Err(invalid());
-            }
-            if let Some(codes) = &input.patch.currencies {
-                if codes.len() > 100 {
+            Self::Patch(raw) => {
+                // 从原文读取才能拒绝同名字段。原始对象区分缺省字段与显式 null，也用于计算收据摘要。
+                let input: UpdateCashAccount = crate::object_input(&raw).ok_or_else(invalid)?;
+                let body: Value = crate::object_input(&raw).ok_or_else(invalid)?;
+                let fields = body["patch"].as_object().ok_or_else(invalid)?;
+                if fields.is_empty() || fields.values().any(Value::is_null) {
                     return Err(invalid());
                 }
-                ledger::validate_currencies(codes).map_err(|_| invalid())?;
+                if input.patch.name.as_ref().is_some_and(|n| {
+                    n.trim().is_empty() || n.contains('\0') || n.trim().chars().count() > 255
+                }) {
+                    return Err(invalid());
+                }
+                if let Some(codes) = &input.patch.currencies {
+                    if codes.len() > 100 {
+                        return Err(invalid());
+                    }
+                    ledger::validate_currencies(codes).map_err(|_| invalid())?;
+                }
+                Ok((input.expected_revision, Some(input.patch), digest(body)))
             }
-            (input.expected_revision, Some(input.patch))
-        };
-        Ok((revision, patch))
+        }
     }
 }
 
@@ -241,15 +236,7 @@ pub async fn edit(
         "account_update"
     };
     let append = matches!(change, Change::Append(..));
-    let digest = match &change {
-        Change::Delete(body) | Change::Patch(body) => {
-            canonical_digest(&json!({"account_id":id,"body":body}))
-        }
-        Change::Append(codes, revision) => {
-            canonical_digest(&json!({"account_id":id,"append":codes,"expected_revision":revision}))
-        }
-    };
-    let (revision, patch) = change.input()?;
+    let (revision, patch, digest) = change.input(id)?;
     if revision <= 0 || revision == i64::MAX || id <= 0 {
         return Err(invalid());
     }

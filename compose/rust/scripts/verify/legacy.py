@@ -276,6 +276,23 @@ def batch_two(account_id):
         status, payload, _ = account_command(key, data, method, route)
         check("账户拒绝位置数组 " + method, (status, error_code(payload)), (400, "account_payload_invalid"))
         check("拒绝后无收据 " + method, call("GET", "/api/v1/cash-mutations/receipts/by-key?key="+key)[0], 404)
+    before = call("GET", path + "?view=cash")[1]
+    ambiguous = [
+        ("POST", "/api/v1/accounts", '{"name":"duplicate","type":"cash","currencies":[],"currencies":["CNY"]}'),
+        ("PATCH", path, '{"expected_revision":1,"expected_revision":3,"patch":{"name":"last"}}'),
+        ("PATCH", path, '{"expected_revision":3,"patch":{"name":null,"name":"last"}}'),
+        ("PATCH", path, '{"expected_revision":3,"patch":{},"patch":{"active":true}}'),
+        ("DELETE", path, '{"expected_revision":1,"expected_revision":3}'),
+    ]
+    for index, (method, route, body) in enumerate(ambiguous):
+        key = f"duplicate-field-{index}"
+        status, payload, _ = call(method, route, body.encode(), {
+            "content-type":"application/json", "idempotency-key":key, "x-ft-workspace-id":WORKSPACE,
+        })
+        check("重复字段 " + key, (status, error_code(payload), payload.get("commit_state")),
+              (400, "account_payload_invalid", "not_committed"))
+        check("拒绝后无收据 " + key, call("GET", "/api/v1/cash-mutations/receipts/by-key?key="+key)[0], 404)
+    check("拒绝后账户不变", call("GET", path + "?view=cash")[1] == before, True)
     check("拒绝后版本不变", call("GET", "/api/v1/ledger/version")[1], version)
     status, payload, _ = account_command("remove", {"expected_revision":3}, "DELETE", path)
     check("账户删除", (status, payload.get("deleted")), (200, True))
