@@ -46,7 +46,7 @@ internal class ImportAccountApi(private val client: FinanceApiClient, private va
                     request.key?.let { mapOf("Idempotency-Key" to it) }.orEmpty(),
                     clearUnauthorizedToken = scope == null, preserveHttpRejectionOnBodyFailure = scope != null) { status, text ->
                     if (status !in 200..299) client.rejectApiPayload(status, text, credentials.token, clearUnauthorizedToken = scope == null)
-                    try { apiJson.decodeFromString(response, text) }
+                    try { receiptJson.decodeFromString(response, text) }
                     catch (failure: kotlinx.serialization.SerializationException) {
                         throw ApiFailure("request_failed", status, cause = failure)
                     }

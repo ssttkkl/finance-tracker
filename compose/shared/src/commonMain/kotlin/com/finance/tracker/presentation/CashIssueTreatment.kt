@@ -16,6 +16,7 @@ internal fun CashIssueTreatment(record: CashCurrentRecord, issue: CashRecordIssu
     onResolve: (String, String?) -> Unit) {
     var target by remember(issue.issueId, issue.revision) { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().testTag("cash.issue.treatment-${issue.issueId}"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val current = record.currentFields().fields
         val pending = issue.pendingFields.fields.toMutableMap()
         if (issue.pendingSourcePayloadPresent == true || issue.pendingSourcePayload != null) pending["source_payload"] = issue.pendingSourcePayload ?: StructuredNull
         pending.forEach { (field, incoming) ->
@@ -23,12 +24,12 @@ internal fun CashIssueTreatment(record: CashCurrentRecord, issue: CashRecordIssu
                 Text(localizedText(label), style = MaterialTheme.typography.labelMedium)
                 if (field == "source_payload" || field == "components") {
                     Text(localizedText("cash_current_value"), style = MaterialTheme.typography.labelSmall)
-                    CashSourcePatchValue(field, record.fields.fields[field], accounts)
+                    CashSourcePatchValue(field, current[field], accounts)
                     Text(localizedText("cash_statement_value"), style = MaterialTheme.typography.labelSmall)
                     CashSourcePatchValue(field, incoming, accounts)
                 } else {
                     Text(localizedText("cash_current_value"), style = MaterialTheme.typography.labelSmall)
-                    Text(cashBusinessFieldValue(field, record.fields.fields[field], accounts, categories, options), style = MaterialTheme.typography.bodyMedium)
+                    Text(cashBusinessFieldValue(field, current[field], accounts, categories, options), style = MaterialTheme.typography.bodyMedium)
                     Text(localizedText("cash_import_incoming_value", cashBusinessFieldValue(field, incoming, accounts, categories, options)), style = MaterialTheme.typography.bodyMedium)
                 }
             }
@@ -162,13 +163,13 @@ internal fun CashMaintenanceConfirmation(state: CashRecordTaskState, accounts: L
             Text(localizedText("cash_confirm_changes"), style = MaterialTheme.typography.titleMedium)
         }
         val unresolvedEffect = cashHasUnresolvedEffects(state)
-        val differences = state.details.flatMap { it.fieldDiffs }.filter { it.current != it.effective }.distinct()
+        val differences = state.details.flatMap { it.fieldDiffs }.filter(::cashVisibleDifference).distinct()
         val effects = plan.additionalEffects.orEmpty().map { it to cashEffectTargets(it, state.details, state.input) }
         val targets = (effects.flatMap { it.second } + differences.mapNotNull { it.transactionId }).distinct()
         targets.forEachIndexed { index, id ->
             if (index > 0) HorizontalDivider()
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                state.affectedRecords[id]?.let { CashAffectedRecordSummary(it.fields) }
+                state.affectedRecords[id]?.let { CashAffectedRecordSummary(it.currentFields()) }
                 val targetDiffs = differences.filter { it.transactionId == id }
                 effects.filter { id in it.second }.forEach { (effect, _) ->
                     if (!cashEffectHasVisibleDiff(effect, targetDiffs)) {

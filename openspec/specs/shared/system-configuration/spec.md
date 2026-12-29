@@ -1,7 +1,9 @@
 # shared/system-configuration Specification
 
 ## Purpose
-TBD - created by archiving change system-config-admin-llm. Update Purpose after archive.
+
+系统管理员可以在运维面板管理整个实例的助手配置。本规格规定管理员的访问边界、逐项保存和凭据保护方式，以及如何测试模型连接和读取可用模型。
+
 ## Requirements
 ### Requirement: 系统配置全局唯一并按设置项写入
 
@@ -107,7 +109,7 @@ TBD - created by archiving change system-config-admin-llm. Update Purpose after 
 
 ### Requirement: 非管理员打开运维面板回到主页面
 
-非系统管理员访问运维面板地址时，客户端 MUST 回到主页面并替换地址栏，MUST NOT 渲染运维面板内容、404 页面或错误提示，也不解释原因或插入中间页。主页面地址在有选定工作区时为 `/w/<workspaceId>/`，未确定工作区时为 `/`。系统管理员访问同一地址 MUST 正常打开运维面板，不跳转。未登录时先按既有登录流程处理，登录后按本要求判定。后端运维接口 MUST 继续只对系统管理员开放。系统管理员身份与白名单判定沿用 `authentication/user-workspace-access`，本要求不另行定义。
+非系统管理员访问运维面板地址时，客户端 MUST 回到主页面并替换地址栏，MUST NOT 渲染运维面板内容、404 页面或错误提示，也不解释原因或插入中间页。主页面地址在有选定工作区时为 `/w/<workspaceId>/`，未确定工作区时为 `/`。系统管理员访问同一地址 MUST 正常打开运维面板，不跳转。未登录时先按既有登录流程处理，登录后按本要求判定。后端运维接口 MUST 继续只对系统管理员开放。系统管理员身份与用户 ID 判定沿用 `authentication/user-workspace-access`，本要求不另行定义。
 
 #### Scenario: 非系统管理员打开 `/admin`
 
@@ -117,12 +119,12 @@ TBD - created by archiving change system-config-admin-llm. Update Purpose after 
 
 #### Scenario: 系统管理员打开 `/admin`
 
-- **WHEN** 系统管理员访问 `/admin`
+- **WHEN** 系统管理员访问 `/admin`，即使当前未选定工作区
 - **THEN** 客户端 MUST 显示运维面板，不跳转
 
 #### Scenario: 尚未确定工作区时打开 `/admin`
 
-- **WHEN** 已登录用户当前会话尚未选定工作区
+- **WHEN** 已登录的非系统管理员当前会话尚未选定工作区
 - **THEN** 客户端 MUST 停留在工作区选择页，不伪造主页面
 - **AND** 选定工作区后 MUST 按本要求回到主页面
 
@@ -168,4 +170,3 @@ TBD - created by archiving change system-config-admin-llm. Update Purpose after 
 
 - **WHEN** 系统管理员使用 Android 或 iOS 应用
 - **THEN** 导航 MUST NOT 新增运维面板入口
-

@@ -1,0 +1,324 @@
+//! 投资查询。
+//!
+//! 这套入口只在 Compose 迁移完成前保留（D12），语义与分页读一致，不引入第二套事实来源。
+//! SQL 以 SQLite 结构书写，PostgreSQL 侧只把 `?` 换成 `$n`，两端共享同一份语句。
+
+use ft_core::error::{FtError, FtResult};
+use ft_core::money::Money;
+use ft_store::{Db, Row};
+use serde_json::{json, Map, Value};
+use sqlx::Column;
+
+use crate::state::AppState;
+
+/// 绑定值：读取路径只用到整数、文本与可空文本。
+pub enum Bind {
+    Int(i64),
+    Text(String),
+}
+
+/// 占位符：`?{ts}` / `?{json}` / `?{num}` 表示该参数在 PostgreSQL 需要显式 cast，
+/// SQLite 侧只是普通 `?`。
+fn rewrite_postgres(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 16);
+    let chars: Vec<char> = sql.chars().collect();
+    let mut index = 0usize;
+    let mut cursor = 0usize;
+    while cursor < chars.len() {
+        if chars[cursor] == '?' {
+            index += 1;
+            let mut consumed = 1;
+            let mut cast = "";
+            if chars.get(cursor + 1) == Some(&'{') {
+                let mut end = cursor + 2;
+                while end < chars.len() && chars[end] != '}' {
+                    end += 1;
+                }
+                cast = match chars[cursor + 2..end].iter().collect::<String>().as_str() {
+                    "ts" => "::timestamptz",
+                    "json" => "::json",
+                    "num" => "::numeric",
+                    _ => "",
+                };
+                consumed = end - cursor + 1;
+            }
+            out.push_str(&format!("${index}{cast}"));
+            cursor += consumed;
+            continue;
+        }
+        out.push(chars[cursor]);
+        cursor += 1;
+    }
+    out
+}
+
+fn rewrite_sqlite(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let chars: Vec<char> = sql.chars().collect();
+    let mut cursor = 0usize;
+    while cursor < chars.len() {
+        if chars[cursor] == '?' && chars.get(cursor + 1) == Some(&'{') {
+            let mut end = cursor + 2;
+            while end < chars.len() && chars[end] != '}' {
+                end += 1;
+            }
+            out.push('?');
+            cursor = end + 1;
+            continue;
+        }
+        out.push(chars[cursor]);
+        cursor += 1;
+    }
+    out
+}
+
+fn cell<T: Row>(row: &T, name: &str) -> Value
+where
+    for<'a> String: sqlx::Decode<'a, T::Database> + sqlx::Type<T::Database>,
+    for<'a> i64: sqlx::Decode<'a, T::Database> + sqlx::Type<T::Database>,
+    for<'a> i32: sqlx::Decode<'a, T::Database> + sqlx::Type<T::Database>,
+    for<'a> f64: sqlx::Decode<'a, T::Database> + sqlx::Type<T::Database>,
+    for<'a> bool: sqlx::Decode<'a, T::Database> + sqlx::Type<T::Database>,
+    for<'a> &'a str: sqlx::ColumnIndex<T>,
+{
+    if let Ok(value) = row.try_get::<Option<String>, _>(name) {
+        return value.map(Value::from).unwrap_or(Value::Null);
+    }
+    if let Ok(value) = row.try_get::<Option<i64>, _>(name) {
+        return value.map(Value::from).unwrap_or(Value::Null);
+    }
+    if let Ok(value) = row.try_get::<Option<i32>, _>(name) {
+        return value
+            .map(|item| Value::from(i64::from(item)))
+            .unwrap_or(Value::Null);
+    }
+    if let Ok(value) = row.try_get::<Option<f64>, _>(name) {
+        return value.map(Value::from).unwrap_or(Value::Null);
+    }
+    if let Ok(value) = row.try_get::<Option<bool>, _>(name) {
+        return value.map(Value::from).unwrap_or(Value::Null);
+    }
+    Value::Null
+}
+
+fn row_to_json<T: Row>(row: &T) -> Value
+where
+    for<'a> String: sqlx::Decode<'a, T::Database> + sqlx::Type<T::Database>,
+    for<'a> i64: sqlx::Decode<'a, T::Database> + sqlx::Type<T::Database>,
+    for<'a> i32: sqlx::Decode<'a, T::Database> + sqlx::Type<T::Database>,
+    for<'a> f64: sqlx::Decode<'a, T::Database> + sqlx::Type<T::Database>,
+    for<'a> bool: sqlx::Decode<'a, T::Database> + sqlx::Type<T::Database>,
+    for<'a> &'a str: sqlx::ColumnIndex<T>,
+{
+    let mut object = Map::new();
+    for column in row.columns() {
+        let name = Column::name(column);
+        object.insert(name.to_string(), cell(row, name));
+    }
+    Value::Object(object)
+}
+
+/// 执行一条查询，两端共用同一份 SQL 文本（PostgreSQL 侧只换占位符）。
+pub async fn select(state: &AppState, sql: &str, binds: &[Bind]) -> FtResult<Vec<Value>> {
+    match &state.db {
+        Db::Sqlite(pool) => {
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(rewrite_sqlite(sql)));
+            for bind in binds {
+                query = match bind {
+                    Bind::Int(value) => query.bind(*value),
+                    Bind::Text(value) => query.bind(value.clone()),
+                };
+            }
+            let rows = query.fetch_all(pool).await.map_err(storage)?;
+            Ok(rows.iter().map(row_to_json).collect())
+        }
+        Db::Postgres(pool) => {
+            let text = rewrite_postgres(sql);
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(text));
+            for bind in binds {
+                query = match bind {
+                    Bind::Int(value) => query.bind(*value),
+                    Bind::Text(value) => query.bind(value.clone()),
+                };
+            }
+            let rows = query.fetch_all(pool).await.map_err(storage)?;
+            Ok(rows.iter().map(row_to_json).collect())
+        }
+    }
+}
+
+pub async fn exec(state: &AppState, sql: &str, binds: &[Bind]) -> FtResult<u64> {
+    match &state.db {
+        Db::Sqlite(pool) => {
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(rewrite_sqlite(sql)));
+            for bind in binds {
+                query = match bind {
+                    Bind::Int(value) => query.bind(*value),
+                    Bind::Text(value) => query.bind(value.clone()),
+                };
+            }
+            Ok(query.execute(pool).await.map_err(storage)?.rows_affected())
+        }
+        Db::Postgres(pool) => {
+            let text = rewrite_postgres(sql);
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(text));
+            for bind in binds {
+                query = match bind {
+                    Bind::Int(value) => query.bind(*value),
+                    Bind::Text(value) => query.bind(value.clone()),
+                };
+            }
+            Ok(query.execute(pool).await.map_err(storage)?.rows_affected())
+        }
+    }
+}
+
+pub async fn scalar_i64(state: &AppState, sql: &str, binds: &[Bind]) -> FtResult<Option<i64>> {
+    let rows = select(state, sql, binds).await?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    Ok(match row.get("value") {
+        Some(Value::Number(number)) => number.as_i64(),
+        Some(Value::String(text)) => text.parse().ok(),
+        _ => None,
+    })
+}
+
+/// 金额列统一走 Money 规范化，避免两端文本形态不一致。
+fn money(value: &Value) -> Value {
+    match value.as_str().map(Money::from_stored_text) {
+        Some(Ok(parsed)) => Value::from(parsed.canonical_text()),
+        Some(Err(_)) => Value::Null,
+        None => value.clone(),
+    }
+}
+
+fn text_field(row: &Value, name: &str) -> Value {
+    row.get(name).cloned().unwrap_or(Value::Null)
+}
+
+fn money_field(row: &Value, name: &str) -> Value {
+    money(&text_field(row, name))
+}
+
+pub async fn list_investment_events(
+    state: &AppState,
+    workspace: &str,
+    after_id: i64,
+    limit: usize,
+) -> FtResult<Value> {
+    let rows = select(
+        state,
+        "SELECT id, account_id, record_type, record_subtype, cast(occurred_at AS TEXT) AS occurred_at, cast(from_amount AS TEXT) AS from_amount, cast(to_amount AS TEXT) AS to_amount, cast(commission AS TEXT) AS commission, currency, from_ticker, to_ticker, note FROM investment_events WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?",
+        &[Bind::Text(workspace.to_string()), Bind::Int(after_id), Bind::Int(limit as i64)],
+    )
+    .await?;
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "id": row.get("id").cloned().unwrap_or(Value::Null),
+                "account_id": row.get("account_id").cloned().unwrap_or(Value::Null),
+                "record_type": text_field(row, "record_type"),
+                "record_subtype": text_field(row, "record_subtype"),
+                "occurred_at": text_field(row, "occurred_at"),
+                "from_amount": money_field(row, "from_amount"),
+                "to_amount": money_field(row, "to_amount"),
+                "commission": money_field(row, "commission"),
+                "currency": text_field(row, "currency"),
+                "from_ticker": text_field(row, "from_ticker"),
+                "to_ticker": text_field(row, "to_ticker"),
+                "note": text_field(row, "note"),
+            })
+        })
+        .collect();
+    let next = rows.last().and_then(|row| row.get("id")).cloned();
+    Ok(json!({ "items": items, "next": next, "count": items.len() }))
+}
+
+/// 组合视图：按账户、币种与事件类型聚合投资事件（金额在应用层相加，SQL 不做定点运算）。
+pub async fn investment_portfolio(state: &AppState, workspace: &str) -> FtResult<Value> {
+    let rows = select(
+        state,
+        "SELECT account_id, currency, record_type, cast(from_amount AS TEXT) AS from_amount, cast(to_amount AS TEXT) AS to_amount, cast(commission AS TEXT) AS commission FROM investment_events WHERE workspace_id = ?",
+        &[Bind::Text(workspace.to_string())],
+    )
+    .await?;
+    let mut buckets: std::collections::BTreeMap<(i64, String, String), (i64, Money)> =
+        std::collections::BTreeMap::new();
+    for row in &rows {
+        let account = row.get("account_id").and_then(Value::as_i64).unwrap_or(0);
+        let currency = row
+            .get("currency")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let record_type = row
+            .get("record_type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut total = Money::parse("0").expect("zero");
+        for field in ["from_amount", "to_amount", "commission"] {
+            if let Some(text) = row.get(field).and_then(Value::as_str) {
+                if let Ok(value) = Money::parse(text) {
+                    total = add(total, value);
+                }
+            }
+        }
+        let entry = buckets
+            .entry((account, currency, record_type))
+            .or_insert((0, Money::parse("0").expect("zero")));
+        entry.0 += 1;
+        entry.1 = add(entry.1, total);
+    }
+    let items: Vec<Value> = buckets
+        .into_iter()
+        .map(|((account, currency, record_type), (count, total))| {
+            json!({
+                "account_id": account,
+                "currency": currency,
+                "record_type": record_type,
+                "rows": count,
+                "total": total.canonical_text(),
+            })
+        })
+        .collect();
+    Ok(json!({ "items": items, "count": items.len() }))
+}
+
+fn add(left: Money, right: Money) -> Money {
+    let sum = left.decimal() + right.decimal();
+    Money::parse(&sum.to_string()).unwrap_or(left)
+}
+
+pub async fn pending_funding_relations(state: &AppState, workspace: &str) -> FtResult<Value> {
+    let rows = select(
+        state,
+        "SELECT id, cash_transaction_component_id, investment_event_id, direction, status, rule_id, created_by FROM cash_investment_funding_relations WHERE workspace_id = ? AND status = 'pending_review' ORDER BY id LIMIT 500",
+        &[Bind::Text(workspace.to_string())],
+    )
+    .await?;
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "id": row.get("id").cloned().unwrap_or(Value::Null),
+                "cash_transaction_component_id": row.get("cash_transaction_component_id").cloned().unwrap_or(Value::Null),
+                "investment_event_id": row.get("investment_event_id").cloned().unwrap_or(Value::Null),
+                "direction": text_field(row, "direction"),
+                "status": text_field(row, "status"),
+                "rule_id": text_field(row, "rule_id"),
+                "created_by": text_field(row, "created_by"),
+            })
+        })
+        .collect();
+    Ok(json!({ "items": items, "count": items.len() }))
+}
+
+fn storage(error: sqlx::Error) -> FtError {
+    let kind = error.as_database_error().map(|db| db.kind());
+    tracing::error!(?kind, "storage error");
+    FtError::internal("storage_unavailable")
+}

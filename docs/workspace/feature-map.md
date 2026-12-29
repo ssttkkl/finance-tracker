@@ -1,15 +1,19 @@
 # 工作区模块
 
-`ft workspace` 提供工作区及成员邀请管理。声明预期工作区的管理写入在服务端事务内核对实际选中范围，命令见[账本 CLI](../../compose/README.md#账本-cli)。
+工作区、成员和邀请操作发出后，响应中断或内容矛盾时，终端提示结果未知，保留本地选择。运行 `ft workspace list` 刷新会话，再按需查看成员。邀请令牌只在创建成功时返回一次。本机会话文件损坏时停止操作并保留原文件。
+
+`ft-cli workspace` 支持列出、查看、创建、切换、改名和删除工作区，也能管理成员和邀请。读取成员期间退出或切换工作区，原请求不会返回成员列表。创建或切换工作区、接受邀请都会返回当前会话。创建、改名和删除都按名称字段读取，提交数组不会改变工作区。有效邀请可以在登录前预览，接受时保留已有成员的权限。最后一位管理员不能降权。Rust 在管理写入事务内验证原会话、活动工作区和管理员权限，删除时要求名称完全匹配。命令见[账本 CLI](../../compose/README.md#账本-cli)。
 
 
-已知离线或正在核验时，创建工作区、接受邀请及管理页保存入口禁用，角色权限保持。七类修改在实际会话入口核原离线资格并固定原凭据；排队或关闭期间换会话会中止原操作，读取与核验保留。
+创建、选择工作区或接受邀请后，客户端按当前会话进入收支页。链接指向无权访问的工作区时，Web 重新读取会话，返回可访问的当前工作区。请求发送失败时显示“网络异常”。工作区访问失效后清除已显示的流水并重新读取可访问工作区，令牌失效后返回登录页。
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)
 
 本模块包含 **3 项页面级功能**：F-02 工作区选择与创建、F-06 邀请预览与接受、F-10 管理。F-10 中的分类任务归入 [现金账本 F-07](../cash-ledger/feature-map.md#f-07-收支分类管理)。
 
 ## F-02 工作区选择与创建
+
+Compose 和 CLI 按同一份 [Rust 合同](../../compose/rust/crates/ft-contracts/identity.json)创建和切换工作区。创建后，返回的新工作区与会话中的活动工作区一致时，客户端才进入新账本。
 
 **入口：** 认证后的工作区入口，不是独立路由。
 
@@ -39,12 +43,14 @@
 
 ### 实现与验证证据
 
-邀请预览、接受、取消及内部 URI 路由已实现。未登录邀请沿用认证入口卡片，已登录邀请保留 Scaffold 标题与接受流程。Web／Native 既有 QA 见 [入口呈现任务](../../openspec/changes/archive/2026-10-12-app-shell-entry-presentation/tasks.md)。HTTPS Universal Links 仍需部署域名与签名配置。
+邀请预览和接受共用 [Rust 合同](../../compose/rust/crates/ft-contracts/identity.json)。预览只发送邀请令牌，接受时使用当前登录身份。返回的会话包含活动工作区后才进入账本。支持取消及内部 URI 路由。未登录邀请沿用认证入口卡片，已登录邀请保留 Scaffold 标题与接受流程。Web／Native 既有 QA 见 [入口呈现任务](../../openspec/changes/archive/2026-10-12-app-shell-entry-presentation/tasks.md)。HTTPS Universal Links 仍需部署域名与签名配置。
 
 - [`WorkspaceScreens.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/WorkspaceScreens.kt)
 - [`AppRouting.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/core/AppRouting.kt)
 
 ## F-10 管理
+
+改名成功后，管理页显示新名称和一次“已保存。”提示。刷新页面不会重复提示。改名、删除、调整角色、移除成员和创建邀请携带打开管理页时的工作区 ID。角色变更和移除结果须与选中的成员一致。创建邀请后，返回的角色与选择一致且链接信息完整时才能复制。切换工作区后，旧请求不能修改新的当前工作区。删除确认名称必须完全一致，包括前后空格。
 
 **入口：** `/w/<workspaceId>/workspace-management`。
 

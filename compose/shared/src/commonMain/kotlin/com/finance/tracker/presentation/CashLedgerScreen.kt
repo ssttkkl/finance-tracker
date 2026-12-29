@@ -128,7 +128,6 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.finance.tracker.core.design.GeneratedTokens
 import org.jetbrains.compose.resources.painterResource
-import kotlinx.coroutines.launch
 
 @Composable
 internal fun CashLedgerTaskOverlay(content: @Composable () -> Unit) {
@@ -159,7 +158,7 @@ internal fun CashLedgerScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val creationTask: CashCreationViewModel = viewModel(
         key = "cash-creation:${session.user.email}:${session.activeWorkspaceId}:${creationRepository.hashCode()}",
-        factory = viewModelFactory { initializer { CashCreationViewModel(creationRepository, session.activeWorkspaceId, session.user.email) } },
+        factory = viewModelFactory { initializer { CashCreationViewModel(creationRepository, session.activeWorkspaceId, session.user.email, diagnostics) } },
     )
     val creationState by creationTask.state.collectAsStateWithLifecycle()
     val accountTask: ImportAccountViewModel = viewModel(
@@ -196,41 +195,20 @@ internal fun CashLedgerScreen(
     )
     val currentState by currentTask.state.collectAsStateWithLifecycle()
     var showCurrentDetail by remember(currentTask) { mutableStateOf(false) }
-    var currentProjection by remember(currentTask) { mutableStateOf<CashProjection?>(null) }
-    var currentEvidence by remember(currentTask) { mutableStateOf<CashSourceEvidence?>(null) }
-    var sourceError by remember(currentTask) { mutableStateOf<String?>(null) }
-    val currentScope = androidx.compose.runtime.rememberCoroutineScope()
+    var openedProjection by remember(currentTask) { mutableStateOf<CashProjection?>(null) }
     LaunchedEffect(currentTask) { currentTask.restore() }
     LaunchedEffect(currentState.recoveryReady) { if (currentState.unresolved) showCurrentDetail = true }
     LaunchedEffect(currentState.savedRevision) {
         if (currentState.savedRevision > 0) {
             viewModel.reload()
-            currentEvidence = null
         }
     }
     LaunchedEffect(currentState.transactionId, currentState.record?.rowRevision, currentState.busy, currentState.plan?.planId) {
         val record = currentState.record ?: return@LaunchedEffect
         val hasPendingRelations = record.relations.any { it.active && it.state == "draft" }
         if (!currentState.busy && currentState.plan == null && hasPendingRelations &&
-            record.recordOrigin !in setOf("manual", "manual_transfer")) {
+            record.isImported) {
             currentTask.beginRelations()
-        }
-    }
-    LaunchedEffect(currentState.record?.projectionRef) {
-        currentState.record?.projectionRef?.let { ref ->
-            if (currentEvidence?.projectionVersion != ref.projectionVersion || currentEvidence?.projection?.projectionId != ref.projectionId) {
-                sourceError = null
-                try {
-                    val evidence = maintenanceRepository.sources(ref.projectionId)
-                    if (evidence.projectionVersion != ref.projectionVersion) throw DomainFailure("record_changed", 409, FailureCategory.RECOVERABLE)
-                    currentProjection = evidence.projection
-                    currentEvidence = evidence
-                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                catch (failure: Exception) {
-                    currentEvidence = null
-                    sourceError = (failure as? DomainFailure)?.code ?: "request_failed"
-                }
-            }
         }
     }
     val pagedRows = viewModel.cashProjections.collectAsLazyPagingItems()
@@ -251,8 +229,8 @@ internal fun CashLedgerScreen(
 
     val connection = LocalSessionConnection.current
     val foreground = rememberPageVisible()
-    LaunchedEffect(foreground, connection.offline, connection.checking) {
-        viewModel.setPolling(foreground && !connection.offline && !connection.checking)
+    LaunchedEffect(viewModel, foreground, connection.checking) {
+        viewModel.setPolling(foreground && !connection.checking)
     }
     DisposableEffect(viewModel) { onDispose { viewModel.setPolling(false) } }
     val canWrite = session.workspaces.firstOrNull { it.id == session.activeWorkspaceId }?.role?.canWrite == true
@@ -262,8 +240,8 @@ internal fun CashLedgerScreen(
     val referencesError = state.referencesErrorCode?.let { ledgerErrorText(it) }
     val appendError = (pagedRows.loadState.append as? LoadState.Error)?.error?.let { ledgerErrorText(ledgerPagingErrorCode(it)) }
     val prependError = (pagedRows.loadState.prepend as? LoadState.Error)?.error?.let { ledgerErrorText(ledgerPagingErrorCode(it)) }
-    val backgroundReadFailed = state.listLoadErrorCode == CASH_LEDGER_WORKER_FAILED
-    val retainList = backgroundReadFailed && state.page != null && pagedRows.itemCount > 0
+    val retryableReadFailure = state.listLoadErrorCode == "network_unavailable"
+    val retainList = retryableReadFailure && state.page != null && pagedRows.itemCount > 0
     val refreshError = state.listLoadErrorCode?.let { ledgerErrorText(it) }
     val fullRefreshError = refreshError.takeUnless { retainList }
     val reviewError = state.actionReviewErrorCode?.let { ledgerErrorText(it) }
@@ -431,7 +409,7 @@ internal fun CashLedgerScreen(
                         StateMessage(fullRefreshError, isError = true) {
                             TextButton(
                                 onClick = {
-                                    if (backgroundReadFailed) pagedRows.retry() else viewModel.refresh()
+                                    if (retryableReadFailure) pagedRows.retry() else viewModel.refresh()
                                 },
                                 modifier = Modifier.testTag(SemanticIds.ledgerRetry),
                             ) {
@@ -452,7 +430,7 @@ internal fun CashLedgerScreen(
                         val filtersActive = state.filters.hasActiveFilters
                         StateMessage(
                             localizedText(when {
-                                state.filters.importTransactionIds != null -> "ledger_import_pending_empty"
+                                state.filters.hasImportScope -> "ledger_import_pending_empty"
                                 filtersActive -> "copy_8eb3d2788b"
                                 else -> "ledger_empty_no_records"
                             }),
@@ -518,7 +496,7 @@ internal fun CashLedgerScreen(
                                 onChecked = { viewModel.toggleSelection(row.projectionId, it) },
                                 onOpen = {
                                     if (!currentState.unresolved) {
-                                        currentProjection = row; currentEvidence = null; sourceError = null
+                                        openedProjection = row
                                         currentTask.open(row.transactionId)
                                     }
                                     showCurrentDetail = true
@@ -671,24 +649,38 @@ internal fun CashLedgerScreen(
     }
 
     if (showCurrentDetail) CashLedgerTaskOverlay {
+        val ref = currentState.record?.projectionRef
+        var currentEvidence by remember(currentTask, ref, currentState.savedRevision, currentState.readRevision) { mutableStateOf<CashSourceEvidence?>(null) }
+        var sourceError by remember(currentTask, ref, currentState.savedRevision, currentState.readRevision) { mutableStateOf<String?>(null) }
+        var sourceRetry by remember(currentTask) { mutableStateOf(0) }
+        val currentProjection = currentEvidence?.projection ?: openedProjection?.takeIf {
+            ref != null && it.projectionId == ref.projectionId && it.projectionVersion == ref.projectionVersion
+        }
+        LaunchedEffect(currentTask, ref, currentState.savedRevision, currentState.readRevision, sourceRetry) {
+            if (ref == null) return@LaunchedEffect
+            sourceError = null
+            try {
+                val evidence = maintenanceRepository.sources(ref.projectionId)
+                if (evidence.projectionVersion != ref.projectionVersion || evidence.projection.projectionId != ref.projectionId) {
+                    throw DomainFailure("record_changed", 409, FailureCategory.RECOVERABLE)
+                }
+                currentEvidence = evidence
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                sourceError = when (val code = (failure as? DomainFailure)?.code) {
+                    "projection_not_found" -> "record_changed"
+                    null -> "request_failed"
+                    else -> code
+                }
+            }
+        }
         CashCurrentRecordPanel(currentState, currentProjection, sizeClass, currentEvidence, sourceError,
             onLoadSources = {
-                val ref = currentState.record?.projectionRef?.projectionId ?: currentProjection?.projectionId
-                val target = currentState.transactionId
-                val version = currentState.record?.projectionRef?.projectionVersion
-                if (sourceError == "record_changed" && target != null) {
-                    sourceError = null; currentEvidence = null; currentTask.open(target)
-                } else if (ref != null) currentScope.launch {
-                    sourceError = null
-                    try {
-                        val evidence = maintenanceRepository.sources(ref)
-                        if (evidence.projectionVersion != version) throw DomainFailure("record_changed", 409, FailureCategory.RECOVERABLE)
-                        if (currentTask.state.value.transactionId == target && currentTask.state.value.record?.projectionRef?.projectionVersion == version) {
-                            currentProjection = evidence.projection
-                            currentEvidence = evidence
-                        }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (failure: Exception) { if (currentTask.state.value.transactionId == target) sourceError = (failure as? DomainFailure)?.code ?: "request_failed" }
+                if (sourceError == "record_changed") {
+                    currentState.transactionId?.let(currentTask::open)
+                } else {
+                    sourceRetry++
                 }
             },
             onRetry = { currentState.transactionId?.let(currentTask::open) },
@@ -999,7 +991,7 @@ internal fun CashProjectionMonthHeader(group: CashProjectionMonthGroup, compact:
 @Composable
 internal fun ledgerErrorText(code: String): String = if (code == "action_facts_refreshed") localizedText(code) else userError(
     DomainFailure(
-        code = if (code == CASH_LEDGER_WORKER_FAILED) "request_failed" else code,
+        code = code,
         status = 0,
         category = if (code == "unknown_error") FailureCategory.UNKNOWN else FailureCategory.RECOVERABLE,
     ),
@@ -1075,10 +1067,10 @@ private fun CashFilterPanel(
                         FilterChip(
                             selected = value.confirmationStatus == "pending",
                             onClick = {
-                                onChange(value.copy(confirmationStatus = "pending".takeUnless { value.confirmationStatus == it }, importTransactionIds = null))
+                                onChange(value.withConfirmationStatus("pending".takeUnless { value.confirmationStatus == it }))
                             },
                             label = { Text(when {
-                                value.importTransactionIds != null -> localizedText("ledger_import_pending")
+                                value.hasImportScope -> localizedText("ledger_import_pending")
                                 pendingItemCount > 0 -> localizedText("cash_pending_count", pendingItemCount.toString())
                                 else -> localizedText("cash_confirmation_pending")
                             }) },
@@ -1326,7 +1318,7 @@ private fun CashDetailedFilters(
         )
     }
     val amountMinFilter: @Composable (Modifier) -> Unit = { fieldModifier ->
-        val invalid = value.amountMin != null && !isExactDecimalString(value.amountMin)
+        val invalid = value.amountMin != null && !isFilterAmount(value.amountMin)
         OutlinedTextField(
             value = value.amountMin.orEmpty(),
             onValueChange = { onChange(value.copy(amountMin = it.ifBlank { null })) },
@@ -1341,7 +1333,7 @@ private fun CashDetailedFilters(
         )
     }
     val amountMaxFilter: @Composable (Modifier) -> Unit = { fieldModifier ->
-        val invalid = value.amountMax != null && !isExactDecimalString(value.amountMax)
+        val invalid = value.amountMax != null && !isFilterAmount(value.amountMax)
         OutlinedTextField(
             value = value.amountMax.orEmpty(),
             onValueChange = { onChange(value.copy(amountMax = it.ifBlank { null })) },
@@ -1443,7 +1435,7 @@ private fun CashDetailedFilters(
                 categoryFilter(Modifier.fillMaxWidth())
                 ChoicePicker(localizedText("cash_confirmation_filter"), value.confirmationStatus.orEmpty(),
                     listOf("" to localizedText("ledger_quick_all"), "pending" to localizedText("cash_confirmation_pending"), "confirmed" to localizedText("cash_confirmation_confirmed")),
-                    { onChange(value.copy(confirmationStatus = it.ifEmpty { null }, importTransactionIds = value.importTransactionIds.takeIf { _ -> it == "pending" })) }, modifier = Modifier.fillMaxWidth(), semanticId = "ledger.filter.confirmation")
+                    { onChange(value.withConfirmationStatus(it.ifEmpty { null })) }, modifier = Modifier.fillMaxWidth(), semanticId = "ledger.filter.confirmation")
                 ChoicePicker(localizedText("cash_record_state"), value.state.orEmpty(),
                     listOf("" to localizedText("ledger_quick_all"), "draft" to localizedText("cash_state_draft"), "posted" to localizedText("cash_state_posted")),
                     { onChange(value.copy(state = it.ifEmpty { null })) }, modifier = Modifier.fillMaxWidth(), semanticId = "ledger.filter.state")
@@ -1484,7 +1476,7 @@ private fun CashDetailedFilters(
             if (!compact) TextButton(onClick = onReset, modifier = Modifier.testTag("ledger.filter.reset")) { Text(localizedText("copy_7b15e5e8e7")) }
             if (!compact) Spacer(Modifier.width(8.dp))
             Button(onClick = onApply,
-                enabled = listOfNotNull(value.amountMin, value.amountMax).all(::isExactDecimalString),
+                enabled = listOfNotNull(value.amountMin, value.amountMax).all(::isFilterAmount),
                 modifier = Modifier.testTag("ledger.filter.apply")) { Text(localizedText("ledger_category_apply")) }
         }
     }
@@ -1512,7 +1504,7 @@ internal data class CashLedgerRowContent(
     val accountLabel: String, val categoryLabel: String, val economicLabel: String?, val sourceLabel: String?,
     val confirmationStatus: String, val amountLabel: String, val negative: Boolean,
     val statusTags: List<CashLedgerRowStatusTag> = emptyList(), val showConfirmationStatus: Boolean = false,
-    val relationshipSummary: String? = null, val attentionSummary: String? = null,
+    val attentionSummary: String? = null,
     val auxiliaryColumn: CashLedgerAuxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
     val businessLabel: String? = null,
     val amountUnknown: Boolean = false,
@@ -1522,13 +1514,18 @@ internal enum class CashLedgerRowStatusTag(val testKey: String, val labelId: Str
     DRAFT("draft", "cash_draft_needs_details"),
     NEEDS_REVIEW("needs-review", "cash_information_needs_review"),
     RELATION_PENDING("relation-pending", "cash_pair_suggestion"),
+    IMPORT_RELATION_PENDING("relation-pending", "cash_detail_suggestion"),
     SOURCE_UPDATE("source-update", "cash_source_update_needs_review"),
     SOURCE_IDENTITY("source-identity", "cash_source_identity_needs_review"),
 }
 
-internal fun cashAttentionTags(state: String, confirmationStatus: String, codes: List<String>): List<CashLedgerRowStatusTag> = buildList {
+internal fun cashAttentionTags(
+    state: String, confirmationStatus: String, codes: List<String>, importPreview: Boolean = false,
+): List<CashLedgerRowStatusTag> = buildList {
     if (state == "draft") add(CashLedgerRowStatusTag.DRAFT)
-    if ("relation_pending" in codes) add(CashLedgerRowStatusTag.RELATION_PENDING)
+    if ("relation_pending" in codes) {
+        add(if (importPreview) CashLedgerRowStatusTag.IMPORT_RELATION_PENDING else CashLedgerRowStatusTag.RELATION_PENDING)
+    }
     if ("source_update_pending" in codes) add(CashLedgerRowStatusTag.SOURCE_UPDATE)
     if ("source_identity_ambiguous" in codes) add(CashLedgerRowStatusTag.SOURCE_IDENTITY)
     if (confirmationStatus == "pending" && isEmpty()) add(CashLedgerRowStatusTag.NEEDS_REVIEW)
@@ -1587,10 +1584,6 @@ internal fun CashLedgerRow(
                     Text(item.counterparty.ifBlank { "—" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(item.note.ifBlank { "—" }, Modifier.testTag("ledger.note-${item.id}"), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    item.relationshipSummary?.let {
-                        Text(it, Modifier.testTag("ledger.relationship-${item.id}"), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
                     item.attentionSummary?.let {
                         Text(it, Modifier.testTag("ledger.attention-${item.id}"), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1682,10 +1675,6 @@ internal fun CashLedgerRow(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    item.relationshipSummary?.let {
-                        Text(it, Modifier.testTag("ledger.relationship-${item.id}"), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
                     item.attentionSummary?.let {
                         Text(it, Modifier.testTag("ledger.attention-${item.id}"), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1739,17 +1728,10 @@ private fun CashLedgerRowStatusTags(item: CashLedgerRowContent) {
     val colorRoles = LocalFinanceColorRoles.current
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         item.statusTags.forEach { tag ->
-            val (containerColor, contentColor) = when (tag) {
-                CashLedgerRowStatusTag.DRAFT -> colorRoles.warning to colorRoles.background
-                CashLedgerRowStatusTag.NEEDS_REVIEW,
-                CashLedgerRowStatusTag.RELATION_PENDING,
-                CashLedgerRowStatusTag.SOURCE_UPDATE,
-                CashLedgerRowStatusTag.SOURCE_IDENTITY -> colorRoles.warning to colorRoles.background
-            }
             Surface(
                 modifier = Modifier.testTag("ledger.status-tag-${item.id}-${tag.testKey}"),
-                color = containerColor,
-                contentColor = contentColor,
+                color = colorRoles.warning,
+                contentColor = colorRoles.background,
                 shape = MaterialTheme.shapes.small,
             ) {
                 Text(localizedText(tag.labelId), Modifier.padding(horizontal = 8.dp, vertical = 3.dp),

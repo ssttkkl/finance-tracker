@@ -3,9 +3,20 @@ package com.finance.tracker.data
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertEquals
 
 class LedgerAssistantCsvTest {
+    @Test fun parsesQuotedDelimitersAndRejectsUnterminatedFields() {
+        assertEquals(Json.parseToJsonElement("""[["a,b",""],["c","d"]]"""),
+            parseLedgerAssistantCsv("\uFEFF\"a,b\",\rc,d\n"))
+        for (malformed in listOf("\"x", "\"x\"y")) {
+            assertEquals("invalid_csv", assertFailsWith<LedgerAssistantScriptFailure> {
+                parseLedgerAssistantCsv(malformed)
+            }.reason)
+        }
+    }
+
     @Test
     fun preservesExactDecimalTextAndProtectsSpreadsheetCells() {
         val rows = Json.parseToJsonElement(

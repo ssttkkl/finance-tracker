@@ -1,0 +1,75 @@
+{
+  "operations": {
+    "investment_evidence": [
+      "GET",
+      "/api/v1/evidence/investment-events/{event_id}",
+      null,
+      "InvestmentEvidence"
+    ]
+  },
+  "models": {
+    "InvestmentAsset": {
+      "ticker": "String?",
+      "amount": "String?"
+    },
+    "InvestmentCommission": {
+      "amount": "String?",
+      "asset": "String?"
+    },
+    "InvestmentRelation": {
+      "kind": "String",
+      "status": "String",
+      "direction": "String",
+      "rule_id": "String",
+      "cash_account": "AccountReference",
+      "cash_amount": "String",
+      "cash_currency": "String",
+      "cash_occurred_at": "String",
+      "cash_counterparty": "String",
+      "cash_note": "String",
+      "cash_source_type": "String?",
+      "cash_record_id": "String",
+      "evidence": "JsonObject"
+    },
+    "InvestmentEvent": {
+      "event_id": "String",
+      "occurred_at": "String",
+      "account": "AccountReference",
+      "record_type": "String",
+      "record_subtype": "String",
+      "currency": "String",
+      "note": "String",
+      "from_asset": "InvestmentAsset",
+      "to_asset": "InvestmentAsset",
+      "commission": "InvestmentCommission",
+      "source_type": "String?",
+      "record_id": "String",
+      "relations": "InvestmentRelation[]"
+    },
+    "InvestmentEvidence": {
+      "data_version": "i64",
+      "event": "InvestmentEvent",
+      "source_snapshot": "JsonObject?",
+      "relations": "InvestmentRelation[]"
+    }
+  },
+  "kotlin_defaults": {
+    "InvestmentAsset": {
+      "ticker": "null",
+      "amount": "null"
+    },
+    "InvestmentCommission": {
+      "amount": "null",
+      "asset": "null"
+    },
+    "InvestmentRelation": {
+      "cash_source_type": "null"
+    },
+    "InvestmentEvent": {
+      "source_type": "null"
+    },
+    "InvestmentEvidence": {
+      "source_snapshot": "null"
+    }
+  }
+}

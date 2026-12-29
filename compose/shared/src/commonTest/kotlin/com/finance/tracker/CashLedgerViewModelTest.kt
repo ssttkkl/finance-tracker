@@ -6,7 +6,10 @@ import com.finance.tracker.data.*
 import com.finance.tracker.domain.*
 import com.finance.tracker.presentation.*
 import androidx.paging.PagingSource
+import io.ktor.client.engine.mock.respond
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -23,26 +26,133 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CashLedgerViewModelTest {
-    @Test fun explicitRefreshWaitsForFactsAndPreventsDuplicateRefreshWhileReloadOnlyInvalidates() = runTest {
+    @Test fun failedNetworkRefreshDisablesActionsOnPreviousRows() = runTest {
+        val page = FakeCashLedgerRepository().fetchCashPage(CashFilters(), startIndex = 0)
+        val state = CashLedgerUiState(page = page, listLoadErrorCode = "network_unavailable")
+        assertTrue(state.displayingPreviousRows)
+    }
+
+    @Test fun accountCreatedWhileRefreshingSurvivesAnOlderCatalogResult() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
-            val base = FakeCashLedgerRepository(); val ready = CompletableDeferred<Unit>(); var calls = 0
-            val repository = object : CashLedgerRepository by base {
-                override suspend fun refreshCashLedger() { calls++; ready.await() }
+            for (fail in listOf(false, true)) {
+                val base = FakeCashLedgerRepository()
+                val old = CompletableDeferred<CashCatalog>()
+                val created = Account(2, "新账户", "cash")
+                val initial = CashCatalog(listOf(Account(1, "已有账户", "cash")), LedgerOptions(), CashCategoryDirectory(1, emptyList()))
+                var calls = 0
+                val repo = object : CashLedgerRepository by base, CashCategoryRepository by base, CashCatalogRepository {
+                    override suspend fun fetchCashCatalog() = when (++calls) {
+                        1 -> initial
+                        2 -> old.await()
+                        else -> initial.copy(accounts = listOf(created.copy(name = "已改名")))
+                    }
+                }
+                val vm = CashLedgerViewModel(repo, repo)
+                vm.initialize()
+                runCurrent()
+                vm.loadReferences()
+                runCurrent()
+                vm.adoptCreatedAccount(created)
+                if (fail) old.completeExceptionally(DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE))
+                else old.complete(initial)
+                runCurrent()
+                assertEquals(initial.accounts + created, vm.state.value.accounts)
+                assertTrue(vm.state.value.accountsReady)
+                assertNull(vm.state.value.referencesErrorCode)
+                vm.loadReferences()
+                runCurrent()
+                assertEquals("已改名", vm.state.value.accounts.single().name)
             }
-            val viewModel = CashLedgerViewModel(repository, base)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun olderCatalogCannotReplaceNewDataOrReportLateErrors() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            for (fail in listOf(true, false)) {
+                val base = FakeCashLedgerRepository()
+                val first = CompletableDeferred<CashCatalog>()
+                val latest = CashCatalog(listOf(Account(2, "新账户", "cash")), LedgerOptions(), CashCategoryDirectory(2, emptyList()))
+                var calls = 0
+                val repository = object : CashLedgerRepository by base, CashCategoryRepository by base, CashCatalogRepository {
+                    override suspend fun fetchCashCatalog() = if (++calls == 1) first.await() else latest
+                }
+                val vm = CashLedgerViewModel(repository, repository)
+                vm.initialize()
+                runCurrent()
+                vm.loadReferences()
+                runCurrent()
+                if (fail) first.completeExceptionally(DomainFailure("network_error", 0, FailureCategory.RECOVERABLE))
+                else first.complete(latest.copy(accounts = emptyList()))
+                runCurrent()
+                assertTrue(vm.state.value.accountsReady)
+                assertNull(vm.state.value.referencesErrorCode)
+                assertEquals(latest.accounts, vm.state.value.accounts)
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun onlineReferencesUseOneWorkspaceRequest() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val calls = mutableListOf<String>()
+        val engine = io.ktor.client.engine.mock.MockEngine { request ->
+            calls.add(request.url.encodedPath)
+            assertEquals(listOf("w"), request.headers.getAll("x-ft-workspace-id"))
+            respond("""{"accounts":[{"id":3,"name":"零钱","type":"cash","active":true,"currencies":["CNY"]}],
+                "categories":{"revision":2,"items":[{"id":"a","parent_id":null,"description":null,"name":"早餐","ancestors":[],"depth":1,"sort_order":0,"revision":2}]},
+                "options":{"record_types":[],"relation_types":[{"value":"transfer_pair","label":"个人转账"}]}}""")
+        }
+        val api = FinanceApiClient({ "https://test.invalid" }, MemoryTokenStore("token"), engine)
+        try {
+            val repository = KtorFinanceRepository(api.boundTo(ApiCredentialSnapshot("token", "https://test.invalid"), "w"))
+            val vm = CashLedgerViewModel(repository, repository)
+            vm.initialize()
+            vm.state.first { it.accountsReady || it.referencesErrorCode != null }
+            assertEquals(listOf("/api/v1/cash-ledger/catalog"), calls)
+            assertEquals("零钱", vm.state.value.accounts.single().name)
+            assertEquals("早餐", vm.state.value.categories.single().name)
+            assertEquals("个人转账", vm.state.value.options.relationTypes.single().label)
+            assertTrue(vm.state.value.accountsReady)
+        } finally {
+            api.close()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun explicitRefreshInvalidatesOnceAndReloadOnlyInvalidatesTheListing() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val base = FakeCashLedgerRepository()
+            var catalogs = 0
+            val repository = object : CashLedgerRepository by base, CashCategoryRepository by base, CashCatalogRepository {
+                override suspend fun fetchCashCatalog(): CashCatalog {
+                    catalogs++
+                    return CashCatalog(emptyList(), LedgerOptions(), CashCategoryDirectory(1, emptyList()))
+                }
+            }
+            val viewModel = CashLedgerViewModel(repository, repository)
             viewModel.updateFilters(CashFilters(counterparty = "kept filter"))
             val before = viewModel.state.value.listRevision
-            viewModel.refresh(); viewModel.refresh(); runCurrent()
-            assertEquals(1, calls); assertTrue(viewModel.state.value.refreshingFacts)
-            assertEquals(before, viewModel.state.value.listRevision)
-            ready.complete(Unit); advanceUntilIdle()
+            viewModel.refresh()
+            viewModel.refresh()
+            assertTrue(viewModel.state.value.refreshingFacts)
+            advanceUntilIdle()
+            assertEquals(1, catalogs)
             assertFalse(viewModel.state.value.refreshingFacts)
             assertEquals(before + 1, viewModel.state.value.listRevision)
             assertEquals("kept filter", viewModel.state.value.filters.counterparty)
-            viewModel.reload(); advanceUntilIdle()
-            assertEquals(1, calls); assertEquals(before + 2, viewModel.state.value.listRevision)
-        } finally { Dispatchers.resetMain() }
+            viewModel.reload()
+            advanceUntilIdle()
+            assertEquals(1, catalogs)
+            assertEquals(before + 2, viewModel.state.value.listRevision)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test fun unverifiedClassificationStaysBlockedUntilStrictReviewSucceeds() = runTest {
@@ -63,9 +173,10 @@ class CashLedgerViewModelTest {
                     if (!strictReviewAvailable) throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
                 }
 
-                override suspend fun refreshCashLedger() {
-                    throw DomainFailure(CASH_LEDGER_WORKER_FAILED, 0, FailureCategory.RECOVERABLE)
-                }
+                override suspend fun fetchCashPage(
+                    filters: CashFilters, cursor: String?, startIndex: Int?, projectionVersion: Long?,
+                    limit: Int, expectedSnapshot: String?,
+                ): CashPage = throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
             }
             val viewModel = CashLedgerViewModel(repository, base)
             viewModel.toggleSelection("row-1", true)
@@ -76,11 +187,12 @@ class CashLedgerViewModelTest {
 
             viewModel.refresh()
             advanceUntilIdle()
-            assertEquals(CASH_LEDGER_WORKER_FAILED, viewModel.state.value.listLoadErrorCode)
+            viewModel.loadFirstPage()
+            assertEquals("network_unavailable", viewModel.state.value.listLoadErrorCode)
             viewModel.reviewActionResult()
             advanceUntilIdle()
             assertTrue(viewModel.state.value.needsActionReview)
-            assertEquals(CASH_LEDGER_WORKER_FAILED, viewModel.state.value.listLoadErrorCode)
+            assertEquals("network_unavailable", viewModel.state.value.listLoadErrorCode)
             assertEquals("network_unavailable", viewModel.state.value.actionReviewErrorCode)
             viewModel.toggleSelection("row-1", true)
             viewModel.classifySelection(canWrite = true)
@@ -126,19 +238,84 @@ class CashLedgerViewModelTest {
         }
     }
 
-    @Test fun pollOnceReloadsOnlyWhenCommittedVersionChanges() = runTest {
-        val base = FakeCashLedgerRepository(); var serverVersion = 1L; var localVersion = 1L
-        val repository = object : CashLedgerRepository by base {
-            override suspend fun ledgerVersion(): Long? = localVersion
-            override suspend fun refreshCashLedger() { localVersion = serverVersion }
+    @Test fun versionResponseCannotRestartANewerListing() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            for (filterChanged in listOf(true, false)) {
+                val base = FakeCashLedgerRepository()
+                val version = CompletableDeferred<Long>()
+                val repo = object : CashLedgerRepository by base, CashCategoryRepository by base, CashCatalogRepository {
+                    override suspend fun ledgerVersion() = version.await()
+                    override suspend fun fetchCashCatalog() = CashCatalog(emptyList(), LedgerOptions(), CashCategoryDirectory(1, emptyList()))
+                }
+                val vm = CashLedgerViewModel(repo, repo)
+                vm.loadFirstPage()
+                val poll = launch { vm.pollOnce() }
+                runCurrent()
+                if (filterChanged) vm.updateFilters(CashFilters(counterparty = "Cafe")) else vm.reload()
+                val revision = vm.state.value.listRevision
+                version.complete(4L)
+                poll.join()
+                assertEquals(revision, vm.state.value.listRevision)
+            }
+        } finally {
+            Dispatchers.resetMain()
         }
-        val viewModel = CashLedgerViewModel(repository, base)
-        val before = viewModel.state.value.listRevision
-        viewModel.pollOnce()
-        assertEquals(before, viewModel.state.value.listRevision)
-        serverVersion = 2L
-        viewModel.pollOnce()
-        assertTrue(viewModel.state.value.listRevision > before)
+    }
+
+    @Test fun versionResponseCannotInvalidateAReplacementPageForTheSameQuery() = runTest {
+        val base = FakeCashLedgerRepository()
+        val version = CompletableDeferred<Long>()
+        val repository = object : CashLedgerRepository by base {
+            override suspend fun ledgerVersion() = version.await()
+        }
+        val vm = CashLedgerViewModel(repository, base)
+        vm.loadFirstPage()
+        val poll = launch { vm.pollOnce() }
+        runCurrent()
+        base.totalRows++
+        vm.loadFirstPage()
+        assertEquals(base.totalRows, vm.state.value.page?.totalCount)
+        version.complete(4L)
+        poll.join()
+        assertEquals(0, vm.state.value.listRevision)
+    }
+
+    private suspend fun CashLedgerViewModel.loadFirstPage() {
+        val current = state.value
+        pagingSource(current.filters, current.listRevision).load(
+            PagingSource.LoadParams.Refresh(null, 20, placeholdersEnabled = true),
+        )
+    }
+
+    @Test fun pollOnceReadsOnlyTheOnlineVersionOfTheVisiblePage() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val base = FakeCashLedgerRepository()
+            var version = 3L
+            var calls = 0
+            val repository = object : CashLedgerRepository by base {
+                override suspend fun ledgerVersion(): Long {
+                    calls++
+                    return version
+                }
+            }
+            val vm = CashLedgerViewModel(repository, base)
+            vm.pollOnce()
+            assertEquals(0, calls)
+            vm.loadFirstPage()
+            vm.pollOnce()
+            assertEquals(1, calls)
+            assertEquals(0, vm.state.value.listRevision)
+            version++
+            vm.pollOnce()
+            assertEquals(2, calls)
+            assertEquals(1, vm.state.value.listRevision)
+            vm.pollOnce()
+            assertEquals(2, calls)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test
@@ -276,7 +453,7 @@ private class FakeCashLedgerRepository(
     var nextPageProjectionVersion = 3L
     var totalRows = 5
 
-    override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?, projectionVersion: Long?, limit: Int): CashPage {
+    override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?, projectionVersion: Long?, limit: Int, expectedSnapshot: String?): CashPage {
         pageCursors += cursor
         pageFilters += filters
         val index = startIndex ?: 0

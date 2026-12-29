@@ -1,0 +1,19 @@
+[package]
+name = "ft-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+sha2.workspace = true
+num-bigint.workspace = true
+base64.workspace = true
+jiff.workspace = true
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["arbitrary_precision"] }

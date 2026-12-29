@@ -1,0 +1,133 @@
+package com.finance.tracker.data
+
+import com.finance.tracker.core.ImportRecoveryStorage
+import com.finance.tracker.domain.*
+import io.ktor.util.hex
+import io.ktor.util.sha256
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.descriptors.*
+import kotlinx.serialization.encoding.*
+import kotlinx.serialization.json.*
+
+internal data class ImportRecoveryScope(val apiOrigin: String, val principal: String, val workspaceId: String) {
+    override fun toString() = "ImportRecoveryScope(<redacted>)"
+}
+
+internal class ScopedImportRecoveryStore(
+    scope: ImportRecoveryScope,
+    private val storage: ImportRecoveryStorage,
+    online: Boolean = false,
+) : ImportRecoveryStore {
+    private val mutex = Mutex()
+    private val key = recoveryNamespace(scope, "cash-import") + if (online) ":online" else ""
+
+    override suspend fun load(): ImportRecoveryPointer? = mutex.withLock {
+        val text = access { storage.read(key) } ?: return@withLock null
+        if (text.length > 4096) invalidRecovery()
+        val value = try { Json.decodeFromString<StoredImportPointer>(text) }
+            catch (_: Exception) { invalidRecovery() }
+        value.toPointer()
+    }
+
+    override suspend fun save(value: ImportRecoveryPointer) = mutex.withLock {
+        val stored = when (value) {
+            is ImportRecoveryPointer.Session -> StoredImportPointer(SESSION_VERSION, "session", sessionId = value.sessionId)
+            is ImportRecoveryPointer.Submission -> StoredImportPointer(SESSION_VERSION, "submission", sessionId = value.sessionId,
+                planId = value.command.planId, revision = value.command.revision, key = value.command.idempotencyKey)
+            is ImportRecoveryPointer.Receipt -> StoredImportPointer(RECEIPT_VERSION, "receipt", receiptId = value.receiptId)
+        }
+        stored.toPointer()
+        access { storage.write(key, Json.encodeToString(stored)) }
+    }
+
+    override suspend fun clear() = mutex.withLock { access { storage.remove(key) } }
+
+    private suspend fun <T> access(action: suspend () -> T): T = try { action() }
+    catch (cancelled: CancellationException) { throw cancelled }
+    catch (_: Exception) { throw DomainFailure("import_recovery_unavailable", 0, FailureCategory.RECOVERABLE) }
+}
+
+internal fun recoveryNamespace(scope: ImportRecoveryScope, topic: String): String {
+    require(scope.apiOrigin.isNotBlank() && scope.apiOrigin.length <= 2048 && scope.principal.isNotBlank() &&
+        scope.principal.length <= 320 && scope.workspaceId.isNotBlank() && scope.workspaceId.length <= 128) { "import_recovery_scope_invalid" }
+    val namespace = listOf(scope.apiOrigin, scope.principal, scope.workspaceId).joinToString("") { "${it.length}:$it" }
+    // 摘要只作本机命名空间，不替代服务端的所有者及权限校验。
+    return "finance-tracker:$topic:v1:" + hex(sha256(namespace.encodeToByteArray()))
+}
+
+private val rustImportId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+private const val SESSION_VERSION = 3
+private const val RECEIPT_VERSION = 1
+
+@Serializable(with = StoredImportPointerSerializer::class)
+private data class StoredImportPointer(
+    val version: Int, val kind: String, val sessionId: String? = null, val planId: String? = null,
+    val revision: Long? = null, val key: String? = null, val receiptId: String? = null,
+) {
+    fun toPointer(): ImportRecoveryPointer {
+        fun session(): String = sessionId?.takeIf { version == SESSION_VERSION && rustImportId.matches(it) }
+            ?: invalidRecovery()
+        return when (kind) {
+            "session" -> {
+                if (planId != null || revision != null || key != null || receiptId != null) invalidRecovery()
+                ImportRecoveryPointer.Session(session())
+            }
+            "submission" -> {
+                val source = session()
+                if (receiptId != null || revision == null || revision < 2 || key == null ||
+                    !key.matches(Regex("[A-Za-z0-9_:.~-]{1,255}")) || planId == null ||
+                    !rustImportId.matches(planId) || planId == source) invalidRecovery()
+                ImportRecoveryPointer.Submission(source, ImportFrozenCommand(planId, revision, key))
+            }
+            "receipt" -> {
+                if (version != RECEIPT_VERSION || sessionId != null || planId != null || revision != null || key != null) invalidRecovery()
+                ImportRecoveryPointer.Receipt(receiptId?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,36}")) } ?: invalidRecovery())
+            }
+            else -> invalidRecovery()
+        }
+    }
+}
+
+private object StoredImportPointerSerializer : KSerializer<StoredImportPointer> {
+    private val names = listOf("version", "kind", "sessionId", "planId", "revision", "key", "receiptId")
+    override val descriptor = buildClassSerialDescriptor("StoredImportPointer") {
+        names.forEachIndexed { index, name -> element<JsonElement>(name, isOptional = index > 1) }
+    }
+    override fun deserialize(decoder: Decoder): StoredImportPointer {
+        val fields = mutableMapOf<Int, JsonElement>()
+        decoder.decodeStructure(descriptor) {
+            while (true) {
+                val index = decodeElementIndex(descriptor)
+                if (index == CompositeDecoder.DECODE_DONE) break
+                if (index !in names.indices || index in fields) invalidRecovery()
+                fields[index] = decodeSerializableElement(descriptor, index, JsonElement.serializer())
+            }
+        }
+        fun text(index: Int): String? = fields[index]?.let {
+            (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content ?: invalidRecovery()
+        }
+        fun number(index: Int): Long? = fields[index]?.let {
+            val primitive = it as? JsonPrimitive ?: invalidRecovery()
+            if (primitive.isString || !primitive.content.matches(Regex("[0-9]+"))) invalidRecovery()
+            primitive.content.toLongOrNull() ?: invalidRecovery()
+        }
+        val version = number(0)?.takeIf { it == SESSION_VERSION.toLong() || it == RECEIPT_VERSION.toLong() }?.toInt() ?: invalidRecovery()
+        return StoredImportPointer(version, text(1) ?: invalidRecovery(), text(2), text(3), number(4), text(5), text(6))
+    }
+    override fun serialize(encoder: Encoder, value: StoredImportPointer) {
+        encoder.encodeSerializableValue(JsonObject.serializer(), buildJsonObject {
+            put("version", value.version); put("kind", value.kind)
+            value.sessionId?.let { put("sessionId", it) }
+            value.planId?.let { put("planId", it) }
+            value.revision?.let { put("revision", it) }
+            value.key?.let { put("key", it) }
+            value.receiptId?.let { put("receiptId", it) }
+        })
+    }
+}
+
+private fun invalidRecovery(): Nothing = throw DomainFailure("import_recovery_invalid", 0, FailureCategory.RECOVERABLE)

@@ -1,22 +1,58 @@
 # 现金账本模块
 
-`ft cash` 和 Compose 收支账本共用快照查询、分币种汇总、来源与维护操作。记账或转账提交中断后，Compose 在原工作区重新打开记账入口可核实原操作，`ft` 使用 `cash resume`。终端命令见[账本 CLI](../../compose/README.md#账本-cli)。
+创建、编辑和排序分类只接受字段名唯一的 JSON 对象。终端对照所选收支或分类检查返回版本和影响笔数。收支删除必须明确返回已删除。影响信息矛盾时无法预览，写入结果不明时提示先查看最新列表。
 
-已有离线账本时，普通新增流水、修改备注或删除流水后，再打开默认 `ft cash list`，客户端可按 PostgreSQL 提供的目标版本替换变化行，并复用已验真的本地数据。首次读取、变更记录过期或涉及其他账本事实时，自动读取完整快照。成功刷新后的详情及离线查询均可读取完整账本。
+金额筛选支持整数部分最多 20 位、小数部分最多 18 位。超限时保留输入、显示错误并禁用“应用”。重置只修改弹窗中的条件，关闭后仍使用上次应用的筛选。
 
-离线时保留缓存账本、详情和本地表单，保存、分类、删除及维护确认受连接资格限制，原角色不变；刷新保留在 FAB 菜单。连接说明与显式核验见[共享规则](../shared/feature-map.md)。
+终端与三端应用使用同一个[收据查询接口](../../compose/rust/crates/ft-server/src/cash/receipts.rs)。终端在[记账、转账、提交编辑](../../compose/rust/crates/ft-cli/src/cash/receipt.rs)和[导入确认](../../compose/rust/crates/ft-cli/src/import_confirmation.rs)时共用这一接口。收到矛盾或不完整的结果时只查询一次原收据。仍不确定时返回原操作 ID，不自动重复提交。
 
-Compose Wasm 在后台从当前账本缓存生成流水列表、筛选和月度汇总，翻页复用同一版本。后台处理失败时保留当前已显示的流水，可通过现有按钮重试。当筛选或版本已变化，上一批流水仅供查看，当前查询成功后恢复选择和批量操作。
+导入后处理关联时，三端和终端共用[收支修改计划](../../compose/rust/crates/ft-server/src/cash_page/draft/)。终端用 ft cash edit 生成预览，用 ft cash commit 提交指定版本。用 `ft cash plan PLAN --item ID --json` 查看预览项目，读取建议标识和备选流水。仅凭关联编号无法改变账本。
+
+[转账建议](../../compose/rust/crates/ft-server/src/relation/transfers.rs)优先匹配已登记的本人账号。唯一命中时可在 7 天内跨币种匹配。没有可靠归属时只建议转出后 72 小时内同币种等额的合规流水。建议都需要本人确认。转账和[普通退款](../../compose/rust/crates/ft-server/src/relation/refunds.rs)遇到同分候选时，按来源和业务行标识排序。有稳定交易编号的流水调换行序后，建议对象不变。排序不作为自动确认的依据。
+
+[Rust CLI](../../compose/README.md#查询收支) 与 Compose 共用在线收支查询。终端用 `ft cash list` 分页读取，`ft cash summary` 按月和币种汇总。两者都按工作区和时区筛选。按位置续页可传账本版本，版本变化后重新读取。
+
+记账、转账、保存草稿和修改收支时，服务端与 CLI 的编辑文件共用[请求字段检查](../../compose/rust/crates/ft-contracts/src/cash_input.rs)。同一对象重复填写金额、版本或其他字段时，整条请求被拒绝，不生成收据。不同付款项可以分别填写金额。
+
+终端用 `cash add` 记账，用 `cash transfer` 一次保存转账两端和关联，用 `cash record ID` 查看流水。使用 `cash candidates` 查找关联目标，`cash edit` 预览修改，`cash plan` 再次查看，`cash commit` 按预览版本提交。用 `cash show ID` 查看一笔收支及其组成流水、关联和退款。响应丢失后只在当前进程查一次原收据，无法确定时显示操作 ID。见[记账与查看流水](../../compose/README.md#记账与查看流水)。
+
+收支页直接请求当前工作区的流水。在线账本可按本人导入收据筛选本批仍待确认的条目，按当前条目成员匹配本批实际新增流水。从导入结果查看本次待处理时传入收据 ID，切换状态后清除收据范围。刷新入口位于右下角菜单，发送失败时显示“网络异常”并提供重试。
+
+同一工作区内重新筛选时，已有流水保留至新结果可用。期间不能选择流水或执行批量操作。切换工作区、退出或失去访问权限后清除原列表。
+
+Rust 的[收支编辑接口](../../compose/rust/crates/ft-server/src/cash_page/draft/mod.rs)支持修改独立及合并正式收支的分类、备注、交易对方、对方账号和属性。清空后保留人工选择，原始流水、支付项和余额不变。单账户手工收支还可修改金额、时间、账户、币种和流水类型。支付项和收支统计随之更新。[手工转账](../../compose/rust/crates/ft-server/src/cash/command/transfer.rs)两端币种不同时显示为换汇，同币种涉及贷款账户时显示为还款。两种情况都不计入外部收支。修改手工转账时，预览列出双方金额和账户。保存时一起更新两条流水，任一端发生变化都需重新预览。从退款流水编辑整笔收支时，可恢复原消费的备注。合并前各条流水的独立值保留。
+
+组合支付已分摊完毕时，保存后仍为草稿，月度收支不变。列表仍显示“草稿待补充”。详情会去掉已解决的分摊提示，没有其他需要补充的信息时显示“待确认”。Rust 的[草稿保存接口](../../compose/rust/crates/ft-server/src/cash_page/draft/mod.rs)支持修改独立草稿的备注、交易对方、对方账号与属性、分类、账户、金额、币种、时间和类型。单账户草稿同步修改对应支付项。分摊草稿可以新增、移除支付项和调整顺序。独立草稿可以在分摊时转正式，也可保存后再转正式。账户不可用、分摊金额不符或存在未解决的来源问题时，流水仍为草稿。涉及已有关系的支付项调整和关联维护仍在迁移。
+
+对于已有的疑似重复草稿，Rust 支持“另存为一笔收支”。[来源检查](../../compose/rust/crates/ft-server/src/cash_page/identity.rs)通过后，原流水及来源绑定保留，只有选中的问题被清除。另存后仍是草稿，补齐并转正式才计入收支。选择“并入所选收支”时，Rust [检查双方财务事实和来源](../../compose/rust/crates/ft-server/src/cash_page/draft/merge.rs)，保留目标流水、支付项和原有状态。新产生的待处理事项在保存前提示。原文件重传不会再新增同一笔流水。当前可处理没有关联的独立收支。合并时，服务端可同时采用所选账单更新中的备注、交易对方、对方账号及属性和分类。手填或清空过的值优先，双方手填值不同须明确指定。合并时暂不能同时替换原文、补全财务字段或迁移关系。无交易编号的银行账单中，无法确认是否重复的流水会保留为疑似重复草稿，不计入正式收支。
+
+流水有多条账单更新时可以逐条处理。独立正式流水若可使用账单信息，点击“处理此项”可查看将变动的字段。返回不写入。选择更新直接应用该预览，选择“不更新”只移除该条提示。手动填过或清空的收支备注优先。采用更新后，正式流水记录账单提供的备注，收支保留手填值。维护预览分别返回流水和收支的保存结果。更新明确要求清空原文时，采用后也会清空自动提取的备注，手填的备注不会被清空。缺少更新内容时只能保留当前信息。首次导入时，正式流水和草稿都会保留账单中的支付方式、订单号和退款信息。修改或清空草稿金额后，服务端按最终金额更新支付方式和退款信息，保留手填的备注。采用新原文时，服务端重新提取备注和这些信息，保留手填的备注和原有账户身份。再次导入同一订单时，预览列出实际变化。随导入更新时，原流水身份和收支归属不变。独立流水可以选择“稍后处理”。合并收支的账单变化暂不支持留到详情处理，调整资金仍在迁移。
+
+[收支维护预览](../../compose/rust/crates/ft-server/src/cash_page/draft/mod.rs)可以分别查看全部、已确认或待确认的收支。翻页只改变查看范围，保存仍会应用整份预览。切换筛选条件或重新预览后需从第一页开始。
+
+直接保存沿用相同的字段限制。操作键相同且内容一致时返回原收据，当前详情另行读取。接口见[收支写入说明](../../compose/README.md)。Rust 在保存分摊时解除已解决的缺金额提示。清空已填金额时，维护计划会展示新增问题，确认后再写入。
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)
 
-现金收支支持三类关系硬约束、派生业务标签和稳定收支引用；主动关联搜索返回所选关系类型下可选的现金部分。实现与验证范围见 [关系治理任务](../../openspec/changes/archive/2026-10-30-govern-cash-relation-model/tasks.md) 和 [UI 审查修复](../../openspec/changes/archive/2026-10-31-fix-cash-ui-audit-findings/tasks.md)。
+[Rust 导入建议](../../compose/rust/crates/ft-server/src/relation.rs)按来源类型、金额和时间筛选两端流水。同一账户、同币种的等额消费和退款在 30 天内能凭[原订单](../../compose/rust/crates/ft-server/src/relation/orders.rs)双向唯一对应、来源和关联校验通过且手填值不冲突时，默认随导入抵扣。三端预览把同批两条新增流水合为一项净额 0，按原出账月份显示，详情保留两条原文。仅同商户同金额只能给建议。微信用商户单号和退款单上的交易单号或商户单号，支付宝用交易订单号。不同来源的订单编号不互认。支付宝缺少来源账号时只按普通条件生成建议。普通收入不参与退款或转账配对，个人转账退回不能作为消费退款。微信转账或红包在转出后 60 天内原路全额退回，同账户、同币种、原交易编号唯一对应且通过关联校验时自动抵扣，缺少原编号不配对。商品说明和自由备注中的“退款”或“转账”不能单独作为依据。
+
+分批导入时，[历史流水](../../compose/rust/crates/ft-server/src/relation/events.rs)仍参与同笔支付和原订单的唯一性判断。即使上次已拒绝关联，或本次只更新旧流水的备注，也会按当前账单信息判断。比如订单号相同的两笔消费分别为 28 元和 49 元，退款 49 元，仅凭等额不能自动抵扣第二笔。已有决定保持不变。
+
+部分退款能通过平台原订单或银行本方账号与商户单号唯一对应一笔消费时，[原订单匹配](../../compose/rust/crates/ft-server/src/relation/orders.rs)会同时检查已抵扣金额和待确认金额。总额不超过原消费时逐笔给出建议。只有确认的退款才减少支出。银行与平台已合并的消费共用一份退款额度。
+
+银行和支付平台各有一笔独立消费时，[同笔支付匹配](../../compose/rust/crates/ft-server/src/relation/mirrors.rs)要求同账户、同卡、同日、同币种和等额。双方都只有一笔候选，商户相同或支付凭证一致，且没有证据和手填值冲突时，导入后保留两条流水，只计一次支出。依据不足时只给建议。只有一个推荐对象时，从任一端都能预览同一结果并接受或拒绝建议。
+
+两份账单同日各有多笔等额消费时，先推荐同卡且双方都只出现一次的相同支付凭证，再推荐同卡且双方都只出现一次的相同商户。每组建议单独确认。也可以拒绝后重新选择流水。
+
+一笔银行消费可能对应多笔平台消费，反过来也一样。导入后打开只有一笔消费的一侧，点“查看建议”，可从最多 20 个[有效备选](../../compose/rust/crates/ft-server/src/cash_page/draft/addition/suggestion/alternatives.rs)中选择一个。确认后仅合并所选两笔，拒绝则保留全部独立收支。用 CLI 在导入时直接接受或忽略建议，决定仅涉及预览所列的两笔。
+
+两条消费确认同笔支付后，[退款匹配](../../compose/rust/crates/ft-server/src/relation/events.rs)会读取两端证据。后续能唯一对应的两条退款只占用一次可退金额。解除本次新增的退款关联时，仍保留已确认的消费关联。银行账单仅有相同商户单号时，只给建议。平台和银行各有一笔或多笔退款时，双方的退款关系已确认或在本次导入接受，且消费和退款分别唯一对应、通过同笔支付校验，服务端会[整组合并](../../compose/rust/crates/ft-server/src/relation/joint.rs)，保留全部流水和原退款决定。比如同一笔 100 元消费分别退了 30 元和 20 元，两份账单共六条流水，净支出为 50 元。导入时能确定完整方案且没有拒绝项时，未确认的抵扣和同笔支付可在任一成员的详情整组处理。先后导入时仍可从任一侧处理，原建议保留编号。已分组、被拒绝或已失效的建议不会并入新组。拒绝或解除这组关联后仍保留先前单独接受的抵扣。其他情况见[当前限制](../../openspec/specs/baseline.md#同笔支付和原路退回)。
+
+[Rust 关联搜索](../../compose/rust/crates/ft-server/src/cash_page/association.rs)按交易对方、备注或账单标识查找导入流水，可按账户、当地日期和金额筛选。同笔支付、退款冲销和个人转账分别检查两端现金部分和已有关联，再对可选流水分页。[主动添加关联](../../compose/rust/crates/ft-server/src/cash_page/draft/addition.rs)可预览两端收支的全部流水和最终金额，手填值冲突时先选择共同值，确认后合并收支并保留原始流水。详情可[接受或拒绝单条建议](../../compose/rust/crates/ft-server/src/cash_page/draft/addition/suggestion.rs)。关联说明中交易对方的名称保留原文，名称之间的连接词随界面语言切换。拒绝双端建议后保留两笔收支，失效的备选不能接受。选择其他流水时沿用原建议类型，先预览全部结果，确认后一起保存原建议的拒绝决定和新关联。[移除已确认关联](../../compose/rust/crates/ft-server/src/cash_page/draft/addition/removal.rs)前先查看拆出的收支。共同手填值与各自原值不同时，可以保留手填值或恢复原值。还没找到另一条流水时，可以拒绝建议或自行查找。双方都只有一项付款时，可从发起流水的备选中选择一条。改选后原推荐流水保留原收支。多项付款通过搜索选择具体账户和金额。联合建议的成员已确定、每条流水都只有一项付款且能合并时，可整组接受或拒绝。建议已失效但成员仍完整时，只能整组拒绝。多套联合方案的选择仍在迁移。见[双库测试](../../compose/rust/scripts/verify/associations.py)。
 
 本机演示包含合成关系场景、导入样例和操作索引；API 专属路径保持实际接口，故障模式仅在演示服务启用，未新增产品页面。
 
-旧物化列表、详情、证据、定位及状态／重建路由，以及服务端暂存导入 HTTP 方法已退役；规范快照、写集、永久收据与维护命令保留。物化表和内部旧编排仍待专门清理，实施证据见[离线账本任务](../../openspec/changes/offline-first-ledger-import/tasks.md)。
-
-手工记账、转账及旧现金新增／余额校准的后端命令已直接协调规范条目，不读取或发布物化状态；原组成项、精确分币种余额、校准覆盖和投资事件保持。物化表与其余在线引用仍待清理，证据见[创建命令规范协调](../../openspec/changes/offline-first-ledger-import/tasks.md#创建命令规范协调43)。
+三端通过 Rust 服务查询收支、分类和账单原文，提交导入、删除、草稿和关联操作。记账、转账或编辑后，若响应中断或提交状态互相矛盾，客户端保留原操作 ID，恢复时先查[原收据](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/ClientCashCommandAdapter.kt)。手工记账、转账和助手记账共用[收据校验](../../compose/client-operations/src/commonMain/kotlin/com/finance/tracker/client/ClientCashWriteOperations.kt)。新请求先存入本次登录的加密库，存储失败时保留可编辑的输入。恢复时若原记录缺失或已被替换，停止发送。[流水编辑恢复记录](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/CashMaintenanceRecoveryStore.kt)只保存操作定位信息，流水 ID 非法时停止恢复并保留原值。本机已保存的结果若缺少流水标识或与原操作矛盾，仅重新查询收据，无法确认时保留原操作。验证范围见[客户端任务](../../openspec/changes/archive/2026-12-29-compose-online-client/tasks.md)。
 
 本模块包含 **4 项页面级功能**：F-03 收支账本、F-04 收支详情与记账、F-07 收支分类管理、F-11 账本助手。F-04 由详情面板／表单承载，F-07 嵌入管理页；均保留独立任务编号。
 
@@ -26,15 +62,19 @@ Compose Wasm 在后台从当前账本缓存生成流水列表、筛选和月度�
 
 现金发生时间在服务端录入、规范写集及共享记录值／行归一沿 UTC 1900 年至 2100 年（含首尾日期）校验；投资、系统时间、原始账单与筛选日期保持各自合同。普通现金、含现金端转账及现金编辑在提交前校验，端侧金额筛选限制整数 20 位／小数 18 位，完整金额汇总不受单笔输入精度截断。
 
-共享规则覆盖来源核心判断、候选召回、稳定提案引用、关系硬约束、镜像／退款／转账配对及端侧完整导入计算，后端复用同一规则。退款商户文本由两端共同调用 [normalizeCashMerchant](../../compose/business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain/LocalCashMerchant.kt)，保留原 Java word／ROOT 语义；[独立对照](../../compose/backend/src/test/kotlin/com/finance/tracker/backend/CashMerchantSharedCompatibilityTest.kt)保留原表达式，不以共享方法自证。全历史规范事实由已鉴权快照提供，三端 [浏览 owner](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/core/LocalCashLedgerOwner.kt)按固定登录范围持有加密缓存，统一筛选、游标、全局选项、显式时区日期和完整月份统计。关键词按普通文字包含及忽略大小写处理，不改变导入商户匹配。启动、写入及已提交收据恢复刷新原会话，保存失败保留材料；离线状态呈现与重新联网完整流程及整个离线导入验收仍待完成。
+Rust 处理来源识别、关联候选、退款和转账配对，按工作区、筛选条件、时区和账本版本返回分页结果与完整月份的汇总。三端直接使用这些结果，不再下载账本快照来计算收支。
 
-生产[应用接线](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)已将在线／离线列表及完整详情统一为原会话的本地完整事实读取。原发表、关闭与刷新围栏覆盖列表、完整成员、原文、公共条目、问题／候选和来源证据；证据与全部记录在一次捕获中生成，按原绑定角色生成能力提示，实际写入仍由服务端鉴权。
+正式[应用入口](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)在线读取收支、目录、流水详情、成员和账单原文。条目发生变化时隐藏过期的金额，点击重试重新读取详情。请求发不出去时提示“网络异常”，下一次操作仍可直接发起。记账结果不确定时，在原会话下查找收据。
 
-[分类](../../compose/backend/src/main/kotlin/com/finance/tracker/backend/CashClassificationService.kt)、[删除](../../compose/backend/src/main/kotlin/com/finance/tracker/backend/CashDeletionService.kt)及[维护提交](../../compose/backend/src/main/kotlin/com/finance/tracker/backend/CurrentCashMaintenanceCommitWriter.kt)的实际 HTTP 路径已使用稳定规范条目及账本版本。分类不改来源值，删除按完整组清理引用／逻辑删除并退休条目；维护保留完整成员拆分、公共值、余额和永久收据的原事务边界。过期基线或工作区漂移拒绝，不换算旧物化版本。
+[设置分类](../../compose/rust/crates/ft-server/src/catalog/classification.rs)和[批量删除](../../compose/rust/crates/ft-server/src/catalog/entry_deletion.rs)按收支 ID 和账本版本操作。三端和 [CLI](../../compose/README.md#删除收支) 都能先查看涉及的收支、流水和关联组数量。取消时保留选择。确认后整组删除并清理来源和相关候选，保留原流水与支付组成用于审计。列表有变化时需要重新选择。
 
-用户刷新先同步版本与完整事实，再重载原筛选；保存后和筛选／分页只读缓存。明确断网时保留原已可读事实，已知写入后未同步的事实继续封闭；关闭或换代取消旧结果，缺少事实返回可重试错误，不请求旧投影读取。实现与受影响验证见[应用切换任务](../../openspec/changes/offline-first-ledger-import/tasks.md#应用账本与规范维护整体切换7273)。旧读取和暂存导入 HTTP 方法已退役，物化表及内部旧编排仍待清理，离线状态呈现与重新联网完整流程仍待完成，不代表整个离线导入已验收。
+刷新和筛选重新请求当前页，前台按已显示页的账本版本检查变更。翻页遇到版本变化时重新加载列表。
 
 ## F-03 收支账本
+
+组合支付未分摊时，账本按支付顺序显示已选账户。同一账户只列一次，缺少账户时不猜测。分摊金额仍为空，草稿不计入月度收支。账户来自[服务端列表](../../compose/rust/crates/ft-server/src/cash_page/views.rs)，三端共用[账户列](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashLedgerDisplay.kt)。
+
+[服务端收支查询](../../compose/rust/crates/ft-server/src/cash_page/mod.rs) 从一次读取返回当前页、全范围统计、筛选选项和月份位置。[收支目录](../../compose/rust/crates/ft-server/src/cash_page/catalog.rs) 返回含停用账户的收支账户列表、按树序排列的分类及交易和关联选项。Web、Android 和 iOS 共用同一份在线读取合同。Rust 还可按流水标识[读取详情](../../compose/rust/crates/ft-server/src/cash_page/record.rs)，按条目标识查询详情成员与[来源流水](../../compose/rust/crates/ft-server/src/cash_page/sources.rs)。单条配对建议支持采纳和拒绝，决定后重新读取账本。独立手工记录不参与外部配对。[设置收支分类](../../compose/rust/crates/ft-server/src/catalog/classification.rs)后重读列表，来源流水不变。联合决定和账户变更后的重新读取仍须验证。
 
 **入口：** `/w/<workspaceId>/`，当前工作区默认账本。
 
@@ -47,7 +87,7 @@ Compose Wasm 在后台从当前账本缓存生成流水列表、筛选和月度�
 | 搜索与快捷筛选 | 按交易对方搜索；快捷项顺序为待确认、分割线、全部类型／支出／收入／转账；待确认有结果或已选中时显示；筛选入口固定右侧并垂直居中，其余选项按可用空间自动换行 |
 | 详细筛选 | 时间、币种和金额（含默认开启的“隐藏0元流水”）、分类、账户、转账细分、确认状态（全部／待确认／已确认）、收支状态（全部／草稿／正式）、流水组成（单笔、支付镜像、退款抵扣、合并） |
 | 新增 | 从新增菜单进入普通记账／转账 F-04，或账单导入 F-05 |
-| 批量维护 | 选择多笔收支后批量分类或确认删除 |
+| 批量维护 | 选中收支后可在线设置或清除分类，任一选择失效时全部保持原样。支持确认删除 |
 | 刷新与恢复 | 筛选变化后从新结果浏览；整页读取失败可重新加载；追加分页失败保留已加载内容并可重试 |
 
 “隐藏0元流水”按最终显示金额精确过滤零元结果，金额未知的草稿仍可查看；新开账本和重置筛选时开启，本次打开期间可切换。筛选结果同步影响列表及其数量，端侧分页游标绑定当前筛选值及同一账本版本。无法识别的字段显示为未知值，不作为筛选项。当前筛选结果按准确总数、稳定顺序和绝对序号读取，并返回月份序号区间；读取版本变化时清理旧选择。
@@ -69,8 +109,8 @@ Compose Wasm 在后台从当前账本缓存生成流水列表、筛选和月度�
 - [`CashLedgerScreen.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashLedgerScreen.kt)
 - [`CashLedgerScrollbar.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashLedgerScrollbar.kt)
 - [`CashProjectionPagingSource.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashProjectionPagingSource.kt)
-- [`LocalFirstFinanceRepository.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/LocalFirstFinanceRepository.kt)
-- [`LocalCashLedgerReader.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/core/LocalCashLedgerReader.kt)
+- [`FinanceRepositoryImpl.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/FinanceRepositoryImpl.kt)
+- [`CashMaintenanceRepositoryImpl.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/CashMaintenanceRepositoryImpl.kt)
 - [`FinanceComponents.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/FinanceComponents.kt)
 - [`docs/shared/design-system/registry.yaml`](../shared/design-system/registry.yaml)
 - [`compose-cash-ledger-redesign/tasks.md`](../../openspec/changes/archive/2026-10-21-compose-cash-ledger-redesign/tasks.md)
@@ -79,6 +119,8 @@ Compose Wasm 在后台从当前账本缓存生成流水列表、筛选和月度�
 ## F-04 收支详情与记账
 
 **入口：** 从 F-03 打开详情面板或新增表单，不是独立路由。
+
+[Rust 单笔记账](../../compose/rust/crates/ft-server/src/cash/command.rs)按账户 ID 和指定币种保存收入或支出。成功和账户失效都有固定收据，使用相同操作 ID 重试不会重复入账。[内部转账](../../compose/rust/crates/ft-server/src/cash/command/transfer.rs)在同一事务保存双方金额、转账关系、公共条目与收据。关闭隐藏零金额后可查看双端金额。记账时可直接[新建账户](../accounts/feature-map.md)，保存成功后保留原表单金额并选中新账户。Compose 将尚未拿到结果的操作按会话加密保存在设备上。
 
 **查看主线：** 打开一笔收支 → 查看摘要、关联流水、账单原文和待处理事项 → 关闭返回账本。关联流水和账单原文直接展示；详情摘要与导入预览共用平面字段。
 
@@ -125,15 +167,19 @@ Compose Wasm 在后台从当前账本缓存生成流水列表、筛选和月度�
 
 ## F-07 收支分类管理
 
+[命令行](../../compose/README.md#管理收支分类)可查看和维护分类目录、查看删除影响并确认删除。选中收支后可批量设置或清除分类。命令与三端使用相同版本检查。
+
+Web、Android 和 iOS 通过 [Rust 分类接口](../../compose/rust/crates/ft-server/src/cash_page/category_write.rs)创建、改名、移动和排序。改名或移动后，目录、筛选器和账本显示新路径，原流水仍属于原分类。其他分支的同名分类不受影响。目录已更新时，旧版本无法覆盖新内容。
+
 **入口：** F-10 管理页的收支账本分组；`/w/<workspaceId>/cash-categories` 深链接定位本分组，无独立主导航。
 
 **业务路径：**
 
 - 浏览目录 → 搜索／排序 → 查看目标分类。
 - 新建一级／子分类，或编辑名称、说明和父级。通过“调整顺序”可直接移到一个同级分类前或同级末尾。
-- 删除前查看影响；有子分类先处理子分类，已有收支引用时确认清除引用后删除，也可取消。
+- [删除分类](../../compose/rust/crates/ft-server/src/catalog/deletion.rs)前查看受影响的流水笔数。先处理子分类。确认后，原来使用该分类的流水改为无分类，保留其他人工修改。目录或笔数变化时需重新发起删除。
 
-**失败与恢复：** 目录读取失败可重试，保存和排序失败保留当前上下文。删除前的临时读取失败以 Snackbar 提示，删除结果待核实时提供在线核对入口。查看者只能浏览，创建、编辑及更多操作保持禁用；语义激活不能打开编辑窗口。
+**失败与恢复：** 目录读取失败可重试，保存和排序失败保留当前上下文。删除前的临时读取失败以 Snackbar 提示，删除结果未知时可刷新目录查看。查看者只能浏览，创建、编辑及更多操作保持禁用；语义激活不能打开编辑窗口。
 
 ### 实现与验证证据
 
@@ -170,11 +216,11 @@ Compose Wasm 在后台从当前账本缓存生成流水列表、筛选和月度�
 
 ## F-11 账本助手
 
-从主导航开始新对话或打开本设备的历史对话。已有对话有本机地址，当前账号与工作区可以在这台设备上刷新或直接打开。可从侧栏或当前对话的页头操作置顶、重命名和删除历史。已写入账本的流水保留，记账结果核实期间暂停删除。助手能查当前工作区的账户、分类、流水详情及汇总。查询和分析结果以 Markdown 逐段显示，后续筛选和查看详情直接在对话中提出。点击对应工具摘要可核对实际查询或记账状态。
+从主导航开始新对话或打开本设备的历史对话。三端与服务端使用 v3 工具协议，只能接续当前格式的对话和确认卡。已有对话有本机地址，当前账号与工作区可以在这台设备上刷新或直接打开。可从侧栏或当前对话的页头操作置顶、重命名和删除历史。已写入账本的流水保留，记账结果核实期间暂停删除。助手通过 Rust 在线查询当前工作区的账户、分类、流水详情及汇总，打开对话无需下载账本快照。模型由[服务端配置](../../compose/README.md#账本助手)。CLI 可用 `ft assistant policy` 查询上下文预算和技能版本。查询和分析结果以 Markdown 逐段显示，后续筛选和查看详情直接在对话中提出。点击对应工具摘要可核对实际查询或记账状态。
 
-只有记账确认使用业务卡。可查看并确认支出、收入或内部转账，确认后才写入账本。待确认时发出新消息会取消原卡；新卡替代后旧卡显示「已过期」。重开对话可继续编辑和确认未提交的原卡。在首段回复前失败时，用户消息显示「未送达」。已有正文后中断时保留部分回复，并显示「回答已中断」。可重试原消息，部分回复会由新回复替换。重新打开应用或恢复网络时保留历史及发送状态，推理需要手动重试。
+只有记账确认使用业务卡。可查看并确认支出、收入或内部转账，确认后才写入账本。待确认时发出新消息会取消原卡；新卡替代后旧卡显示「已过期」。重开对话可继续编辑和确认未提交的原卡。提交期间，确认和取消按钮均不可用。[助手会话](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/OnlineAssistantSession.kt)只在原操作有有效成功收据时显示「已写入」。结果未确定时沿用原操作查收据。在首段回复前失败时，用户消息显示「未送达」。已有正文后中断时保留部分回复，并显示「回答已中断」。可重试原消息，部分回复会由新回复替换。重新打开应用或恢复网络时保留历史及发送状态，推理需要手动重试。
 
-助手按意图调用内置的记账、查流水与详情、查收支汇总、分析与导出流程。脚本在本机读取账本，记账脚本只准备待确认草稿。对话可生成 CSV、Markdown 和纯文本。助手用当前应用语言和设备时区理解相对日期，用户可在对话中明确指定其他语言或时区。助手在本机读取当前账本生成文件，发出后可点击附件卡直接保存，也可在 30 天内按该附件继续加工。到期后卡片保留文件名并显示「已过期」。每条已保存的对话菜单可打开「此对话的文件」。完成的回答和保留部分正文的中断回答可复制原始 Markdown，并显示已记录的本地时间。对话与附件留在当前设备和工作区。
+助手按意图调用内置的记账、查流水与详情、查收支汇总、分析与导出流程。脚本通过[在线查询](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/OnlineAssistantReader.kt)获取当前工作区的账本数据，记账脚本只准备待确认草稿。对话可生成 CSV、Markdown 和纯文本。助手用当前应用语言和设备时区理解相对日期，用户可在对话中明确指定其他语言或时区。助手根据查询结果在本机生成文件，发出后可点击附件卡直接保存，也可在 30 天内按该附件继续加工。到期后卡片保留文件名并显示「已过期」。每条已保存的对话菜单可打开「此对话的文件」。完成的回答和保留部分正文的中断回答可复制原始 Markdown，并显示已记录的本地时间。对话与附件留在当前设备和工作区。
 
 Web、Android 和 iOS 共用该页面及缓存逻辑。推理需要服务端配置模型，本机预览可连接合成模型或已配置的 DeepSeek。当前分支的确认卡、Markdown 回复与附件实测范围见 [确认卡验收记录](../../openspec/changes/ledger-workflow-a2ui/tasks.md)。基础能力和流程技能的证据见 [助手验收记录](../../openspec/changes/archive/2026-12-02-add-client-ledger-assistant/tasks.md)和 [技能验收记录](../../openspec/changes/archive/2026-12-06-move-ledger-tools-to-skills/tasks.md)。
 

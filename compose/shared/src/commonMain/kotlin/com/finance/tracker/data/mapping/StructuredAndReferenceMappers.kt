@@ -99,7 +99,7 @@ fun CashCategoryDto.toDomain(): CashCategory = CashCategory(
     parentId = parentId,
     name = name,
     description = description,
-    path = path.map { it.toDomain() },
+    path = (if (path.lastOrNull()?.id == id) path.dropLast(1) else path).map { it.toDomain() },
     depth = depth,
     sortOrder = sortOrder,
     revision = revision,

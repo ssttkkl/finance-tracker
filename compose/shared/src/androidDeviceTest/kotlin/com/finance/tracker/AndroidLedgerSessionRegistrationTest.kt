@@ -42,8 +42,8 @@ class AndroidLedgerSessionRegistrationTest {
                 assertTrue(observed)
                 assertEquals(listOf(scope), directory.scopes(scope.apiOrigin))
                 assertNull(directory.current(ticket))
-                cache.replace(scope, localCashLedgerOwnerSnapshot())
-                cache.saveOfflineSession(scope, "synthetic-token", session)
+                check(cache.testJournal().swap(null, pendingRecord()))
+                cache.registerSession(journalToken)
                 directory.publish(ticket, scope)
                 assertEquals(scope, directory.current(ticket))
             } finally { metadata.beforeWrite = null; cache.clear(scope) }
@@ -76,8 +76,8 @@ class AndroidLedgerSessionRegistrationTest {
             val registration = LedgerSessionRegistration(scope, directory, ticket)
             val cache = createAndroidLedgerFactCache(context, scope, root, registration = registration)
             try {
-                cache.replace(scope, localCashLedgerOwnerSnapshot())
-                cache.saveOfflineSession(scope, "synthetic-token", session)
+                check(cache.testJournal().swap(null, pendingRecord()))
+                cache.registerSession(journalToken)
                 directory.publish(ticket, scope)
                 val failure = IllegalStateException("synthetic removal failure")
                 metadata.failure = failure
@@ -92,10 +92,10 @@ class AndroidLedgerSessionRegistrationTest {
                 assertTrue(directory.scopes(scope.apiOrigin).isEmpty())
                 val fresh = createAndroidLedgerFactCache(context, scope, root, registration = registration)
                 try {
-                    val expected = localCashLedgerOwnerSnapshot("8")
-                    fresh.replace(scope, expected)
+                    val expected = pendingRecord("8")
+                    check(fresh.testJournal().swap(null, expected))
                     cache.clear(scope) // Completed old cleanup cannot erase the newly opened scope.
-                    assertEquals(expected, fresh.read(scope))
+                    assertEquals(expected, fresh.testJournal().read())
                 } finally { fresh.clear(scope) }
             } finally { metadata.failure = null; cache.clear(scope) }
         }
@@ -106,7 +106,7 @@ class AndroidLedgerSessionRegistrationTest {
             val old = directory.begin(scope.apiOrigin)
             val original = createAndroidLedgerFactCache(context, scope, root,
                 registration = LedgerSessionRegistration(scope, directory, old))
-            try { original.replace(scope, localCashLedgerOwnerSnapshot()) } finally { original.close() }
+            try { check(original.testJournal().swap(null, pendingRecord())) } finally { original.close() }
             assertEquals(listOf(scope), directory.scopes(scope.apiOrigin))
             val next = directory.begin(scope.apiOrigin)
             assertFailsWith<CancellationException> {
@@ -116,7 +116,7 @@ class AndroidLedgerSessionRegistrationTest {
             }
             val restored = createAndroidLedgerFactCache(context, scope, root, existingOnly = true,
                 registration = LedgerSessionRegistration(scope, directory, next))
-            try { assertEquals(localCashLedgerOwnerSnapshot(), restored.read(scope)) }
+            try { assertEquals(pendingRecord(), restored.testJournal().read()) }
             finally { restored.clear(scope) }
         }
     }

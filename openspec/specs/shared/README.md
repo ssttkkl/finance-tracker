@@ -17,11 +17,14 @@
 | [Compose 演示模式](compose-demo-mode/spec.md) | `shared/compose-demo-mode` |
 | [部署诊断](deployment-diagnostics/spec.md) | `shared/deployment-diagnostics` |
 | [本地 Docker 部署](local-docker-deployment/spec.md) | `shared/local-docker-deployment` |
+| [公共业务规则](business-core/spec.md) | `shared/business-core` |
+| [服务端运行与兼容边界](kotlin-backend-parity/spec.md) | `shared/kotlin-backend-parity` |
+| [离线缓存适用范围](offline-ledger-cache/spec.md) | `shared/offline-ledger-cache` |
+| [账本版本和分区读取](ledger-snapshot-sync/spec.md) | `shared/ledger-snapshot-sync` |
 
 ## 相关能力
 
 - [业务能力总览](../README.md)
-- [离线账本缓存](offline-ledger-cache/spec.md) 与 [账本快照同步](ledger-snapshot-sync/spec.md)
 
 ## 设计资源
 

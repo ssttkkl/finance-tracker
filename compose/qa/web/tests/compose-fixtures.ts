@@ -1,41 +1,28 @@
 import { expect, type Page, type Locator } from "@playwright/test";
 
 export type ComposeSession = {
-  user: { email: string };
+  system_admin?: boolean;
+  user: { id: string; email: string };
   active_workspace_id: string | null;
   workspaces: Array<{ id: string; name: string; role: "admin" | "editor" | "viewer" }>;
 };
 
 type FixtureOptions = {
   seedToken?: boolean;
+  cashAccounts?: (typeof cashAccount)[];
   initialSession?: ComposeSession | null;
   loginSession?: ComposeSession;
   loginError?: boolean;
   inaccessibleWorkspaceIds?: string[];
   workspaceSelectDelayMs?: number;
-  cashPageFailures?: number;
-  cashPageEmpty?: boolean;
-  cashPaginatedPageCount?: number;
-  cashPageDelayMs?: number;
-  cashCrossMonthBoundary?: boolean;
-  cashAppendFailures?: number;
-  cashBusinessLabels?: string[];
-  cashEconomicTypes?: string[];
-  cashProjectionOverrides?: Record<string, unknown>;
-  cashSummaryCurrencies?: Array<{ currency: string; income: string; expense: string }>;
-  snapshot?: ReturnType<typeof buildLedgerSnapshot>;
 };
 
 export type ComposeApiFixtures = {
   calls: Array<{ method: string; path: string; body: string | null }>;
   state: {
     session: ComposeSession | null;
-    categoryItems: Array<Record<string, unknown>>;
+    categoryItems: FixtureCategory[];
     workspaceName: string;
-    cashProjectionPageIds: string[][];
-    recordWrites: Array<Record<string, unknown>>;
-    classificationWrites: Array<Record<string, unknown>>;
-    projectionDeletes: Array<Record<string, unknown>>;
   };
 };
 
@@ -115,13 +102,13 @@ export function captureBrowserDiagnostics(page: Page, options: { expectedErrorSt
 }
 
 export const activeSession: ComposeSession = {
-  user: { email: "owner@example.com" },
+  user: { id: "user-1", email: "owner@example.com" },
   active_workspace_id: "workspace-1",
   workspaces: [{ id: "workspace-1", name: "家庭账本", role: "admin" }],
 };
 
 export const noWorkspaceSession: ComposeSession = {
-  user: { email: "owner@example.com" },
+  user: { id: "user-1", email: "owner@example.com" },
   active_workspace_id: null,
   workspaces: [],
 };
@@ -208,22 +195,8 @@ export async function typeIntoComposeInput(
   options: { replace?: boolean; masked?: boolean } = {},
 ): Promise<void> {
   const input = page.locator(`${selector}:visible`).last();
-  await expect(input).toBeVisible();
+  await clickStableComposeTarget(page, input);
   await settleComposeLayout(page);
-  let box = await input.boundingBox();
-  let stable = 0;
-  await expect.poll(async () => {
-    const next = await input.boundingBox();
-    const viewport = page.viewportSize();
-    const visible = next && viewport && next.width > 0 && next.height > 0
-      && next.x >= 0 && next.y >= 0 && next.x + next.width <= viewport.width + 1 && next.y + next.height <= viewport.height + 1;
-    const unchanged = next && box && (["x", "y", "width", "height"] as const).every(key => Math.abs(next[key] - box![key]) <= 1);
-    stable = visible && unchanged ? stable + 1 : 0;
-    box = next;
-    return stable >= 3;
-  }, { intervals: [100] }).toBe(true);
-  if (!box) throw new Error(`Missing Compose input bounds: ${selector}`);
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   const backing = () => page.evaluate(() => {
     let active = document.activeElement;
     while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
@@ -236,9 +209,14 @@ export async function typeIntoComposeInput(
   if (!initial) throw new Error(`Compose input lost focus before typing: ${selector}`);
   const expectedValue = options.replace ? value : initial.value.slice(0, initial.start ?? initial.value.length)
     + value + initial.value.slice(initial.end ?? initial.value.length);
-  if (options.replace) {
+  if (options.replace && initial.value.length) {
     await page.keyboard.press("ControlOrMeta+A");
+    await expect.poll(async () => {
+      const current = await backing();
+      return current && current.start === 0 && current.end === initial.value.length;
+    }, { message: `等待全选输入内容 ${selector}` }).toBe(true);
     await page.keyboard.press("Backspace");
+    await expect.poll(async () => (await backing())?.value.length).toBe(0);
   }
   if (value) await page.keyboard.insertText(value);
   // A keystroke can be dropped when Compose rebuilds the backing field mid-typing; verify the
@@ -261,177 +239,86 @@ export async function typeIntoComposeInput(
   await expect.poll(() => input.textContent()).toBe(expected);
 }
 
-const categoryItems: Array<Record<string, unknown>> = [
-  { id: "food", parent_id: null, name: "餐饮", description: null, path: ["餐饮"], depth: 1, sort_order: 0, revision: 1 },
-  {
-    id: "coffee",
-    parent_id: "food",
-    name: "咖啡",
-    description: null,
-    path: ["餐饮", "咖啡"],
-    depth: 2,
-    sort_order: 0,
-    revision: 1,
-  },
+type FixtureCategory = {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  description: string | null;
+  sort_order: number;
+  revision: number;
+};
+
+const categoryItems: FixtureCategory[] = [
+  { id: "food", parent_id: null, name: "餐饮", description: null, sort_order: 0, revision: 1 },
+  { id: "coffee", parent_id: "food", name: "咖啡", description: null, sort_order: 0, revision: 1 },
 ];
-const projectionCategory = {
-  id: "coffee",
-  parent_id: "food",
-  name: "咖啡",
-  description: null,
-  path: [{ id: "food", name: "餐饮" }],
-  depth: 2,
-  sort_order: 0,
-  revision: 1,
-};
 
-type SnapshotEntry = {
-  transactionId: string;
-  entryId: string;
-  occurredAt: string | null;
-  amount: string | null;
-  currency: string | null;
-  accountId?: string;
+type CashEntry = {
+  occurred_at: string;
+  amount: string;
+  currency: string;
+  record_type: "income" | "consumption";
   counterparty: string;
-  counterpartyAccount?: string;
-  counterpartyAccountAttrs?: string[];
+  counterparty_account?: string;
+  counterparty_account_attrs?: string[];
   note: string;
-  categoryId?: string | null;
-  state?: string;
-  recordType?: string;
-  recordSubtype?: string;
-  issues?: Array<Record<string, unknown>>;
-  members?: Array<{ transactionId: string; amount?: string | null; currency?: string | null; accountId?: string; categoryId?: string | null; note?: string; counterparty?: string }>;
 };
 
-export function buildLedgerSnapshot(workspaceId: string, entries: SnapshotEntry[]) {
-  const now = "2026-09-24T02:30:00Z";
-  const accountIds = new Set(entries.flatMap((entry) => [entry.accountId ?? "1", ...(entry.members ?? []).map((member) => member.accountId ?? entry.accountId ?? "1")]));
-  const currenciesByAccount = new Map<string, Set<string>>();
-  for (const entry of entries) for (const member of (entry.members?.length ? entry.members : [{ transactionId: entry.transactionId }])) {
-    const accountId = member.accountId ?? entry.accountId ?? "1";
-    const currency = member.currency ?? entry.currency;
-    if (currency) { const set = currenciesByAccount.get(accountId) ?? new Set<string>(); set.add(currency); currenciesByAccount.set(accountId, set); }
+export async function openCashLedger(page: Page, entries: CashEntry[]) {
+  const auth = await page.request.post("/api/v1/auth/register", {
+    data: { email: `cash-${crypto.randomUUID()}@example.invalid`, password: "Synthetic ledger password" },
+  });
+  expect(auth.ok()).toBe(true);
+  const { token } = await auth.json();
+  const headers = { Authorization: `Bearer ${token}` };
+  const created = await page.request.post("/api/v1/auth/workspaces", { headers, data: { name: "收支展示" } });
+  expect(created.ok()).toBe(true);
+  const { active_workspace_id: workspace } = await created.json();
+  const scoped = { ...headers, "X-FT-Workspace-ID": workspace };
+  const name = "日常账户";
+  const account = await page.request.post("/api/v1/accounts", {
+    headers: { ...scoped, "Idempotency-Key": crypto.randomUUID() },
+    data: { name, type: "cash", currencies: [...new Set(entries.map(entry => entry.currency))] },
+  });
+  expect(account.ok()).toBe(true);
+  const { account_id } = await account.json();
+  for (const entry of entries) {
+    const response = await page.request.post("/api/v1/cash-records/commands", {
+      headers: { ...scoped, "Idempotency-Key": crypto.randomUUID(), "X-FT-Account-IDs": String(account_id) },
+      data: { account_name: name, ...entry },
+    });
+    expect(response.ok(), await response.text()).toBe(true);
   }
-  const categoryIds = new Set(entries.flatMap((entry) => [entry.categoryId, ...(entry.members ?? []).map((member) => member.categoryId)]).filter((id): id is string => Boolean(id)));
-  return {
-    workspace_id: workspaceId,
-    ledger_seq: "1",
-    rules_version: "1",
-    facts: {
-      accounts: Array.from(accountIds).map((id) => ({ id, name: id === "1" ? "日常账户" : "账户" + id, type: "cash", active: true, currencies: Array.from(currenciesByAccount.get(id) ?? ["CNY"]), revision: "1" })),
-      account_aliases: [],
-      statement_account_mappings: [],
-      cash_categories: [
-        ...(categoryIds.has("coffee") ? [
-          { id: "food", parent_id: null, parent_scope_key: "__root__", name: "餐饮", normalized_name: "餐饮", description: null, category_path: "/餐饮/", depth: 1, sort_order: "0", revision: "1", created_at: now, updated_at: now },
-          { id: "coffee", parent_id: "food", parent_scope_key: "food", name: "咖啡", normalized_name: "咖啡", description: null, category_path: "/餐饮/咖啡/", depth: 2, sort_order: "0", revision: "1", created_at: now, updated_at: now },
-        ] : []),
-      ],
-      cash_transactions: entries.flatMap((entry) => {
-        const members = entry.members?.length ? entry.members : [{ transactionId: entry.transactionId }];
-        return members.map((member, index) => ({
-          id: member.transactionId, account_id: member.accountId ?? entry.accountId ?? "1", state: entry.state ?? "posted",
-          record_origin: "legacy", manual_transfer_id: null, row_revision: "1", cash_granularity: (entry.members?.length ?? 0) > 1 ? "split" : "atomic",
-          source_type: null, record_id: member.transactionId, source_payload: null, relation_metadata: null, source_fingerprint: null,
-          manual_overrides: [], occurred_at: entry.occurredAt, amount: member.amount ?? entry.amount, currency: member.currency ?? entry.currency,
-          counterparty: member.counterparty ?? entry.counterparty, counterparty_account: entry.counterpartyAccount ?? "",
-          counterparty_account_attrs: entry.counterpartyAccountAttrs ?? [],
-          note: member.note ?? entry.note, category_id: member.categoryId ?? entry.categoryId ?? null,
-          record_type: entry.recordType ?? "consumption", record_subtype: entry.recordSubtype ?? "not_applicable",
-          created_at: now, deleted_at: null, deleted_by: "", delete_reason: "",
-        }));
-      }),
-      cash_transaction_components: entries.flatMap((entry) => {
-        const members = entry.members?.length ? entry.members : [{ transactionId: entry.transactionId }];
-        return members.map((member, index) => ({
-          id: "component-" + (index + 1) + "-" + member.transactionId, cash_transaction_id: member.transactionId,
-          account_id: member.accountId ?? entry.accountId ?? "1", amount: member.amount ?? entry.amount, currency: member.currency ?? entry.currency,
-          ordinal: "1", label: "", source_key: "", metadata_json: {}, created_at: now,
-        }));
-      }),
-      cash_source_bindings: [],
-      cash_source_empty_pages: [],
-      transaction_relations: [],
-      cash_relation_candidates: [],
-      cash_transaction_issues: entries.flatMap((entry) => (entry.issues ?? []).map((issue, index) => ({
-        id: "issue-" + (index + 1) + "-" + entry.transactionId, transaction_id: entry.transactionId,
-        issue_key: "issue-" + (index + 1), code: String(issue.code ?? "amount_unreadable"), field_path: issue.field_path ?? null,
-        pending_source_payload: {}, pending_fields: {}, origin: {}, revision: "1", created_at: now, updated_at: now,
-      }))),
-      cash_issue_candidates: [],
-      cash_entries: entries.map((entry) => ({
-        id: entry.entryId, root_transaction_id: entry.transactionId, identity_transaction_id: entry.transactionId,
-        revision: "1", category_id: entry.categoryId ?? null, note: entry.note, counterparty: entry.counterparty,
-        counterparty_account: entry.counterpartyAccount ?? "", counterparty_account_attrs: entry.counterpartyAccountAttrs ?? [],
-        manual_fields: [], split_inherit: null,
-      })),
-      cash_entry_members: entries.flatMap((entry) => {
-        const members = entry.members?.length ? entry.members : [{ transactionId: entry.transactionId }];
-        return members.map((member) => ({
-          transaction_id: member.transactionId, entry_id: entry.entryId,
-          standalone_values: {}, standalone_manual_fields: [],
-        }));
-      }),
-      cash_investment_funding_relations: [],
-      category_directory_revision: "1",
-    },
-  };
+  await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
+  const loaded = page.waitForResponse(r => r.url().endsWith("/cash-ledger/page") && r.request().method() === "POST");
+  await page.goto(`/w/${workspace}/`);
+  const response = await loaded;
+  expect(response.ok()).toBe(true);
+  return response;
 }
 
-const defaultSnapshot = buildLedgerSnapshot("workspace-1", [{
-  transactionId: "1001", entryId: "2001", occurredAt: "2026-09-24T02:30:00Z", amount: "-28.50", currency: "CNY",
-  accountId: "1", counterparty: "咖啡店", note: "拿铁", categoryId: "coffee",
-}]);
-
-const cashProjection = {
-  projection_id: "projection-1",
-  occurred_at: "2026-09-24T10:30:00+08:00",
-  account: cashAccount,
-  counterparty: "咖啡店",
-  category: projectionCategory,
-  note: "拿铁",
-  amount: "-28.50",
-  currency: "CNY",
-  economic_type: "expense",
-  member_count: 1,
-  accepted_relation_summary: [],
-  source_types: [],
-  record_id: "record-1",
-  transaction_id: "record-1",
-  visible: true,
-};
-
-const cashRecord = {
-  id: "record-1",
-  occurred_at: "2026-09-24T10:30:00+08:00",
-  amount: "28.50",
-  currency: "CNY",
-  counterparty: "咖啡店",
-  counterparty_account: "",
-  note: "拿铁",
-  category: projectionCategory,
-  category_id: "coffee",
-  record_type: "consumption",
-  record_subtype: "not_applicable",
-  account_name: "日常账户",
-  account_id: 1,
-  account_type: "cash",
-};
-
 const investmentEvent = {
-  event_id: "event-1",
+  event_id: "fixture:order:01/02",
+  source_type: "fixture",
   occurred_at: "2026-09-24T10:30:00+08:00",
   account: investmentAccount,
   record_type: "trade",
-  record_subtype: "buy",
+  record_subtype: "security",
   currency: "USD",
   note: "买入苹果",
   from_asset: { ticker: "USD", amount: "220" },
   to_asset: { ticker: "AAPL", amount: "2" },
   commission: { amount: "1", asset: "USD" },
-  record_id: "investment-record-1",
+  record_id: "order:01/02",
   relations: [],
+};
+
+const secondInvestmentEvent = {
+  ...investmentEvent,
+  event_id: "ledger:2",
+  source_type: null,
+  record_id: "",
+  note: "第二条投资事件",
 };
 
 const portfolio = {
@@ -463,14 +350,6 @@ const portfolio = {
   period_profit_rate: "0.04",
 };
 
-const workspaceMembers = (name: string) => ({
-  workspace: { id: "workspace-1", name },
-  members: [
-    { user_id: "owner-id", email: "owner@example.com", role: "admin", is_self: true },
-    { user_id: "member-id", email: "member@example.com", role: "editor", is_self: false },
-  ],
-});
-
 export async function installComposeApiFixtures(
   page: Page,
   options: FixtureOptions = {},
@@ -478,22 +357,37 @@ export async function installComposeApiFixtures(
   const initialSession = options.initialSession === undefined ? activeSession : options.initialSession;
   const seedToken = options.seedToken ?? initialSession !== null;
   const calls: ComposeApiFixtures["calls"] = [];
-  const writes: Array<Record<string, unknown>> = [];
-  const classificationWrites: Array<Record<string, unknown>> = [];
-  const projectionDeletes: Array<Record<string, unknown>> = [];
-  let cashPageRequests = 0;
-  let cashAppendFailuresRemaining = 0;
   let categoryRevision = 2;
-  const cashProjectionPageIds: string[][] = [];
   const state = {
     session: initialSession,
     categoryItems: categoryItems.map((item) => ({ ...item })),
     workspaceName: initialSession?.workspaces.find((item) => item.id === initialSession.active_workspace_id)?.name ?? "家庭账本",
-    cashProjectionPageIds,
-    recordWrites: writes,
-    classificationWrites,
-    projectionDeletes,
   };
+
+  function catalogItem(item: FixtureCategory) {
+    const ancestors: Array<{ id: string; name: string }> = [];
+    let parent = item.parent_id;
+    while (parent !== null) {
+      const row = state.categoryItems.find(category => category.id === parent);
+      if (!row || ancestors.length >= state.categoryItems.length) throw new Error("Invalid category hierarchy");
+      ancestors.unshift({ id: row.id, name: row.name });
+      parent = row.parent_id;
+    }
+    return { ...item, ancestors, depth: ancestors.length + 1, revision: categoryRevision };
+  }
+
+  function directoryItem(item: FixtureCategory) {
+    const { ancestors, ...category } = catalogItem(item);
+    return { ...category, path: [...ancestors.map(row => row.name), item.name] };
+  }
+
+  let members = [
+    { user_id: "owner-id", email: "owner@example.com", role: "admin", is_self: true, created_at: "2026-12-01T12:00:00" },
+    { user_id: "member-id", email: "member@example.com", role: "editor", is_self: false, created_at: "2026-12-01T12:00:01" },
+  ];
+  const workspaceMembers = () => ({
+    workspace: { id: "workspace-1", name: state.workspaceName }, members,
+  });
 
   await page.addInitScript((hasToken) => {
     if (hasToken) window.localStorage.setItem("finance-tracker:session-token", "compose-e2e-token");
@@ -511,10 +405,6 @@ export async function installComposeApiFixtures(
     if (pathname === "/api/v1/ledger/version" && method === "GET") {
       return json({ ledger_seq: "0" });
     }
-    if (pathname === "/api/v1/ledger/snapshot" && method === "GET") {
-      const workspaceId = searchParams.get("workspace_id") ?? state.session?.active_workspace_id ?? "workspace-1";
-      return json({ ...(options.snapshot ?? defaultSnapshot), workspace_id: workspaceId });
-    }
     if (pathname === "/api/v1/auth/session" && method === "GET") {
       return state.session ? json(state.session) : json({ error: { code: "authentication_required" } }, 401);
     }
@@ -526,17 +416,32 @@ export async function installComposeApiFixtures(
       if (options.loginError) return json({ error: { code: "invalid_credentials" } }, 401);
       const session = options.loginSession ?? activeSession;
       state.session = session;
-      return json({ access_token: "compose-e2e-token", ...session });
+      return json({ token: "compose-e2e-token", ...session });
     }
     if (pathname === "/api/v1/auth/workspaces" && method === "POST") {
       const workspaceName = String(JSON.parse(body ?? "{}").name ?? "新工作区");
       state.workspaceName = workspaceName;
       state.session = {
-        user: { email: "owner@example.com" },
+        user: { id: "user-1", email: "owner@example.com" },
         active_workspace_id: "workspace-created",
         workspaces: [{ id: "workspace-created", name: workspaceName, role: "admin" }],
       };
-      return json(state.session);
+      return json({ ...state.session, ...state.session.workspaces[0] });
+    }
+    if (state.session?.active_workspace_id &&
+        request.headers()["x-ft-workspace-id"] === state.session.active_workspace_id) {
+      if (pathname === "/api/v1/cash-ledger/catalog" && method === "GET") {
+        return json({ accounts: options.cashAccounts ?? [], categories: { revision: categoryRevision, items: state.categoryItems.map(catalogItem) }, options: { record_types: [], relation_types: [] } });
+      }
+      if (pathname === "/api/v1/cash-ledger/page" && method === "POST") {
+        const { limit, start_index } = JSON.parse(body ?? "{}");
+        return json({
+          projection_version: 0, items: [], next_cursor: null, page_size: limit, filters: {},
+          filter_options: { categories: [], currencies: [], economic_types: [] },
+          monthly_summaries: [], pending_item_count: 0, month_positions: [],
+          start_index: start_index ?? null, total_count: 0, items_before: 0, items_after: 0, snapshot: "empty-workspace",
+        });
+      }
     }
     if (pathname.endsWith("/select") && method === "POST") {
       const workspaceId = pathname.split("/").at(-2) ?? "workspace-1";
@@ -561,17 +466,20 @@ export async function installComposeApiFixtures(
       };
       return json(state.session);
     }
-    if ((pathname === "/api/v1/auth/workspace" || pathname === "/api/v1/auth/members") && method === "GET") return json(workspaceMembers(state.workspaceName));
+    if (pathname === "/api/v1/auth/members" && method === "GET") return json(workspaceMembers());
     if (pathname === "/api/v1/auth/workspace" && method === "PUT") {
       state.workspaceName = String(JSON.parse(body ?? "{}").name ?? state.workspaceName);
-      if (state.session) state.session = { ...state.session, workspaces: state.session.workspaces.map((item) => ({ ...item, name: state.workspaceName })) };
-      return json(state.session ?? activeSession);
+      const session = state.session ?? activeSession;
+      state.session = { ...session, workspaces: session.workspaces.map((item) =>
+        item.id === session.active_workspace_id ? { ...item, name: state.workspaceName } : item) };
+      return json({ ...state.session, id: session.active_workspace_id, name: state.workspaceName });
     }
     if (pathname === "/api/v1/auth/workspace" && method === "DELETE") {
+      const deleted = state.session?.active_workspace_id;
       state.session = noWorkspaceSession;
-      return json(noWorkspaceSession);
+      return json({ ...noWorkspaceSession, deleted });
     }
-    if (pathname === "/api/v1/auth/invitations" && method === "POST") return json({ token: "invite-e2e-token", role: JSON.parse(body ?? "{}").role, expires_in_days: 7 });
+    if (pathname === "/api/v1/auth/invitations" && method === "POST") return json({ id: "i", expires_at: "2027-01-01T00:00:00Z", token: "invite-e2e-token", role: JSON.parse(body ?? "{}").role, expires_in_days: 7 });
     if (/^\/api\/v1\/auth\/invitations\/[^/]+$/.test(pathname) && method === "GET") {
       return json({ workspace: { name: "共享账本" }, role: "editor", valid: true });
     }
@@ -579,227 +487,69 @@ export async function installComposeApiFixtures(
       state.session = activeSession;
       return json(activeSession);
     }
-    if (/^\/api\/v1\/auth\/members\/[^/]+$/.test(pathname) && method === "PUT") return json(workspaceMembers(state.workspaceName));
-    if (/^\/api\/v1\/auth\/members\/[^/]+$/.test(pathname) && method === "DELETE") return json({ ok: true });
+    if (/^\/api\/v1\/auth\/members\/[^/]+$/.test(pathname)) {
+      const userId = decodeURIComponent(pathname.split("/").pop()!);
+      if (method === "PUT") {
+        const role = JSON.parse(body ?? "{}").role;
+        members = members.map(member => member.user_id === userId ? { ...member, role } : member);
+        return json({ ...workspaceMembers(), user_id: userId, role });
+      }
+      if (method === "DELETE") {
+        members = members.filter(member => member.user_id !== userId);
+        return json({ ok: true, removed: userId });
+      }
+    }
 
     if (pathname === "/api/v1/accounts" && method === "GET") {
       return json({ items: searchParams.get("view") === "investment" ? [investmentAccount] : [cashAccount] });
     }
-    if (pathname === "/api/v1/cash-ledger/options" && method === "GET") {
-      return json({
-        record_types: [
-          { value: "consumption", label: "支出", subtypes: [{ value: "not_applicable", label: "普通支出" }] },
-          { value: "income", label: "收入", subtypes: [] },
-        ],
-        relation_types: [
-          { value: "payment_mirror", label: "同笔支付" },
-          { value: "refund_offset", label: "退款冲销" },
-        ],
-      });
-    }
-    if (pathname === "/api/v1/cash-categories" && method === "GET") return json({ revision: categoryRevision, items: state.categoryItems });
+    if (pathname === "/api/v1/cash-categories" && method === "GET") return json({ revision: categoryRevision, items: state.categoryItems.map(directoryItem) });
     if (pathname === "/api/v1/cash-categories" && method === "POST") {
       const values = JSON.parse(body ?? "{}");
-      const parent = state.categoryItems.find((item) => item.id === values.parent_id);
       const item = {
         id: "category-created",
         parent_id: values.parent_id ?? null,
         name: values.name,
-        description: values.description,
-        path: parent ? [...((parent.path as string[]) ?? []), String(values.name)] : [String(values.name)],
-        depth: parent ? Number(parent.depth) + 1 : 1,
+        description: values.description ?? null,
         sort_order: 2,
-        revision: ++categoryRevision,
+        revision: 1,
       };
+      categoryRevision++;
       state.categoryItems = [...state.categoryItems, item];
-      return json(item);
+      return json(directoryItem(item));
     }
     if (/^\/api\/v1\/cash-categories\/[^/]+\/deletion-impact$/.test(pathname) && method === "GET") {
-      return json({ category_id: pathname.split("/").at(-2), revision: 3, category_revision: 2, child_count: 0, direct_usage_count: 0 });
+      const id = pathname.split("/").at(-2);
+      const item = state.categoryItems.find(category => category.id === id);
+      if (!item) return json({ error: { code: "not_found" } }, 404);
+      return json({
+        category_id: id, revision: categoryRevision, category_revision: item.revision,
+        child_count: state.categoryItems.filter(category => category.parent_id === id).length, direct_usage_count: 0,
+      });
     }
     if (/^\/api\/v1\/cash-categories\/[^/]+$/.test(pathname) && method === "PATCH") {
       const values = JSON.parse(body ?? "{}");
       const id = pathname.split("/").at(-1);
       const previous = state.categoryItems.find((item) => item.id === id);
-      const item = { ...previous, ...values, id, revision: ++categoryRevision };
+      if (!previous) return json({ error: { code: "not_found" } }, 404);
+      categoryRevision++;
+      const item = { ...previous, ...values, id, revision: previous.revision + 1 };
       state.categoryItems = state.categoryItems.map((category) => category.id === id ? item : category);
-      const pathFor = (category: Record<string, unknown>): string[] => {
-        const parent = state.categoryItems.find((candidate) => candidate.id === category.parent_id);
-        return [...(parent ? pathFor(parent) : []), String(category.name)];
-      };
-      state.categoryItems = state.categoryItems.map((category) => {
-        const path = pathFor(category);
-        return { ...category, path, depth: path.length };
-      });
-      return json(state.categoryItems.find((category) => category.id === id));
+      return json(directoryItem(item));
     }
-    if (/^\/api\/v1\/cash-categories\/[^/]+\/reorder$/.test(pathname) && method === "POST") return json({});
-    if (/^\/api\/v1\/cash-categories\/[^/]+$/.test(pathname) && method === "DELETE") {
-      return json({ category_id: pathname.split("/").at(-1), cleared_transaction_count: 0, revision: 4 });
-    }
-
-    if (pathname === "/api/v1/cash-projections" && method === "GET") {
-      cashPageRequests++;
-      if (cashPageRequests <= (options.cashPageFailures ?? 0)) {
-        return json({ error: { code: "temporarily_unavailable" } }, 503);
-      }
-      const startIndex = Math.max(0, Number(searchParams.get("start_index") ?? "0"));
-      const pageSize = Math.max(1, Number(searchParams.get("limit") ?? "20"));
-      const versionedPage = searchParams.has("projection_version");
-      if (options.cashPaginatedPageCount) {
-        if (startIndex === 0) cashAppendFailuresRemaining = options.cashAppendFailures ?? 0;
-        if (startIndex > 0 && cashAppendFailuresRemaining > 0) {
-          cashAppendFailuresRemaining--;
-          return json({ error: { code: "temporarily_unavailable" } }, 503);
-        }
-        const economicType = searchParams.get("economic_type") === "income" ? "income" : "expense";
-        const totalCount = options.cashPageEmpty ? 0 : options.cashPaginatedPageCount * 24;
-        const items = Array.from({ length: Math.min(pageSize, Math.max(0, totalCount - startIndex)) }, (_, offset) => {
-          const absoluteIndex = startIndex + offset;
-          const pageNumber = Math.floor(absoluteIndex / 24) + 1;
-          const index = absoluteIndex % 24;
-          return {
-          ...cashProjection,
-          projection_id: `cash-scroll-${pageNumber}-${index + 1}`,
-          occurred_at: options.cashCrossMonthBoundary && pageNumber === 1
-            ? index === 0
-              ? "2026-10-24T10:30:00+08:00"
-              : `2026-09-${String(24 - index).padStart(2, "0")}T10:30:00+08:00`
-            : options.cashCrossMonthBoundary && pageNumber > 1
-              ? `2026-09-${String(24 - index).padStart(2, "0")}T10:30:00+08:00`
-              : `2026-09-${String(24 - index).padStart(2, "0")}T10:30:00+08:00`,
-          counterparty: `第${pageNumber}页流水${String(index + 1).padStart(2, "0")}`,
-          amount: economicType === "income" ? "28.50" : "-28.50",
-          economic_type: economicType,
-          };
-        });
-        cashProjectionPageIds.push(items.map((item) => item.projection_id));
-        if (startIndex > 0 && options.cashPageDelayMs) {
-          await new Promise((resolve) => setTimeout(resolve, options.cashPageDelayMs));
-        }
-        const monthPositions = options.cashPageEmpty || versionedPage
-          ? []
-          : options.cashCrossMonthBoundary
-            ? [{ month: "2026-10", start_index: 0, end_index: 1 }, { month: "2026-09", start_index: 1, end_index: totalCount }]
-            : [{ month: "2026-09", start_index: 0, end_index: totalCount }];
-        return json({
-          projection_version: 1,
-          items: options.cashPageEmpty ? [] : items,
-          next_cursor: null,
-          page_size: pageSize,
-          start_index: startIndex,
-          total_count: totalCount,
-          items_before: startIndex,
-          items_after: Math.max(0, totalCount - startIndex - items.length),
-          month_positions: monthPositions,
-          filter_options: {
-            categories: [projectionCategory],
-            currencies: ["CNY"],
-            economic_types: [
-              { economic_type: "expense", business_labels: [] },
-              { economic_type: "income", business_labels: [] },
-              { economic_type: "internal_transfer", business_labels: options.cashBusinessLabels ?? [] },
-            ],
-          },
-          monthly_summaries: options.cashPageEmpty
-            ? []
-            : options.cashCrossMonthBoundary
-              ? ["2026-10", "2026-09"].map((month) => ({
-                month,
-                currencies: [{ currency: "CNY", income: economicType === "income" ? "28.50" : "0", expense: economicType === "expense" ? "28.50" : "0" }],
-              }))
-              : [{
-                month: "2026-09",
-                currencies: [{ currency: "CNY", income: economicType === "income" ? "28.50" : "0", expense: economicType === "expense" ? "28.50" : "0" }],
-              }],
-        });
-      }
-      const totalItems = options.cashPageEmpty ? [] : [{ ...cashProjection, ...options.cashProjectionOverrides }];
-      const items = totalItems.slice(startIndex, startIndex + pageSize);
-      return json({
-        projection_version: 1,
-        items,
-        next_cursor: null,
-        page_size: pageSize,
-        start_index: startIndex,
-        total_count: totalItems.length,
-        items_before: startIndex,
-        items_after: Math.max(0, totalItems.length - startIndex - items.length),
-        month_positions: versionedPage || totalItems.length === 0
-          ? []
-          : [{ month: "2026-09", start_index: 0, end_index: totalItems.length }],
-        filter_options: {
-          categories: [projectionCategory],
-          currencies: ["CNY"],
-          economic_types: (options.cashEconomicTypes ?? ["expense", "internal_transfer"]).map((economic_type) => ({
-            economic_type,
-            business_labels: economic_type === "internal_transfer" ? options.cashBusinessLabels ?? [] : [],
-          })),
-        },
-        monthly_summaries: options.cashPageEmpty ? [] : [{ month: "2026-09", currencies: options.cashSummaryCurrencies ?? [{ currency: "CNY", income: "0", expense: "28.50" }] }],
-      });
-    }
-    if (pathname === "/api/v1/cash-projections/categories" && method === "PUT") {
-      const values = JSON.parse(body ?? "{}") as Record<string, unknown>;
-      classificationWrites.push(values);
-      return json({
-        projection_version: 1,
-        projection_count: Array.isArray(values.projection_ids) ? values.projection_ids.length : 0,
-        updated_transaction_count: Array.isArray(values.projection_ids) ? values.projection_ids.length : 0,
-        category_id: values.category_id ?? null,
-      });
-    }
-    if (pathname === "/api/v1/cash-projections/delete-impact" && method === "POST") {
-      return json({ projection_count: 1, transaction_count: 1, relation_group_count: 0 });
-    }
-    if (pathname === "/api/v1/cash-projections" && method === "DELETE") {
-      const values = JSON.parse(body ?? "{}") as Record<string, unknown>;
-      projectionDeletes.push(values);
-      return json({ projection_count: 1, transaction_count: 1, relation_group_count: 0, deleted: true, projection_version: 2 });
-    }
-    if (pathname === "/api/v1/cash-records" && method === "POST") {
-      const values = JSON.parse(body ?? "{}");
-      writes.push(values);
-      return json({ record: { ...cashRecord, ...values, id: "record-created" } });
-    }
-    if (["/api/v1/cash-records/commands", "/api/v1/cashflow/transfer/commands"].includes(pathname) && method === "POST") {
-      writes.push(JSON.parse(body ?? "{}"));
-      return json({
-        receipt_id: "00000000-0000-4000-8000-000000000001", committed: true,
-        operation_kind: pathname.includes("transfer") ? "cash_create_transfer" : "cash_create_manual",
-        ledger_seq: "0", created_at: "2026-11-19T00:00:00Z",
-      }, 201);
-    }
-    if (pathname === "/api/v1/cash-records/record-1" && method === "GET") {
-      return json({ transaction_id: "record-1", state: "posted", row_revision: 1, record_origin: "import",
-        confirmation_status: "confirmed", fields: cashRecord, editable_fields: [], issues: [], relations: [],
-        entry: { entry_id: "entry-1", revision: 1, fields: { note: cashRecord.note, counterparty: cashRecord.counterparty,
-          category_id: cashRecord.category_id, counterparty_account: "", counterparty_account_attrs: [] },
-          manual_fields: [], editable_fields: ["note", "counterparty", "category_id", "counterparty_account", "counterparty_account_attrs"],
-          supports_transfer_edit: false, original_note: "账单原始备注", original_note_token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } });
-    }
-    if (pathname === "/api/v1/evidence/cash-projections/projection-1" && method === "GET") {
-      return json({
-        projection_version: 1,
-        projection: cashProjection,
-        root_record: { ...cashRecord, id: String(cashRecord.id) },
-        members: [],
-        accepted_relations: [],
-        inactive_relation_hints: [],
-        refund_timeline: [],
-      });
-    }
-
     if (pathname === "/api/v1/investment-portfolio" && method === "GET") return json(portfolio);
     if (pathname === "/api/v1/investment-portfolio/stream" && method === "GET") return route.fulfill({ status: 204 });
     if (pathname === "/api/v1/investment-portfolio/refresh" && method === "POST") return json({ ok: true });
     if (pathname === "/api/v1/investment-events" && method === "GET") {
       const isSecondPage = searchParams.get("cursor") === "event-page-2";
-      const event = { ...investmentEvent, event_id: isSecondPage ? "event-2" : investmentEvent.event_id, note: isSecondPage ? "第二条投资事件" : investmentEvent.note };
+      const event = isSecondPage ? secondInvestmentEvent : investmentEvent;
       return json({ data_version: 1, items: [event], next_cursor: isSecondPage ? null : "event-page-2", page_size: 1, filters: {} });
     }
     if (/^\/api\/v1\/evidence\/investment-events\/[^/]+$/.test(pathname) && method === "GET") {
-      return json({ data_version: 1, event: investmentEvent, source_snapshot: {}, relations: [] });
+      const id = decodeURIComponent(pathname.slice(pathname.lastIndexOf("/") + 1));
+      const event = [investmentEvent, secondInvestmentEvent].find(row => row.event_id === id);
+      if (!event) return json({ error: { code: "not_found" } }, 404);
+      return json({ data_version: 1, event, source_snapshot: {}, relations: [] });
     }
 
     return json({ error: { code: "not_found" } }, 404);

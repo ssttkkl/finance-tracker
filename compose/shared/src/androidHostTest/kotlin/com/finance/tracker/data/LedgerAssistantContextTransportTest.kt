@@ -19,6 +19,44 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class LedgerAssistantContextTransportTest {
+    private val tokenStore = object : TokenStore {
+        override suspend fun get(): String? = null
+        override suspend fun set(value: String) = Unit
+        override suspend fun clear() = Unit
+    }
+
+    @Test
+    fun unsupportedOrMissingPolicyNeverSendsHistory() = runTest {
+        for (body in listOf(
+            null,
+            """{"version":1,"maxHistoryBytes":491520,"skillCapability":"assistant-skills-v2"}""",
+            """{"version":1,"maxHistoryBytes":491520}""",
+            """{"version":1,"skillCapability":"assistant-skills-v3"}""",
+            """{"maxHistoryBytes":491520,"skillCapability":"assistant-skills-v3"}""",
+        )) {
+            val methods = mutableListOf<HttpMethod>()
+            val engine = MockEngine { request ->
+                methods += request.method
+                if (body == null) respond("{}", io.ktor.http.HttpStatusCode.NotFound)
+                else respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+            val api = FinanceApiClient({ "https://fixture.example.invalid" }, tokenStore, engine)
+            try {
+                val credentials = ApiCredentialSnapshot("fixture-token", "https://fixture.example.invalid")
+                val scoped = api.boundTo(credentials, "workspace-1")
+                val executor = LedgerAssistantPromptExecutor(
+                    scoped, credentials, scoped.requireCurrentRequest, conversationContext = LedgerAssistantContext(),
+                ) {}
+                kotlin.test.assertFails {
+                    runLedgerAssistantAgent(executor, "chat", null, LedgerAssistantContinuation("private")) { _, _, _ ->
+                        error("No tools expected")
+                    }
+                }
+                assertEquals(listOf(HttpMethod.Get), methods)
+            } finally { api.close() }
+        }
+    }
+
     @Test
     fun scopedCompactionAndOverflowRetryDoNotReplayTheCompletedTool() = runTest {
         val steps = mutableListOf<String>()
@@ -29,10 +67,11 @@ class LedgerAssistantContextTransportTest {
             assertEquals("Bearer fixture-token", request.headers[HttpHeaders.Authorization])
             if (request.method == HttpMethod.Get) {
                 steps += "policy"
-                return@MockEngine respond("""{"version":1,"maxHistoryBytes":491520}""", headers = json)
+                return@MockEngine respond("""{"version":1,"maxHistoryBytes":491520,"skillCapability":"assistant-skills-v3"}""", headers = json)
             }
             val body = Json.parseToJsonElement((request.body as TextContent).text).jsonObject
             assertEquals(JsonPrimitive(1), body["context_version"])
+            assertEquals(JsonPrimitive("assistant-skills-v3"), body.getValue("capabilities").jsonArray.single())
             val history = body.getValue("messages").jsonArray
             if (body["purpose"] == JsonPrimitive("compaction")) {
                 steps += "compaction"
@@ -44,7 +83,7 @@ class LedgerAssistantContextTransportTest {
             when (++normalRequests) {
                 1 -> respond("""{"role":"assistant","content":"${"Previous answer. ".repeat(100)}"}""", headers = json)
                 2 -> respond(
-                    """{"role":"assistant","tool_calls":[{"id":"read-once","type":"function","function":{"name":"list_accounts","arguments":"{}"}}]}""",
+                    """{"role":"assistant","tool_calls":[{"id":"read-once","type":"function","function":{"name":"read_skill","arguments":"{\"skill_id\":\"ft-api\"}"}}]}""",
                     headers = json,
                 )
                 3 -> {
@@ -63,29 +102,24 @@ class LedgerAssistantContextTransportTest {
                 else -> error("Unexpected additional model request")
             }
         }
-        val tokenStore = object : TokenStore {
-            override suspend fun get(): String? = null
-            override suspend fun set(value: String) = Unit
-            override suspend fun clear() = Unit
-        }
         val api = FinanceApiClient({ "https://fixture.example.invalid" }, tokenStore, engine)
         try {
             val credentials = ApiCredentialSnapshot("fixture-token", "https://fixture.example.invalid")
             val scoped = api.boundTo(credentials, "workspace-1")
             fun executor() = LedgerAssistantPromptExecutor(
-                scoped, credentials, scoped.requireCurrentRequest, skillsAvailable = true,
+                scoped, credentials, scoped.requireCurrentRequest,
                 conversationContext = LedgerAssistantContext(),
             ) { }
-            val earlier = runLedgerAssistantAgent(executor(), "device-chat", null, LedgerAssistantContinuation("Earlier question")) { _, _ ->
+            val earlier = runLedgerAssistantAgent(executor(), "device-chat", null, LedgerAssistantContinuation("Earlier question")) { _, _, _ ->
                 error("No tool expected in the earlier round")
             }
             var reads = 0
             val current = runLedgerAssistantAgent(
                 executor(), "device-chat", earlier.checkpoint, LedgerAssistantContinuation("Current question"),
-            ) { tool, _ ->
-                assertEquals("list_accounts", tool)
+            ) { _, tool, _ ->
+                assertEquals("read_skill", tool)
                 reads++
-                buildJsonObject { put("count", 1) }
+                LedgerAssistantSkillOutcome(buildJsonObject { put("skill_id", "ft-api") })
             }
             assertEquals(1, reads)
             assertEquals("Finished", current.messages.last().reply)

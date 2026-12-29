@@ -1,5 +1,7 @@
 package com.finance.tracker.presentation
 
+import com.finance.tracker.core.AssistantMarkdownImages
+import com.finance.tracker.core.assistantMarkdownWebUrl
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
@@ -14,13 +16,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
-import coil3.ImageLoader
 import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
-import coil3.network.ktor3.KtorNetworkFetcherFactory
 import coil3.request.ImageRequest
-import coil3.serviceLoaderEnabled
-import coil3.svg.SvgDecoder
 import com.mikepenz.markdown.coil3.Coil3ImageTransformerImpl
 import com.mikepenz.markdown.compose.LocalMarkdownA11yLabels
 import com.mikepenz.markdown.compose.components.markdownComponents
@@ -37,41 +35,13 @@ import com.mikepenz.markdown.model.MarkdownA11yLabels
 import com.mikepenz.markdown.model.markdownExtendedSpans
 import dev.snipme.highlights.Highlights
 import dev.snipme.highlights.model.SyntaxThemes
-import io.ktor.client.HttpClient
-import io.ktor.http.URLProtocol
-import io.ktor.http.Url
-
-internal fun assistantMarkdownWebUrl(value: String, httpsOnly: Boolean): Boolean {
-    if (value.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return false
-    val authority = value.substringAfter("://", "").takeWhile { it !in "/?#" }
-    if (authority.isEmpty()) return false
-    val scheme = value.substringBefore("://").lowercase()
-    if (scheme != "https" && (httpsOnly || scheme != "http")) return false
-    val url = runCatching { Url(value) }.getOrNull() ?: return false
-    return url.host.isNotBlank() && url.user == null && url.password == null &&
-        (url.protocol == URLProtocol.HTTPS || (!httpsOnly && url.protocol == URLProtocol.HTTP))
-}
 
 @Composable
 internal fun rememberAssistantMarkdownImages(): ImageTransformer {
     val context = LocalPlatformContext.current
-    val client = remember { HttpClient { followRedirects = false } }
-    val loader = remember(context, client) {
-        ImageLoader.Builder(context)
-            .serviceLoaderEnabled(false)
-            .diskCache(null)
-            .components {
-                add(KtorNetworkFetcherFactory(httpClient = client))
-                add(SvgDecoder.Factory())
-            }
-            .build()
-    }
-    DisposableEffect(loader, client) {
-        onDispose {
-            loader.shutdown()
-            client.close()
-        }
-    }
+    val images = remember(context) { AssistantMarkdownImages(context) }
+    DisposableEffect(images) { onDispose { images.close() } }
+    val loader = images.loader
     return remember(context, loader) {
         object : ImageTransformer by Coil3ImageTransformerImpl {
             @Composable

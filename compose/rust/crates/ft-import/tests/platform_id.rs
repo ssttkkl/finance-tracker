@@ -1,0 +1,268 @@
+use ft_import::{csv_source, xlsx_source};
+use rust_xlsxwriter::Workbook;
+
+fn sheet(cells: &[&str]) -> Vec<u8> {
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    for (row, line) in cells.iter().enumerate() {
+        for (col, value) in line.split(',').enumerate() {
+            sheet.write_string(row as u32, col as u16, value).unwrap();
+        }
+    }
+    book.save_to_buffer().unwrap()
+}
+
+const ALIPAY: &str = "交易时间,交易分类,商品说明,金额,交易订单号,商家订单号";
+const WECHAT: &str = "交易时间,交易类型,商品,金额(元),交易单号,商户单号";
+const VALID: &str = "2025-04-03 00:01:02,消费,咖啡,20,P1,M1";
+
+#[test]
+fn compact_date_error_is_reported_in_processing() {
+    for stamp in [
+        "20230229",
+        "20230229150201",
+        "20240229120060",
+        "00000101000000",
+        "00010101000000",
+    ] {
+        let invalid = format!("{stamp},消费,午饭,33,P2,M2");
+        for doc in [
+            csv_source::parse(&[ALIPAY, VALID, &invalid].join("\n")).unwrap(),
+            xlsx_source::parse_xlsx(&sheet(&[ALIPAY, VALID, &invalid])).unwrap(),
+        ] {
+            assert_eq!(doc.rows.len(), 2);
+            assert_eq!(doc.rows[1].skip_reason(), Some("import_row_time_invalid"));
+            let time = &doc.rows[1].occurred_at;
+            assert!(ft_core::LedgerTime::local_wall_clock_to_utc(time).is_none());
+        }
+    }
+}
+
+#[test]
+fn merchant_or_similarly_named_column_cannot_supply_platform_identity() {
+    for (header, key) in [(ALIPAY, "交易订单号"), (WECHAT, "交易单号")] {
+        for wrong in ["原始编号", "其他交易单号", "交易订单号说明"] {
+            let invalid = header.replace(key, wrong);
+            assert!(
+                csv_source::parse(&format!("{invalid}\n{VALID}")).is_err(),
+                "{invalid}"
+            );
+            assert!(
+                xlsx_source::parse_xlsx(&sheet(&[&invalid, VALID])).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_second_id_only_skips_that_row() {
+    for header in [ALIPAY, WECHAT] {
+        let header = &format!("{header},收/支");
+        let valid = &format!("{VALID},支出");
+        for id in [
+            "",
+            "  ",
+            " / ",
+            "-",
+            "--",
+            "\u{1c}--\u{1f}",
+            &"界".repeat(513),
+        ] {
+            for row in [
+                valid.replace("P1", id),
+                valid.replace("P1", id).replace(",20,", ",unknown,"),
+            ] {
+                let text = format!("{header}\n{valid}\n{row}");
+                for doc in [
+                    csv_source::parse(&text).unwrap(),
+                    xlsx_source::parse_xlsx(&sheet(&[header, valid, &row])).unwrap(),
+                ] {
+                    assert_eq!(doc.rows[0].skip_reason(), None);
+                    assert_eq!(doc.rows[1].skip_reason(), Some("provider_id_invalid"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_platform_column_preserves_original_text_and_unicode_limit() {
+    for (header, key) in [(ALIPAY, "交易订单号"), (WECHAT, "交易单号")] {
+        let value = "单".repeat(512);
+        let header = header.replace(key, &format!("旧{key},{key}"));
+        let row = VALID.replace("P1", &format!("other, {value} "));
+        let parsed = csv_source::parse(&format!("{header}\n\n{row}")).unwrap();
+        assert_eq!(parsed.rows[0].provider_id, value);
+        assert!(parsed.rows[0]
+            .original
+            .json()
+            .unwrap()
+            .contains(&format!(" {value} ")));
+        let parsed = xlsx_source::parse_xlsx(&sheet(&[&header, "", &row])).unwrap();
+        assert_eq!(parsed.rows[0].provider_id, value);
+    }
+}
+
+#[test]
+fn another_platforms_order_column_cannot_switch_the_source() {
+    for (header, order, wrong) in [
+        (WECHAT, "交易单号", "交易订单号"),
+        (ALIPAY, "交易订单号", "交易单号"),
+    ] {
+        for (h, row) in [
+            (header.replace(order, wrong), VALID.to_owned()),
+            (
+                header.replace(order, &format!("{order},{wrong}")),
+                VALID.replace("P1", ",other"),
+            ),
+        ] {
+            assert!(csv_source::parse(&format!("{h}\n{row}")).is_err(), "{h}");
+            assert!(xlsx_source::parse_xlsx(&sheet(&[&h, &row])).is_err(), "{h}");
+        }
+    }
+}
+
+#[test]
+fn unpaid_order_must_still_provide_valid_platform_id() {
+    let header = format!("{ALIPAY},交易状态,收/支");
+    let row = format!("{},交易关闭,不计收支", VALID.replace("P1", "-"));
+    for doc in [
+        csv_source::parse(&format!("{header}\n{row}")).unwrap(),
+        xlsx_source::parse_xlsx(&sheet(&[&header, &row])).unwrap(),
+    ] {
+        assert_eq!(doc.rows[0].skip_reason(), Some("provider_id_invalid"));
+    }
+}
+
+#[test]
+fn invalid_rows_never_supply_accounts_or_replace_valid_rows() {
+    let lines = [
+        "入账日期,交易卡号,收支,交易币种,交易金额,入账金额,入账币种",
+        "20250101,0000000000000101,,人民币,70.07,10.01,USD",
+        "20250101,0000000000000101,贷,人民币,70.07,-10.01,USD",
+        "20250101,0000000000000101,借贷,人民币,70.07,10.01,USD",
+        "20250101,0000000000000101,借,人民币,70.07,?,USD",
+        "20250101,0000000000000102,借,人民币,70.07,10.01,USD",
+    ];
+    let extra = csv_source::parse(&format!("{}\n{},多余", lines[0], lines[5])).unwrap();
+    assert_eq!(extra.rows[0].skip_reason(), Some("row_invalid"));
+    for doc in [
+        csv_source::parse(&lines.join("\n")).unwrap(),
+        xlsx_source::parse_xlsx(&sheet(&lines)).unwrap(),
+    ] {
+        let reasons: Vec<_> = doc.rows.iter().map(|r| r.skip_reason()).collect();
+        assert_eq!(
+            reasons,
+            [
+                Some("direction_unrecognized"),
+                Some("direction_conflict"),
+                Some("direction_unrecognized"),
+                Some("amount_invalid"),
+                None
+            ]
+        );
+        let scan = ft_import::funding::scan(&[doc]).unwrap();
+        assert_eq!(scan.groups.len(), 1);
+        assert_eq!(scan.lines.iter().filter(|l| !l.parts.is_empty()).count(), 1);
+    }
+}
+
+#[test]
+fn invalid_cells_are_not_repaired_into_other_transactions() {
+    for header in [WECHAT, ALIPAY] {
+        let mut rows = vec![format!("{header},收/支"), format!("{VALID},支出")];
+        for (from, to) in [
+            ("00:01:02", "xx:30:00"),
+            ("00:01:02", "10:30:00:99"),
+            ("00:01:02", "10:30:00x"),
+            (",20,", ",1$2,"),
+            (",20,", ",1 2,"),
+            ("支出", "未知"),
+            ("支出", "借贷"),
+            ("支出", ""),
+        ] {
+            rows.push(rows[1].replace(from, to));
+        }
+        let doc = csv_source::parse(&rows.join("\n")).unwrap();
+        assert!(doc.rows[0].issue.is_none());
+        assert!(doc.rows[1..].iter().all(|r| r.issue.is_some()));
+    }
+    assert_eq!(ft_import::parse_amount("1,2"), None);
+}
+
+#[test]
+fn pdf_print_time_is_not_an_invalid_row() {
+    let text = "中国工商银行交易卡号交易场所\
+        2025-01-0110:00:010000000000000101借人民币70.07美元10.01-10.01消费测试甲\
+        打印时间：2025-01-0412:00:00";
+    let doc = ft_import::pdf_source::parse_pages(std::iter::once(Ok(text.into()))).unwrap();
+    assert_eq!(doc.rows.len(), 1);
+}
+
+#[test]
+fn no_channel_or_multiple_channels_never_select_the_first_parser() {
+    for header in [
+        "无来源",
+        &format!("{ALIPAY},交易单号"),
+        &format!("{WECHAT},序号,交易日期,交易金额,账户余额,对方账号与户名"),
+    ] {
+        for result in [
+            csv_source::parse(header),
+            xlsx_source::parse_xlsx(&sheet(&[header])),
+        ] {
+            assert_eq!(result.unwrap_err().code, "import_channel_unrecognized");
+        }
+    }
+    let mut book = Workbook::new();
+    for header in [WECHAT, ALIPAY] {
+        let tab = book.add_worksheet();
+        for (col, field) in header.split(',').enumerate() {
+            tab.write_string(0, col as u16, field).unwrap();
+        }
+    }
+    assert_eq!(
+        xlsx_source::parse_xlsx(&book.save_to_buffer().unwrap())
+            .unwrap_err()
+            .code,
+        "import_channel_unrecognized"
+    );
+}
+
+#[test]
+fn a_header_in_the_body_is_not_a_format_signature() {
+    let mut rows = vec!["说明"; 1024];
+    rows.extend([WECHAT, VALID]);
+    for result in [
+        csv_source::parse(&rows.join("\n")),
+        xlsx_source::parse_xlsx(&sheet(&rows)),
+    ] {
+        assert_eq!(result.unwrap_err().code, "import_channel_unrecognized");
+    }
+}
+
+#[test]
+fn encoding_and_channel_are_properties_of_the_statement() {
+    let csv = "交易时间,金额,交易单号,商品\n2026-01-01 01:02:03,28,T1,雪\n";
+    let bytes = encoding_rs::GB18030.encode(csv).0;
+    assert_eq!(csv_source::parse_bytes(&bytes).unwrap().rows[0].note, "雪");
+    let preamble = format!("交易单号\n{csv}");
+    assert_eq!(csv_source::parse(&preamble).unwrap().rows[0].note, "雪");
+}
+
+#[test]
+fn columns_keep_their_positions_when_the_header_is_indented() {
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.write_row(3, 2, WECHAT.split(',')).unwrap();
+    sheet.write_row(4, 2, VALID.split(',')).unwrap();
+    sheet.write_string(5, 2, "2025-04-03 00:01:02").unwrap();
+    sheet.write_string(5, 5, "22").unwrap();
+    sheet.write_string(5, 6, "P2").unwrap();
+    sheet.write_string(6, 0, "不属于表头").unwrap();
+    sheet.write_row(6, 2, VALID.split(',')).unwrap();
+    let doc = xlsx_source::parse_xlsx(&book.save_to_buffer().unwrap()).unwrap();
+    assert_eq!(doc.rows[0].provider_id, "P1");
+    assert_eq!(doc.rows[1].provider_id, "P2");
+    assert_eq!(doc.rows[2].skip_reason(), Some("row_invalid"));
+}

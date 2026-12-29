@@ -3,4 +3,4 @@
 package com.finance.tracker.data
 
 internal actual fun ledgerAssistantDeviceTimeZone(): String? =
-    js("typeof Intl !== 'undefined' ? (Intl.DateTimeFormat().resolvedOptions().timeZone ?? null) : null")
+    js("typeof Intl !== 'undefined' ? (Intl.DateTimeFormat().resolvedOptions().timeZone || null) : null")

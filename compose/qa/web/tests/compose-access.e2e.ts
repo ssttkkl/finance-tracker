@@ -1,10 +1,11 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { captureBrowserDiagnostics, clickComposeTarget, clickStableComposeTarget, installComposeApiFixtures, type BrowserDiagnostics, typeIntoComposeInput } from "./compose-fixtures";
 
 const browserDiagnostics = new WeakMap<import("@playwright/test").Page, BrowserDiagnostics>();
 
 test.beforeEach(({ page }, testInfo) => {
-  const expectedErrorStatuses = testInfo.title.startsWith("viewer 登录遇到不可访问的 URL 工作区") ? [403] : [];
+  const expectedErrorStatuses = testInfo.title.startsWith("viewer 登录遇到不可访问的 URL 工作区") ? [403] :
+    testInfo.title.startsWith("重复注册") ? [409] : [];
   browserDiagnostics.set(page, captureBrowserDiagnostics(page, { expectedErrorStatuses }));
 });
 
@@ -51,17 +52,25 @@ const expectAuthOutlineTopRelativeTo = async (
   expect(Math.abs((elementBox?.y ?? 0) + 8 - (containerBox?.y ?? 0) - expectedTop)).toBeLessThanOrEqual(2);
 };
 
-const expectTopRelativeTo = async (
-  element: import("@playwright/test").Locator,
-  container: import("@playwright/test").Locator,
-  expectedTop: number,
-) => {
-  const elementBox = await element.boundingBox();
-  const containerBox = await container.boundingBox();
-  expect(elementBox).not.toBeNull();
-  expect(containerBox).not.toBeNull();
-  const actualTop = (elementBox?.y ?? 0) - (containerBox?.y ?? 0);
-  expect(Math.abs(actualTop - expectedTop), `actual=${actualTop}, expected=${expectedTop}, element=${JSON.stringify(elementBox)}, container=${JSON.stringify(containerBox)}`).toBeLessThanOrEqual(2);
+const expectRegistrationSpacing = async (page: Page) => {
+  // Measure adjacent controls so font rounding in one field cannot shift every assertion below it.
+  const bounds = async (id: string) => {
+    const box = await page.locator(`[id="auth.${id}"]`).last().boundingBox();
+    expect(box, id).not.toBeNull();
+    return box!;
+  };
+  const email = await bounds("email.control");
+  const password = await bounds("password.control");
+  const confirmation = await bounds("confirm-password.control");
+  const submit = await bounds("submit");
+  for (const [field, next, height, gap] of [
+    [email, password, 65, 15],
+    [password, confirmation, 85, 11],
+    [confirmation, submit, 65, 27],
+  ] as const) {
+    expect(Math.abs(field.height - height)).toBeLessThanOrEqual(2);
+    expect(Math.abs(next.y - field.y - field.height - gap)).toBeLessThanOrEqual(2);
+  }
 };
 
 const expectCenteredAuthCard = async (page: import("@playwright/test").Page, width: number) => {
@@ -139,9 +148,8 @@ test("Compose 认证页面匹配确认稿的布局、标题与校验", async ({ 
     await expectCenteredAuthCard(page, width);
     if (width !== 390) {
       const cardBox = await card.boundingBox();
-      await expectAuthOutlineTopRelativeTo(page.locator('[id="auth.password.control"]').last(), card, 170);
-      await expectAuthOutlineTopRelativeTo(page.locator('[id="auth.confirm-password.control"]').last(), card, 266);
-      await expectTopRelativeTo(page.locator('[id="auth.submit"]').last(), card, 351);
+      await expectAuthOutlineTopRelativeTo(page.locator('[id="auth.email.control"]').last(), card, 90);
+      await expectRegistrationSpacing(page);
       const backBox = await page.locator('[id="auth.back"]').last().boundingBox();
       expect(backBox).not.toBeNull();
       expect((backBox?.x ?? 0)).toBeGreaterThanOrEqual((cardBox?.x ?? 0) + 32);
@@ -206,6 +214,44 @@ test("Compose 认证页面匹配确认稿的布局、标题与校验", async ({ 
   await expect(page.locator('[id="auth.title"]').last()).toHaveText("登录");
 });
 
+test("重复注册提示直接登录，超长密码不提交", async ({ page }, info) => {
+  await installComposeApiFixtures(page, { seedToken: false, initialSession: null });
+  let submissions = 0;
+  await page.route("**/api/v1/auth/register", async route => {
+    submissions++;
+    await route.fulfill({ status: 409, json: { error: { code: "auth_email_unavailable" } } });
+  });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto("/");
+  await clickStableComposeTarget(page, page.locator('[id="auth.toggle-mode"]:visible').last());
+  await typeIntoComposeInput(page, '[id="auth.email"]', "qa@example.com");
+  const fill = async (value: string) => {
+    for (const id of ["auth.password", "auth.confirm-password"]) {
+      await typeIntoComposeInput(page, `[id="${id}"]`, value, { replace: true, masked: true });
+    }
+  };
+  const submit = page.getByRole("button", { name: "注册", exact: true });
+  await fill("x".repeat(257));
+  await expect(page.locator('[id="auth.password.validation"]').last()).toHaveAttribute("aria-label", "✕ 最多 256 个字符");
+  await clickStableComposeTarget(page, submit);
+  expect(submissions).toBe(0);
+  await fill("Sample-password-123");
+  await typeIntoComposeInput(page, '[id="auth.password"]', "Sample-password-456", { replace: true, masked: true });
+  await clickStableComposeTarget(page, submit);
+  await expect(page.locator('[id="auth.error"]').last()).toContainText("请确认两次输入的密码一致。");
+  expect(submissions).toBe(0);
+  await page.screenshot({ path: info.outputPath("confirmation-focus.png") });
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.insertText("Sample-password-456");
+  await expect(page.locator('[id="auth.confirm-password.validation"]').last()).toHaveAttribute("aria-label", "✓ 两次密码一致");
+  await clickStableComposeTarget(page, submit);
+  await expect(page.locator('[id="auth.error"]').last()).toContainText("该邮箱已注册，请直接登录。");
+  expect(submissions).toBe(1);
+  await page.screenshot({ path: info.outputPath("already-registered.png") });
+  await typeIntoComposeInput(page, '[id="auth.email"]', "another@example.com", { replace: true });
+  await expect(page.locator('[id="auth.error"]:visible')).toHaveCount(0);
+});
+
 test("Compose 注册成功并且请求不包含确认密码", async ({ page }) => {
   const fixtures = await installComposeApiFixtures(page, { seedToken: false, initialSession: null });
   await page.setViewportSize({ width: 390, height: 900 });
@@ -221,6 +267,41 @@ test("Compose 注册成功并且请求不包含确认密码", async ({ page }) =
   expect(registrationRequest).toBeDefined();
   expect(JSON.parse(registrationRequest?.body ?? "{}")).not.toHaveProperty("confirm_password");
   expect(JSON.parse(registrationRequest?.body ?? "{}")).not.toHaveProperty("confirmPassword");
+});
+
+test.describe("英文页面显示中文账单", () => {
+  test.use({ locale: "en-US" });
+
+  test("字体迟到后保留输入，常用汉字直接使用随包字体", async ({ page }) => {
+    await installComposeApiFixtures(page, { seedToken: false, initialSession: null });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/font/noto_sans_sc.woff2", async route => {
+      await gate;
+      await route.continue();
+    });
+    const loaded = page.waitForResponse(response => response.url().endsWith("/font/noto_sans_sc.woff2"));
+    try {
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await typeIntoComposeInput(page, '[id="auth.email"]', "qa");
+    } finally {
+      release();
+    }
+    expect((await loaded).ok()).toBe(true);
+    await page.waitForLoadState("networkidle");
+    const fallback: string[] = [];
+    page.on("request", request => {
+      if (request.url().includes("/notosanssc/")) fallback.push(request.url());
+    });
+    await page.keyboard.insertText("交易时间交易类型交易对方图书馆");
+    await expect(page.locator(".compose-backing-field:focus")).toHaveValue("qa交易时间交易类型交易对方图书馆");
+    await page.keyboard.press("Tab");
+    await expect(page.getByText(/qa交易时间交易类型交易对方图书馆/).first()).toBeVisible();
+    await page.evaluate(() => new Promise<void>(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    }));
+    expect(fallback).toEqual([]);
+  });
 });
 
 test("Compose Web 中文字体从同源资源加载", async ({ page }) => {
@@ -246,7 +327,10 @@ test("Compose Web 中文字体从同源资源加载", async ({ page }) => {
   await expect(page.getByRole("textbox", { name: "邮箱" })).toBeVisible();
   await expect.poll(() => fontResponses.length).toBeGreaterThan(0);
   expect(fontResponses.every((response) => response.status === 200)).toBe(true);
-  await expect.poll(() => mirroredFallbackResponses.length).toBeGreaterThan(0);
+  await page.waitForLoadState("networkidle");
+  const initialFallbackCount = mirroredFallbackResponses.length;
+  await typeIntoComposeInput(page, '[id="auth.email"]', "龘");
+  await expect.poll(() => mirroredFallbackResponses.length).toBeGreaterThan(initialFallbackCount);
   expect(mirroredFallbackResponses.every((response) => response.status === 200)).toBe(true);
   expect(externalFallbackRequests).toEqual([]);
 });
@@ -386,7 +470,7 @@ for (const [locale, suggestedName] of [
       const fixture = await installComposeApiFixtures(page, {
         seedToken: false,
         initialSession: null,
-        loginSession: { user: { email: "qa@example.com" }, active_workspace_id: null, workspaces: [] },
+        loginSession: { user: { id: "user-1", email: "qa@example.com" }, active_workspace_id: null, workspaces: [] },
       });
       await page.goto("/");
       const toggle = page.locator('[id="auth.toggle-mode"]').last();
@@ -406,6 +490,7 @@ for (const [locale, suggestedName] of [
       await clickStableComposeTarget(page, page.locator('[id="workspace.create"]:visible').last());
       await expect.poll(() => fixture.calls.find(call => call.method === "POST" && call.path === "/api/v1/auth/workspaces")?.body)
         .toBe(JSON.stringify({ name: "My household" }));
+      await expect(page.locator('[id="ledger.screen"]:visible').last()).toBeVisible();
     });
   });
 }
@@ -414,7 +499,7 @@ test("Compose 工作区名称校验写入固定字段的诊断日志", async ({ 
   await installComposeApiFixtures(page, {
     seedToken: false,
     initialSession: null,
-    loginSession: { user: { email: "qa@example.com" }, active_workspace_id: null, workspaces: [] },
+    loginSession: { user: { id: "user-1", email: "qa@example.com" }, active_workspace_id: null, workspaces: [] },
   });
   await page.goto("/");
   await typeIntoComposeInput(page, '[id="auth.email"]', "qa@example.com");
@@ -432,38 +517,58 @@ test("Compose 工作区名称校验写入固定字段的诊断日志", async ({ 
   expect(diagnosticLog).not.toContain("Sample-password-123");
 });
 
-test("viewer 登录遇到不可访问的 URL 工作区后仍可选择有权限的工作区", async ({ page }) => {
+test("viewer 登录遇到不可访问的 URL 工作区后自动返回当前工作区", async ({ page }, info) => {
   const viewerSession = {
-    user: { email: "viewer@example.com" },
+    user: { id: "user-1", email: "viewer@example.com" },
     active_workspace_id: "workspace-1",
     workspaces: [{ id: "workspace-1", name: "家庭账本", role: "viewer" as const }],
   };
   const fixture = await installComposeApiFixtures(page, {
     seedToken: false,
     initialSession: null,
-    loginSession: viewerSession,
+    loginSession: {
+      ...viewerSession,
+      active_workspace_id: "previous",
+      workspaces: [{ id: "previous", name: "原账本", role: "viewer" }],
+    },
     inaccessibleWorkspaceIds: ["workspace-created"],
+  });
+  await page.route("**/auth/workspaces/workspace-created/select", async route => {
+    fixture.state.session = viewerSession;
+    await route.fallback();
+  });
+  const ledgerWorkspaces: Array<string | undefined> = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname.startsWith("/api/v1/cash-ledger/")) {
+      ledgerWorkspaces.push(request.headers()["x-ft-workspace-id"]);
+    }
   });
   await page.goto("/w/workspace-created/");
   await typeIntoComposeInput(page, '[id="auth.email"]', "viewer@example.com");
   await typeIntoComposeInput(page, '[id="auth.password"]', "Sample-password-123");
   await clickComposeTarget(page, page.locator('[id="auth.submit"]').last());
 
-  await expect(page.locator('[id="workspace.screen"]').last()).toBeVisible();
-  await expect(page.getByText("无法打开该工作区，请检查权限后重试。", { exact: true }).first()).toBeVisible();
-  await clickComposeTarget(page, page.getByRole("button", { name: /家庭账本/ }).last());
-
   await expect(page.locator('[id="ledger.screen"]').last()).toBeVisible();
   await expect(page).toHaveURL(/\/w\/workspace-1\/$/);
   await expect(page.locator('[id="ledger.add"]')).toHaveCount(0);
   await expect(page.locator('[id="record.screen"]')).toHaveCount(0);
   expect(fixture.calls.some((call) => call.method === "POST" && call.path === "/api/v1/cash-records")).toBe(false);
+  await expect.poll(() => fixture.calls.map(call => call.path)).toEqual(expect.arrayContaining([
+    "/api/v1/cash-ledger/catalog", "/api/v1/cash-ledger/page",
+  ]));
+  const paths = fixture.calls.map(call => call.path);
+  const denied = paths.indexOf("/api/v1/auth/workspaces/workspace-created/select");
+  const refreshed = paths.indexOf("/api/v1/auth/session", denied + 1);
+  expect(denied).toBeGreaterThanOrEqual(0);
+  expect(refreshed).toBeGreaterThan(denied);
+  expect(paths.findIndex(path => path.startsWith("/api/v1/cash-ledger/"))).toBeGreaterThan(refreshed);
+  expect([...new Set(ledgerWorkspaces)]).toEqual(["workspace-1"]);
+  await page.screenshot({ path: info.outputPath("restored-workspace.png") });
   await page.goto("/w/workspace-1/cash-import");
   await expect(page.getByText("当前账户无权访问此工作区。", { exact: true }).first()).toBeVisible();
   await expect(page.locator('[id="import.choose-file"]')).toHaveCount(0);
   expect(fixture.calls.filter((call) => call.path.endsWith("/select")).map((call) => call.path)).toEqual([
     "/api/v1/auth/workspaces/workspace-created/select",
-    "/api/v1/auth/workspaces/workspace-1/select",
   ]);
 });
 

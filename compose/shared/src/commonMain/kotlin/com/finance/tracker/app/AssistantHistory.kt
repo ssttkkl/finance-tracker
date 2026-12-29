@@ -83,8 +83,7 @@ import com.finance.tracker.core.LocalFinanceColorRoles
 import com.finance.tracker.core.PlatformModalEscapeHandler
 import com.finance.tracker.core.isWebPlatform
 import com.finance.tracker.core.observeBrowserContextMenu
-import com.finance.tracker.data.LedgerAssistantConversation
-import com.finance.tracker.data.sentAssistantConversationFiles
+import com.finance.tracker.domain.AssistantConversation
 import com.finance.tracker.presentation.AssistantAttachmentCard
 import com.finance.tracker.presentation.AssistantBottomSheet
 import com.finance.tracker.presentation.FinanceAlertDialog
@@ -109,7 +108,7 @@ import org.jetbrains.compose.resources.painterResource
 @Composable
 internal fun AssistantHistoryRow(
     assistant: LedgerAssistantUi,
-    conversation: LedgerAssistantConversation,
+    conversation: AssistantConversation,
     title: String,
     selected: Boolean,
     showFocusRing: Boolean,
@@ -237,7 +236,7 @@ internal fun AssistantHistoryRow(
 }
 
 @Composable
-internal fun AssistantCurrentHistoryMenu(assistant: LedgerAssistantUi, conversation: LedgerAssistantConversation) {
+internal fun AssistantCurrentHistoryMenu(assistant: LedgerAssistantUi, conversation: AssistantConversation) {
     var expanded by remember(conversation.id) { mutableStateOf(false) }
     val triggerFocus = remember { FocusRequester() }
     var anchor by remember { mutableStateOf(Rect.Zero) }
@@ -261,7 +260,7 @@ internal fun AssistantCurrentHistoryMenu(assistant: LedgerAssistantUi, conversat
 @Composable
 private fun AssistantNativeHistoryMenu(
     assistant: LedgerAssistantUi,
-    conversation: LedgerAssistantConversation,
+    conversation: AssistantConversation,
     expanded: Boolean,
     restoreFocus: () -> Boolean,
     close: () -> Unit,
@@ -337,7 +336,7 @@ internal fun AssistantWebHistoryMenu(assistant: LedgerAssistantUi?) {
 @Composable
 private fun AssistantHistoryMenuItems(
     assistant: LedgerAssistantUi,
-    conversation: LedgerAssistantConversation,
+    conversation: AssistantConversation,
     firstModifier: Modifier,
     close: () -> Unit,
     restoreFocus: () -> Boolean,
@@ -399,7 +398,7 @@ internal fun AssistantHistoryDialogs(assistant: LedgerAssistantUi?) {
     val target = requested?.let { dialog ->
         assistant.conversations.firstOrNull { it.id == dialog.id }?.let { dialog to it }
     }
-    var previousAlert by remember(assistant) { mutableStateOf<Pair<AssistantHistoryDialog, LedgerAssistantConversation>?>(null) }
+    var previousAlert by remember(assistant) { mutableStateOf<Pair<AssistantHistoryDialog, AssistantConversation>?>(null) }
     val requestedAlert = target?.takeUnless { it.first is AssistantHistoryDialog.Files }
     var nativeAlert by remember(assistant) { mutableStateOf<AssistantHistoryDialog?>(null) }
     if (!isWebPlatform) {
@@ -416,7 +415,7 @@ internal fun AssistantHistoryDialogs(assistant: LedgerAssistantUi?) {
     val (dialog, conversation) = target ?: previousAlert ?: return
     val close = { assistant.requestHistoryDialog(null) }
     if (dialog is AssistantHistoryDialog.Files) {
-        val files = remember(conversation.messages) { sentAssistantConversationFiles(conversation.messages) }
+        val files = remember(conversation.messages) { conversation.sentFiles }
         AssistantBottomSheet(
             localizedText("assistant_history_files"), "assistant.files.sheet", "assistant.files.close",
             localizedText("assistant_history_files_close"),

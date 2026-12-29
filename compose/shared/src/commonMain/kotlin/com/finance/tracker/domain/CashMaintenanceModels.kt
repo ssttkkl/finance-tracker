@@ -25,7 +25,9 @@ data class CashCurrentRecord(
     val fields: StructuredObject, val editableFields: List<String>, val issues: List<CashRecordIssue>,
     val relations: List<CashSavedRelation>, val projectionRef: CashCurrentProjectionRef?,
     val componentChoices: List<CashAssociationComponentChoice> = emptyList(), val unavailableReason: String? = null,
-)
+) {
+    val isImported: Boolean get() = recordOrigin == "import"
+}
 data class CashMemberPatch(val transactionId: String, val patch: StructuredObject)
 data class CashIssueResolution(
     val issueId: String, val revision: Long, val resolution: String,

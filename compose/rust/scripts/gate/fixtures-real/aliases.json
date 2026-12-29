@@ -1,0 +1,71 @@
+{
+  "note": "真实切片里同一笔交易在不同文件的对方假名不一致；脱敏版按订单号对齐到首个文件的值，对照时真实侧也要按此表折算。",
+  "fixes": [
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000328",
+      "from": "测试对象000175",
+      "to": "测试对象000120"
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000330",
+      "from": "测试对象000176",
+      "to": "测试对象000122"
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000325",
+      "from": "测试对象000177",
+      "to": "测试对象000130"
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000324",
+      "from": "测试对象000178",
+      "to": "测试对象000140"
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000327",
+      "from": "测试对象000175",
+      "to": "测试对象000120"
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000326",
+      "from": "测试对象000179",
+      "to": "测试对象000144"
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000300",
+      "from": "测试对象000180",
+      "to": "测试对象000147"
+    },
+    {
+      "file": "wechat-03.xlsx",
+      "order": "fixture-order-000328",
+      "from": "测试对象000175",
+      "to": "测试对象000120"
+    },
+    {
+      "file": "wechat-03.xlsx",
+      "order": "fixture-order-000330",
+      "from": "测试对象000176",
+      "to": "测试对象000122"
+    },
+    {
+      "file": "wechat-03.xlsx",
+      "order": "fixture-order-000325",
+      "from": "测试对象000177",
+      "to": "测试对象000130"
+    },
+    {
+      "file": "wechat-03.xlsx",
+      "order": "fixture-order-000324",
+      "from": "测试对象000178",
+      "to": "测试对象000140"
+    }
+  ]
+}

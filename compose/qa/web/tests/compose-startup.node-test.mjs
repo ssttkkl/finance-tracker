@@ -5,6 +5,17 @@ import { chromium, expect } from "@playwright/test";
 
 const resources = new URL("../../../webApp/src/webMain/resources/", import.meta.url);
 
+test("startup preloads the bundled Chinese font from the shared resource package", async () => {
+  const shared = new URL("../../../shared/", import.meta.url);
+  const build = await readFile(new URL("build.gradle.kts", shared), "utf8");
+  const [, packageName] = build.match(/packageOfResClass\s*=\s*"([^"]+)"/);
+  const html = await readFile(new URL("index.html", resources), "utf8");
+  const [, font] = html.match(/<link rel="preload" href="([^"]+)" as="fetch" type="font\/woff2"/);
+  const path = "font/noto_sans_sc.woff2";
+  assert.equal(font, `/composeResources/${packageName}/${path}`);
+  assert.ok((await readFile(new URL(`src/wasmJsMain/composeResources/${path}`, shared))).length);
+});
+
 async function installSourcePreview(page, target = "wasmJsMain", legacyCss = false) {
   const requests = [];
   await page.route("http://startup.test/**", async (route) => {

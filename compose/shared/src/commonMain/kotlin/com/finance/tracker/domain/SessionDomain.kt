@@ -47,8 +47,10 @@ data class WorkspaceMembers(
     val members: List<WorkspaceMember>,
 )
 
+class SessionRejection(val session: Session, val authenticationRequired: Boolean)
+
 interface SessionRepository {
-    val offline: Flow<Boolean> get() = flowOf(false)
+    val rejection: Flow<SessionRejection?> get() = flowOf(null)
     val ledgerSessionReady: Flow<Boolean> get() = flowOf(true)
     suspend fun hasStoredSessionToken(): Boolean
     suspend fun restoreSession(): Session

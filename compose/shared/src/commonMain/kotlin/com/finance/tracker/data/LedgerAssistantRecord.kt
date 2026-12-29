@@ -1,7 +1,9 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.validateAssistantCounterpartyAccount
+import com.finance.tracker.domain.assistantOrdinaryFields
+import com.finance.tracker.domain.assistantTransferFields
 import com.finance.tracker.business.domain.CashAmount
-import com.finance.tracker.business.domain.validateCashCounterpartyAccount
 import com.finance.tracker.client.ClientPendingCommand
 import com.finance.tracker.client.NewCashTransfer
 import com.finance.tracker.client.freezeCashRecord
@@ -11,11 +13,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.time.Instant
 
-internal val assistantOrdinaryFields = setOf(
-    "account_id", "currency", "record_subtype", "category_id", "counterparty",
-    "counterparty_account", "counterparty_account_attrs",
-)
-internal val assistantTransferFields = setOf("from_account_id", "from_currency", "to_account_id", "to_currency", "to_amount")
 private val commonFields = setOf("record_type", "amount", "occurred_at", "note")
 private val supportedAccountAttributes = setOf("full", "tail", "masked", "reconstructed")
 
@@ -33,9 +30,6 @@ private fun assistantMagnitude(field: String, positive: Boolean): String {
 
 internal fun assistantAccountAttributes(fields: JsonObject): List<String>? =
     fields.assistantRecordField("counterparty_account_attrs")?.split(',')
-
-internal fun validateAssistantCounterpartyAccount(account: String?, format: List<String>): Boolean =
-    "reconstructed" !in format && validateCashCounterpartyAccount(account, format)
 
 internal fun assistantProposalAccounts(fields: JsonObject): List<Pair<String, String?>> {
     val kind = fields.requiredAssistantField("record_type")
@@ -67,7 +61,7 @@ internal fun freezeAssistantRecord(fields: JsonObject, accounts: List<AccountRef
         return account
     }
     if (fields.assistantRecordField("record_type") != "transfer") {
-        val input = draftInput(fields)
+        val input = draftInput(fields).copy(occurredAt = time.toString())
         require(validateAssistantCounterpartyAccount(input.counterpartyAccount, input.counterpartyAccountAttributes.orEmpty())) {
             "assistant_invalid_account_attributes"
         }

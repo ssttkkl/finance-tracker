@@ -6,42 +6,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 @Serializable
-enum class CashImportRowAction { @SerialName("apply") APPLY, @SerialName("keep_existing") KEEP_EXISTING, @SerialName("defer") DEFER }
-@Serializable
-enum class CashImportRelationAction { @SerialName("accept") ACCEPT, @SerialName("defer") DEFER, @SerialName("ignore") IGNORE }
-
-
-@Serializable
-data class CashImportRowInput(
-    @SerialName("row_ref") val rowRef: String,
-    val action: CashImportRowAction,
-    val patch: JsonObject = JsonObject(emptyMap()),
-)
-@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-@Serializable
-data class CashImportRelationInput(
-    @SerialName("suggestion_id") val suggestionId: String,
-    val action: CashImportRelationAction,
-    @SerialName("candidate_id") val candidateId: String? = null,
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    @SerialName("common_fields") val commonFields: JsonObject? = null,
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    @SerialName("inherit_common_fields") val inheritCommonFields: Boolean? = null,
-)
-@Serializable
-data class CashImportEntryInput(@SerialName("edit_ref") val editRef: String, val patch: JsonObject)
-@Serializable
-data class CashImportPreviewInput(
-    @SerialName("expected_session_revision") val expectedSessionRevision: Long,
-    @SerialName("previous_plan_id") val previousPlanId: String?,
-    @SerialName("account_selections") val accountSelections: List<CashImportAccountInput>,
-    @SerialName("row_choices") val rowChoices: List<CashImportRowInput>,
-    @SerialName("relation_choices") val relationChoices: List<CashImportRelationInput>,
-    @SerialName("entry_choices") val entryChoices: List<CashImportEntryInput> = emptyList(),
-    @SerialName("timezone_name") val timezoneName: String = "UTC",
-)
-
-@Serializable
 data class CashPlanMemberRefDto(
     @SerialName("row_ref") val rowRef: String? = null,
     @SerialName("transaction_id") val transactionId: String? = null,
@@ -59,55 +23,13 @@ data class CashPlanItemDto(
     @SerialName("detail_available") val detailAvailable: Boolean,
 )
 @Serializable
-data class CashPlanFileDto(
-    @SerialName("file_ref") val fileRef: String,
-    @SerialName("display_name") val displayName: String,
-    val status: String,
-    @SerialName("recognized_row_count") val recognizedRowCount: Int? = null,
-    val issues: List<CashImportIssueDto> = emptyList(), val code: String? = null,
-    @SerialName("can_retry") val canRetry: Boolean,
-    val diagnostic: CashDiagnosticDto? = null,
-)
-@Serializable
 data class CashInvalidatedChoiceDto(val kind: String, val reference: String, val code: String)
-@Serializable
-data class CashPlanPagesDto(val items: String?, @SerialName("processing_details") val processingDetails: String?)
-@Serializable
-data class CashImportPlanDto(
-    @SerialName("plan_id") val planId: String,
-    @SerialName("session_id") val sessionId: String,
-    @SerialName("session_revision") val sessionRevision: Long,
-    @SerialName("expires_at") val expiresAt: String?,
-    val summary: Map<String, Long>,
-    @SerialName("item_counts") val itemCounts: Map<String, Long>,
-    @SerialName("monthly_summaries") val monthlySummaries: Map<String, List<CashMonthlySummaryDto>> = emptyMap(),
-    @SerialName("can_commit") val canCommit: Boolean,
-    val items: List<CashPlanItemDto>,
-    @SerialName("file_results") val fileResults: List<CashPlanFileDto>,
-    val pages: CashPlanPagesDto,
-    @SerialName("invalidated_choices") val invalidatedChoices: List<CashInvalidatedChoiceDto>,
-)
 @Serializable
 data class CashPlanItemPageDto(
     val items: List<CashPlanItemDto>, @SerialName("next_cursor") val nextCursor: String?,
     @SerialName("start_index") val startIndex: Int? = null,
     @SerialName("total_count") val totalCount: Int? = null,
 )
-@Serializable
-data class CashPlanProcessingDto(
-    @SerialName("row_ref") val rowRef: String? = null,
-    @SerialName("transaction_id") val transactionId: String? = null,
-    @SerialName("file_ref") val fileRef: String? = null,
-    @SerialName("planned_action") val plannedAction: String,
-    @SerialName("operation_ref") val operationRef: String? = null,
-    @SerialName("duplicate_of") val duplicateOf: String? = null,
-    val code: String? = null, val message: String? = null,
-    @SerialName("field_path") val fieldPath: String? = null,
-    @SerialName("blocking_scope") val blockingScope: String? = null,
-    @SerialName("next_action") val nextAction: String? = null,
-)
-@Serializable
-data class CashPlanProcessingPageDto(val items: List<CashPlanProcessingDto>, @SerialName("next_cursor") val nextCursor: String?)
 @Serializable
 data class CashPlanMemberDto(
     @SerialName("row_ref") val rowRef: String? = null,

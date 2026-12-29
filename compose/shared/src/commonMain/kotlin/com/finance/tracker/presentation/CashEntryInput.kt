@@ -10,8 +10,11 @@ internal fun cashEntryEditableFields(record: CashCurrentRecord): List<String> {
     val supported = if (record.recordOrigin == "manual") cashDraftScalarFields.toSet() + "components" else cashPublicEntryFields
     return entry.editableFields.filter { it in supported }
 }
+internal fun CashCurrentRecord.currentFields(): StructuredObject =
+    StructuredObject(fields.fields + entry?.fields?.fields.orEmpty())
+
 internal fun cashEntryInitialValues(record: CashCurrentRecord): Map<String, String> = cashDraftInitialValues(
-    record.copy(fields = StructuredObject(record.fields.fields + record.entry?.fields?.fields.orEmpty()), editableFields = cashEntryEditableFields(record)))
+    record.copy(fields = record.currentFields(), editableFields = cashEntryEditableFields(record)))
 
 internal fun cashEntryRequest(record: CashCurrentRecord, changes: Map<String, String>, timeZoneId: String,
     allocations: List<CashDraftAllocation>? = null): CashMaintenanceRequest {

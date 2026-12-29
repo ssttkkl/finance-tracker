@@ -50,23 +50,36 @@ Demo mode MUST render the same shared Compose screens used by the production gra
 
 Demo repositories MUST reflect supported create, update, classify, delete, workspace, and import actions in the active app session. They MUST initialize from deterministic synthetic seed data, apply the existing ledger filters with exact decimal comparisons, and discard all mutations when the process restarts; demo data MUST NOT be written to production storage.
 
-#### Scenario: Change demo data and restart
+#### Scenario: 演示修改仅在当前进程可见
 
-- **WHEN** a developer creates, edits, classifies, imports, or deletes demo data, then restarts the app
-- **THEN** the current session MUST show the result of the action
-- **AND** the next process MUST restore the original synthetic seed data
+- **WHEN** 用户在演示中成功新增一笔收支并重新打开账本
+- **THEN** 当前进程 MUST 显示新增记录，真实账本保持不变
+
+#### Scenario: 重启后恢复演示数据
+
+- **WHEN** 用户修改了演示数据后结束应用进程，再次启动演示
+- **THEN** 应用 MUST 从原始合成数据开始，不保留上个进程的新增、编辑、分类、导入或删除结果
 
 #### Scenario: Filter seeded ledger records by exact signed amounts
 
 - **WHEN** the developer applies a valid minimum and maximum amount to the demo ledger
 - **THEN** the demo repository MUST return only records within the signed range using exact decimal comparison
-- **AND** a malformed amount filter MUST use the production ledger's recoverable filter error state
 
-#### Scenario: View an empty or failed UI state
+#### Scenario: 演示账本输入非法金额
 
-- **WHEN** automated or targeted QA injects an empty result, a loading delay, or a repository failure
-- **THEN** the same production Compose loading, empty, disabled, error, and recovery UI MUST be available for validation
-- **AND** demo mode MUST NOT add an in-app scenario picker
+- **WHEN** 用户在金额筛选中输入无法解析的内容
+- **THEN** 演示 MUST 使用正式账本相同的校验反馈，保留已应用结果，允许修正后再应用
+
+#### Scenario: 加载成功但没有匹配项
+
+- **WHEN** 测试注入成功的空查询结果
+- **THEN** 页面 MUST 显示正式空状态，不显示加载失败或虚构记录
+
+#### Scenario: 请求延迟后失败
+
+- **WHEN** 测试延迟查询再返回读取错误
+- **THEN** 页面 MUST 先显示加载状态并限制依赖结果的操作，再展示失败与重试入口
+- **AND** 测试注入 MUST NOT 在应用内增加场景选择器
 
 ### Requirement: Demo import uses a built-in synthetic statement
 

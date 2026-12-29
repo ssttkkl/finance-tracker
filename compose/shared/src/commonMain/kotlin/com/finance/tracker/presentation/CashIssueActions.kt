@@ -9,6 +9,16 @@ internal fun cashDraftEditingIssues(record: CashCurrentRecord): List<CashRecordI
     return specific.ifEmpty { issues }.distinctBy { it.message }
 }
 
+internal fun CashRecordIssue.canPreviewStatement(record: CashCurrentRecord): Boolean =
+    record.state == "posted" && code == "source_update_pending" &&
+        "apply_source" in allowedResolutions && "keep_existing" in allowedResolutions
+
+internal fun CashMaintenanceRequest.statementUpdate(record: CashCurrentRecord): CashRecordIssue? {
+    if (intent != "resolve_issue" || transactionId != record.transactionId || patch.fields.isNotEmpty()) return null
+    val choice = issueResolutions?.singleOrNull()?.takeIf { it.resolution == "apply_source" } ?: return null
+    return record.issues.singleOrNull { it.issueId == choice.issueId && it.canPreviewStatement(record) }
+}
+
 internal fun cashIssueRequest(record: CashCurrentRecord, issueId: String, resolution: String, targetId: String? = null,
     patch: StructuredObject = StructuredObject(emptyMap())): CashMaintenanceRequest {
     fun invalid(): Nothing = throw DomainFailure("choice_invalid", 0, FailureCategory.RECOVERABLE)

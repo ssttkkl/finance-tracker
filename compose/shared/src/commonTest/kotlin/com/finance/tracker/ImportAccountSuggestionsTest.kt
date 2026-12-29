@@ -1,8 +1,8 @@
 package com.finance.tracker
 
 import com.finance.tracker.domain.ImportAccountListItem
-import com.finance.tracker.presentation.importAccountSuggestions
-import com.finance.tracker.presentation.jaroWinkler
+import com.finance.tracker.domain.importAccountSuggestions
+import com.finance.tracker.domain.jaroWinkler
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue

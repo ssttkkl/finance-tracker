@@ -119,7 +119,7 @@ class LedgerAssistantContextTest {
         put("role", "assistant")
         put("tool_calls", JsonArray(listOf(buildJsonObject {
             put("id", "one")
-            put("function", buildJsonObject { put("name", "list_accounts") })
+            put("function", buildJsonObject { put("name", "read_skill") })
         })))
     }
 }

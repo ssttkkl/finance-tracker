@@ -2,11 +2,16 @@ package com.finance.tracker.data
 
 import com.finance.tracker.domain.*
 import com.finance.tracker.core.getLocalDateForInstant
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
+
+@OptIn(ExperimentalUuidApi::class)
+private fun demoImportId() = Uuid.random().toString()
 
 /** Synthetic, process-local data for the real import task UI. */
 class DemoCashImportLifecycleRepository(private val finance: DemoFinanceRepository) : CashImportLifecycleRepository {
     override suspend fun createSession(): ImportContext {
-        val id = "demo${++next}".padEnd(43, 'x')
+        val id = demoImportId()
         val value = ImportContext(id, 0, "2099-01-01T00:00:00Z", "open", emptyList(), emptyList(),
             ImportChoiceSet(), null, false, null)
         contexts[id] = value
@@ -24,12 +29,14 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
     private val sourceRows = mutableMapOf<String, List<DemoImportRow>>()
     private val public = listOf("category_id", "note", "counterparty", "counterparty_account", "counterparty_account_attrs")
     private fun fail(code: String, status: Int = 409): Nothing = throw DomainFailure(code, status, FailureCategory.RECOVERABLE)
-    override suspend fun upload(files: List<ImportUpload>, context: ImportContext?, replacingFileRef: String?, onContext: suspend (ImportContext) -> Unit): ImportUploadBatch {
-        val old = context?.let { this.context(it.sessionId) }
-        if (old != null && old.state != "open") fail("session_closed")
+    override suspend fun upload(files: List<ImportUpload>, context: ImportContext, replacingFileRef: String?, onContext: suspend (ImportContext) -> Unit): ImportUploadBatch {
+        val old = this.context(context.sessionId)
+        if (old.state != "open") fail("session_closed")
+        val revision = old.revision ?: fail("session_changed")
+        if (replacingFileRef != null && revision != context.revision) fail("session_changed")
         if (files.any { it.file !is DemoStatementFileSource }) fail("demo_statement_only", 400)
-        val id = old?.sessionId ?: "demo${++next}".padEnd(43, 'x')
-        val kept = old?.files.orEmpty().filterNot { it.fileRef == replacingFileRef }
+        val id = old.sessionId
+        val kept = old.files.filterNot { it.fileRef == replacingFileRef }
         val added = files.map { file ->
             val ref = replacingFileRef ?: "demo-file-${++next}"
             val rows = (file.file as DemoStatementFileSource).rows
@@ -37,9 +44,9 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
             ImportContextFile(ref, file.clientFileRef, file.file.name, "demo_bank", "ready", rows.size, emptyList(), false)
         }
         val groups = sourceGroups(kept + added)
-        val selected = old?.lastChoices?.accountSelections?.filter { selection -> groups.any { it.sourceAccountRef == selection.sourceAccountRef } }
-            ?: groups.map { ImportAccountSelection(it.sourceAccountRef, it.suggestion!!) }
-        val value = ImportContext(id, (old?.revision ?: 0) + 1, "2099-01-01T00:00:00Z", "open", kept + added,
+        val selected = old.lastChoices?.accountSelections.orEmpty().filter { selection -> groups.any { it.sourceAccountRef == selection.sourceAccountRef } }
+            .ifEmpty { groups.mapNotNull { group -> group.suggestion?.let { ImportAccountSelection(group.sourceAccountRef, it) } } }
+        val value = ImportContext(id, revision + 1, "2099-01-01T00:00:00Z", "open", kept + added,
             groups, ImportChoiceSet(accountSelections = selected), null, kept.isNotEmpty() || added.isNotEmpty(), null)
         contexts[id] = value; onContext(value)
         return ImportUploadBatch(value, emptyList(), null)
@@ -70,7 +77,7 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
     override suspend fun preview(sessionId: String, revision: Long, previousPlanId: String?, choices: ImportChoiceSet): ImportPlan {
         val old = open(sessionId, revision)
         val version = revision + 1
-        val id = "ip_$sessionId." + (++next).toString().padEnd(16, 'x')
+        val id = demoImportId()
         val details = old.files.flatMap { file -> sourceRows.getValue(file.fileRef).map { source ->
             "${file.fileRef}-${source.id}" to source
         } }.associate { (row, source) ->
@@ -130,8 +137,9 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
             val transactionId = finance.insertImported(fields[planId]!![item.itemId]!!, item.anticipatedState)
             choices[planId]?.entries?.firstOrNull { it.editRef == "demo-edit-${item.itemId}" }?.let { finance.saveCommonFields(transactionId, it.patch.fields) }
         }
-        val receipt = ImportReceipt("demo-import-receipt-${++next}", planId, "import", true, "2026-10-24T00:00:00Z", "completed",
-            mapOf("created_posted" to plan.items.size.toLong() - pending, "saved_draft" to pending), emptyMap(), pending, pending, 1, null, null, null, null, ImportCommitOutcome(false, plan.items.isNotEmpty(), emptyList()))
+        val receipt = ImportReceipt(demoImportId(), planId, "import_confirm", true, "2026-10-24T00:00:00Z", "completed",
+            mapOf("created_posted" to plan.items.size.toLong() - pending, "saved_draft" to pending), pending, pending, 1, null, null, null, null, ImportCommitOutcome(false, plan.items.isNotEmpty(), emptyList()),
+            importSessionId = plan.sessionId, importSessionRevision = revision)
         receipts[idempotencyKey] = receipt
         contexts[plan.sessionId] = contexts[plan.sessionId]!!.copy(state = "committed", receiptId = receipt.receiptId, canPreview = false)
         return receipt
@@ -152,7 +160,7 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
     private fun accountReceipt(key: String, kind: String, value: ImportAccount): ImportAccount {
         val committed = value.copy(receiptId = "demo-account-${++next}", committed = true)
         receipts[key] = ImportReceipt(committed.receiptId!!, null, kind, true, "2026-10-24T00:00:00Z", null,
-            emptyMap(), emptyMap(), null, null, null, null, value.accountId, value.revision, committed)
+            emptyMap(), null, null, null, null, value.accountId, value.revision, committed)
         accountVersions[value.accountId] = value.revision
         return committed
     }

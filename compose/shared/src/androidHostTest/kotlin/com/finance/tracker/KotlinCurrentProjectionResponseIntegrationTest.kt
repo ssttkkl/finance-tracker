@@ -4,50 +4,50 @@ import com.finance.tracker.data.*
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.*
-import java.nio.file.Files
-import java.nio.file.Path
+import io.ktor.http.content.TextContent
 import kotlin.test.*
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 
 class KotlinCurrentProjectionResponseIntegrationTest {
-    @Test fun actualKtorCurrentGroupsUseSharedMembersAndTheExistingRepository() = runTest {
-        val root = Path.of(requireNotNull(System.getenv("FT_KOTLIN_CLIENT_CONTRACT_DIR")))
-        val captures = Json.parseToJsonElement(Files.readString(root.resolve("current-projection-responses.json"))).jsonObject
-        assertTrue(captures.getValue("backend").jsonPrimitive.content in setOf("sqlite", "postgresql"))
-        val seenStates = mutableSetOf<String>()
-        var sawLongRevision = false
-        var sawLongVersion = false
-        for (raw in captures.getValue("responses").jsonArray) {
-            val source = raw.jsonObject
-            val body = source.getValue("body").jsonPrimitive.content
-            val detail = Json.parseToJsonElement(body).jsonObject
-            val projection = detail.getValue("projection").jsonObject
-            val id = projection.getValue("projection_id").jsonPrimitive.content
-            val members = detail.getValue("members").jsonArray
-            val engine = MockEngine { actual ->
-                assertEquals(HttpMethod.Get, actual.method)
-                assertEquals(source.getValue("path").jsonPrimitive.content, actual.url.encodedPath)
-                respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
-            }
-            val client = FinanceApiClient({ "https://api.example.invalid" }, CategoryTokenStore(), engine)
-            try {
-                val actual = KtorCashMaintenanceRepository(client).currentGroup(id)
-                assertEquals(detail.getValue("projection_version").jsonPrimitive.long, actual.projectionVersion)
-                assertEquals(members.size, actual.members.size)
-                for ((index, member) in actual.members.withIndex()) {
-                    val expected = members[index].jsonObject
-                    assertEquals(expected.getValue("transaction_id").jsonPrimitive.content, member.transactionId)
-                    assertEquals(expected.getValue("row_revision").jsonPrimitive.long, member.rowRevision)
-                    assertEquals(expected.getValue("confirmation_status").jsonPrimitive.content, member.confirmationStatus)
-                    seenStates += member.confirmationStatus
-                    sawLongRevision = sawLongRevision || member.rowRevision == Long.MAX_VALUE
+    @Test fun actualRustCurrentGroupsUseSharedMembersAndTheExistingRepository() = runTest {
+        for (backend in RustResponseFixtures.databases) {
+            val fixtures = RustResponseFixtures(backend)
+            val states = mutableSetOf<String>()
+            for (name in listOf("confirmed-members", "pending-members", "merged-members")) {
+                val sample = fixtures.load(name)
+                val workspace = sample.getValue("workspace").jsonPrimitive.content
+                val id = sample.getValue("projection").jsonPrimitive.content
+                val detail = sample.getValue("body").jsonObject
+                val members = detail.getValue("members").jsonArray
+                val engine = MockEngine { request ->
+                    assertEquals(HttpMethod.Post, request.method)
+                    assertEquals("/api/v1/cash-ledger/members", request.url.encodedPath)
+                    assertEquals(workspace, request.headers["x-ft-workspace-id"])
+                    val sent = Json.parseToJsonElement((request.body as TextContent).text).jsonObject
+                    assertEquals(buildJsonObject { put("projection_id", id) }, sent)
+                    respond(detail.toString(), headers = headersOf(HttpHeaders.ContentType, "application/json"))
                 }
-                sawLongVersion = sawLongVersion || actual.projectionVersion == Long.MAX_VALUE
-            } finally { client.close() }
+                val client = FinanceApiClient({ "https://api.example.invalid" }, CategoryTokenStore(), engine)
+                try {
+                    val actual = KtorCashMaintenanceRepository(client.forCapturedWorkspace(workspace)).currentGroup(id)
+                    assertEquals(detail.getValue("projection_version").jsonPrimitive.long, actual.projectionVersion)
+                    assertEquals(if (name == "merged-members") 2 else 1, actual.members.size)
+                    assertEquals(members.size, actual.members.size)
+                    for ((index, member) in actual.members.withIndex()) {
+                        val expected = members[index].jsonObject
+                        assertEquals(expected.getValue("transaction_id").jsonPrimitive.content, member.transactionId)
+                        assertEquals(expected.getValue("row_revision").jsonPrimitive.long, member.rowRevision)
+                        assertEquals(expected.getValue("confirmation_status").jsonPrimitive.content, member.confirmationStatus)
+                        states += member.confirmationStatus
+                    }
+                    if (name == "confirmed-members") {
+                        assertEquals(Long.MAX_VALUE, actual.projectionVersion)
+                        assertEquals(Long.MAX_VALUE, actual.members.single().rowRevision)
+                    }
+                } finally { client.close() }
+            }
+            assertEquals(setOf("pending", "confirmed"), states)
         }
-        assertEquals(setOf("pending", "confirmed"), seenStates)
-        assertTrue(sawLongRevision)
-        assertTrue(sawLongVersion)
     }
 }

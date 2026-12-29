@@ -11,8 +11,10 @@ import com.finance.tracker.core.AndroidTokenStoreContext
 import com.finance.tracker.core.createPlatformTokenStore
 import com.finance.tracker.data.FinanceApiClient
 import com.finance.tracker.data.KtorCashMaintenanceRepository
-import com.finance.tracker.data.fetchCashPage
-import com.finance.tracker.data.CashFiltersDto
+import com.finance.tracker.data.captureCredentials
+import com.finance.tracker.data.verifiedSession
+import com.finance.tracker.data.KtorFinanceRepository
+import com.finance.tracker.domain.CashFilters
 import com.finance.tracker.domain.StructuredText
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -40,10 +42,15 @@ class CashCurrentRecordApiDeviceTest {
         runBlocking { tokens.set(state.getString("token")) }
         val api = FinanceApiClient({ requireNotNull(origin) }, tokens)
         try {
-            val repository = KtorCashMaintenanceRepository(api)
+            val bound = runBlocking {
+                val credentials = api.captureCredentials()
+                val session = api.verifiedSession(credentials)
+                api.boundTo(credentials, checkNotNull(session.activeWorkspaceId), session.user.email)
+            }
+            val repository = KtorCashMaintenanceRepository(bound)
             val id = state.getString("record_id")
             val before = runBlocking { repository.record(id) }
-            val row = runBlocking { api.fetchCashPage(CashFiltersDto()).items.single { it.transactionId == id } }
+            val row = runBlocking { KtorFinanceRepository(bound).fetchCashPage(CashFilters()).items.single { it.transactionId == id } }
             compose.setContent { FinanceTrackerApp(apiOrigin = requireNotNull(origin)) }
             compose.waitUntil(30_000) { compose.onAllNodesWithTag("ledger.record-${row.projectionId}").fetchSemanticsNodes().isNotEmpty() }
             val width = context.resources.configuration.screenWidthDp

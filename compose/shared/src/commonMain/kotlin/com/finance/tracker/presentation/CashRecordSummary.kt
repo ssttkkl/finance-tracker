@@ -110,7 +110,7 @@ internal fun CashStatementDisclosure(
 @Composable
 internal fun CashCurrentRecordSummary(record: CashCurrentRecord, projection: CashProjection?, editingFields: Set<String>,
     accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions) {
-    val fields = record.fields.fields + record.entry?.fields?.fields.orEmpty()
+    val fields = record.currentFields().fields
     val amount = projection?.amount ?: fields["amount"].cashText()
     val facts = buildList {
         for (field in listOf("account_id", "category_id", "record_subtype", "counterparty_account", "note")) {

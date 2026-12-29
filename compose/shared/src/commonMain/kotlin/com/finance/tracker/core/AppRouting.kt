@@ -58,7 +58,7 @@ fun parseAppRoute(pathname: String, search: String = ""): AppRoute {
             "/investment-holdings" -> AppPage.INVESTMENT_HOLDINGS
             "/investment-events" -> AppPage.INVESTMENT_EVENTS
             "/workspace-management" -> AppPage.WORKSPACE_MANAGEMENT
-            "/admin" -> AppPage.SYSTEM_ADMIN
+            "/admin" -> if (workspace == null) AppPage.SYSTEM_ADMIN else AppPage.NOT_FOUND
             else -> AppPage.NOT_FOUND
         }
     }
@@ -140,7 +140,7 @@ fun appPathForRoute(route: AppRoute): String? {
         AppPage.INVESTMENT_HOLDINGS -> "/investment-holdings"
         AppPage.INVESTMENT_EVENTS -> "/investment-events"
         AppPage.WORKSPACE_MANAGEMENT -> "/workspace-management"
-        AppPage.SYSTEM_ADMIN -> "/admin"
+        AppPage.SYSTEM_ADMIN -> return "/admin"
         AppPage.INVITATION -> {
             val token = route.invitationToken?.takeIf(String::isNotEmpty) ?: return null
             return "/?invite=${encodePathSegment(token)}"

@@ -3,7 +3,6 @@
 package com.finance.tracker
 
 import com.finance.tracker.business.contracts.SessionDto
-import com.finance.tracker.business.contracts.UserDto
 import com.finance.tracker.core.TokenStore
 import com.finance.tracker.data.*
 import io.ktor.client.engine.mock.MockEngine
@@ -18,21 +17,16 @@ import kotlin.test.*
 class WebSessionTransportFailureTest {
     private val deniedOrigin = "http://127.0.0.1:9" // Browser-denied port: no backend process or external network required.
     private val token = "synthetic-local-browser-token"
-    private val cached = SessionDto(UserDto("synthetic@example.test"))
     private fun store() = object : TokenStore {
         override suspend fun get() = token
         override suspend fun set(value: String) = error("No credential writes")
         override suspend fun clear() = error("No 401 or logout expected")
     }
 
-    @Test fun nativeFetchRejectionCanSelectOfflineRecovery() = runTest {
+    @Test fun nativeFetchRejectionCannotRestoreASession() = runTest {
         val api = FinanceApiClient({ deniedOrigin }, store(), allowInsecureHttp = true)
-        var recoveries = 0
         try {
-            assertEquals(cached, api.restoreSessionWithOfflineFallback(ApiCredentialSnapshot(token, deniedOrigin)) {
-                recoveries++; cached
-            })
-            assertEquals(1, recoveries)
+            assertFailsWith<IOException> { api.verifiedSession(ApiCredentialSnapshot(token, deniedOrigin)) }
         } finally { api.close() }
     }
 
@@ -48,27 +42,23 @@ class WebSessionTransportFailureTest {
         val api = FinanceApiClient({ deniedOrigin }, store(), MockEngine {
             respond("{}", HttpStatusCode.NotFound, headersOf("Content-Type", "application/json"))
         }, allowInsecureHttp = true)
-        var recoveries = 0
         try {
             val actual = assertFailsWith<ApiFailure> {
-                api.restoreSessionWithOfflineFallback(ApiCredentialSnapshot(token, deniedOrigin)) { recoveries++; cached }
+                api.verifiedSession(ApiCredentialSnapshot(token, deniedOrigin))
             }
             assertEquals(404, actual.status)
-            assertEquals(0, recoveries)
         } finally { api.close() }
     }
 
     @Test fun anInjectedEngineProgramErrorCannotForgeFetchProvenanceByTextOrCause() = runTest {
         val original = Error("Fail to fetch", IOException("synthetic I/O cause"))
         val api = FinanceApiClient({ deniedOrigin }, store(), MockEngine { throw original }, allowInsecureHttp = true)
-        var recoveries = 0
         try {
             val actual = assertFails {
-                api.restoreSessionWithOfflineFallback(ApiCredentialSnapshot(token, deniedOrigin)) { recoveries++; cached }
+                api.verifiedSession(ApiCredentialSnapshot(token, deniedOrigin))
             }
             assertFalse(actual is IOException)
             assertTrue(generateSequence<Throwable>(actual) { it.cause }.any { it === original })
-            assertEquals(0, recoveries)
         } finally { api.close() }
     }
 
@@ -78,14 +68,12 @@ class WebSessionTransportFailureTest {
             finally { source.close() }
         val programFailure = Error("synthetic program failure using a previous network cause", original)
         val api = FinanceApiClient({ deniedOrigin }, store(), MockEngine { throw programFailure }, allowInsecureHttp = true)
-        var recoveries = 0
         try {
             val actual = assertFails {
-                api.restoreSessionWithOfflineFallback(ApiCredentialSnapshot(token, deniedOrigin)) { recoveries++; cached }
+                api.verifiedSession(ApiCredentialSnapshot(token, deniedOrigin))
             }
             assertFalse(actual is IOException)
             assertTrue(generateSequence<Throwable>(actual) { it.cause }.any { it === programFailure })
-            assertEquals(0, recoveries)
         } finally { api.close() }
     }
 

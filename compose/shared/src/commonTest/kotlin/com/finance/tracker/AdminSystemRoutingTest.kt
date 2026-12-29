@@ -22,11 +22,12 @@ class AdminSystemRoutingTest {
         assertEquals(AppPage.SYSTEM_ADMIN, parseAppRoute("/admin").page)
         assertNull(parseAppRoute("/admin").workspaceId)
         assertEquals("/admin", appPathForRoute(AppRoute(AppPage.SYSTEM_ADMIN)))
+        assertEquals("/admin", appPathForRoute(AppRoute(AppPage.SYSTEM_ADMIN, "w1")))
     }
 
     @Test
     fun adminIsNotAWorkspaceChildRoute() {
-        assertEquals(AppPage.NOT_FOUND, parseAppRoute("/workspace/w1/admin").page)
+        assertEquals(AppPage.NOT_FOUND, parseAppRoute("/w/w1/admin").page)
         assertEquals(AppPage.NOT_FOUND, parseAppRoute("/admin/system-settings").page)
     }
 

@@ -27,4 +27,4 @@
 
 增加方向分支时，为金额符号、类别、来源身份、原始来源行及关系候选分别建立测试。Kotlin 金额断言使用项目精确金额类型，不经过二进制浮点。格式错误、字段问题及业务跳过分别验证，不概括为一律静默跳过或整份拒绝。
 
-实现见[现金来源行归一](../compose/backend/src/main/kotlin/com/finance/tracker/backend/CashStatementRowNormalization.kt)，金额及方向验证见[平台](../compose/backend/src/test/kotlin/com/finance/tracker/backend/PlatformRowNormalizationGoldenTest.kt)、[银行](../compose/backend/src/test/kotlin/com/finance/tracker/backend/BankRowNormalizationGoldenTest.kt)和[工行 PDF](../compose/backend/src/test/kotlin/com/finance/tracker/backend/IcbcPdfRowNormalizationGoldenTest.kt)；关系由[当前导入规格](../openspec/specs/import/statement-import/spec.md)单独约束。
+实现见[现金来源行归一](../compose/rust/crates/ft-import/src/tabular.rs)，金额及方向验证见[平台](../compose/rust/scripts/verify/README.md)、[银行](../compose/rust/scripts/verify/README.md)和[工行 PDF](../compose/rust/scripts/verify/README.md)；关系由[当前导入规格](../openspec/specs/import/statement-import/spec.md)单独约束。

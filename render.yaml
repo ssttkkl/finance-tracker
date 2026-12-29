@@ -2,12 +2,12 @@ services:
   - type: web
     name: finance-tracker-api
     runtime: docker
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
-    healthCheckPath: /health
+    dockerfilePath: ./compose/rust/Dockerfile
+    dockerContext: ./compose/rust
+    healthCheckPath: /healthz
     envVars:
-      - key: FT_HOST
-        value: 0.0.0.0
+      - key: FT_BIND
+        value: 0.0.0.0:8080
       - key: FT_DATABASE_URL
         sync: false
       - key: FT_WEB_ORIGIN
@@ -24,8 +24,8 @@ services:
         sync: false
       - key: FT_R2_REGION
         value: auto
-      # 实例级后台面板：管理员邮箱白名单与配置加密密钥，必须手动填写，不进仓库。
-      - key: FT_ADMIN_EMAILS
+      # 实例级后台面板：管理员用户 ID 列表与配置加密密钥，必须手动填写，不进仓库。
+      - key: FT_ADMIN_USER_IDS
         sync: false
       - key: FT_CONFIG_SECRET
         sync: false

@@ -7,7 +7,6 @@ import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.business.contracts.UserDto
 import com.finance.tracker.business.contracts.WorkspaceDto
 import com.finance.tracker.business.contracts.Role
-import com.finance.tracker.business.contracts.LedgerVersionDto
 import com.finance.tracker.core.TokenStore
 import com.finance.tracker.data.*
 import com.finance.tracker.domain.LedgerCacheScope
@@ -41,12 +40,10 @@ class WebLedgerCacheErasureTest {
         var eviction: LedgerSessionTokenEviction? = null
         try {
             for ((f, token) in listOf(old to "expired", fresh to "new-token")) {
-                f.seed()
                 val cache = f.open()
                 try {
-                    cache.saveOfflineSession(f.scope, token, SessionDto(UserDto("synthetic@example.test"), f.scope.workspaceId,
-                        listOf(WorkspaceDto(f.scope.workspaceId, "Synthetic", Role.EDITOR))))
-                    cache.imports.save("batch", listOf(localCashImportFileFixture()))
+                    cache.registerSession(token)
+                    check(checkNotNull(cache.cashCreationJournal(token)).swap(null, pendingRecord()))
                 } finally { cache.close() }
             }
             val current = fresh.lastTicket()
@@ -60,20 +57,19 @@ class WebLedgerCacheErasureTest {
             val reopened = createPlatformLedgerFactCache(fresh.scope, true,
                 LedgerSessionRegistration(fresh.scope, fresh.directory, current))
             try {
-                assertNotNull(reopened.readOfflineSession(fresh.scope, "new-token"))
-                assertEquals(localCashImportFileFixture().encode(), reopened.imports.read("batch")?.single()?.encode())
+                assertEquals(pendingRecord(), checkNotNull(reopened.cashCreationJournal("new-token")).read())
             } finally { reopened.close() }
             action.clear()
             state(fresh.scope, true, true, false).await()
         } finally { eviction?.close(); old.clean(); fresh.clean() }
     }
 
-    @Test fun verifiedRestorationPrunesRealRevokedMaterialsBeforeRefreshingAndPublishing() = runTest {
+    @Test fun verifiedRestorationPrunesRealRevokedMaterialsWithoutDownloadingFacts() = runTest {
         val active = Fixture(); val revoked = Fixture(active.scope.apiOrigin, active.scope.principal, "revoked")
         val other = Fixture(active.scope.apiOrigin, ledgerOfflinePrincipal("other@example.test"), "other")
         val session = SessionDto(UserDto("synthetic@example.test"), active.scope.workspaceId,
             listOf(WorkspaceDto(active.scope.workspaceId, "Synthetic", Role.EDITOR)))
-        val snapshot = localCashLedgerOwnerSnapshot(); var requests = 0
+        var requests = 0
         var operation: LedgerSessionRestoration? = null
         val api = FinanceApiClient({ active.scope.apiOrigin }, object : TokenStore {
             var token: String? = "synthetic-restoration-token"
@@ -85,12 +81,6 @@ class WebLedgerCacheErasureTest {
             assertEquals("Bearer synthetic-restoration-token", request.headers[HttpHeaders.Authorization])
             val body = when (request.url.encodedPath) {
                 "/api/v1/auth/session" -> Json.encodeToString(session)
-                "/api/v1/ledger/version" -> {
-                    state(revoked.scope, false, false, false).await()
-                    state(other.scope, true, true, false).await()
-                    Json.encodeToString(LedgerVersionDto(snapshot.ledgerSeq))
-                }
-                "/api/v1/ledger/snapshot" -> Json.encodeToString(snapshot)
                 else -> error("Unexpected request")
             }
             respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
@@ -102,8 +92,11 @@ class WebLedgerCacheErasureTest {
             val recovery = LedgerSessionRestoration(api, ApiCredentialSnapshot("synthetic-restoration-token", active.scope.apiOrigin),
                 active.directory, ticket).also { operation = it }
             assertEquals(session, recovery.restore())
-            assertNotNull(recovery.page()); assertEquals(3, requests)
-            assertEquals(active.scope, active.directory.current(ticket))
+            assertEquals(1, requests)
+            state(revoked.scope, false, false, false).await()
+            state(other.scope, true, true, false).await()
+            assertNull(assertNotNull(recovery.cashCreationJournal()).read())
+            assertNull(active.directory.current(ticket))
             assertEquals(setOf(active.scope, other.scope), active.directory.scopes(ticket).toSet())
             assertEquals(otherDigest, digest(other.scope).await().toString())
             state(active.scope, true, true, true).await()
@@ -177,7 +170,7 @@ class WebLedgerCacheErasureTest {
             assertEquals(listOf(fixture.scope), fixture.directory.scopes(fixture.scope.apiOrigin))
             val fresh = fixture.open()
             try {
-                assertNotNull(fresh.read(fixture.scope))
+                assertNotNull(fresh.testJournal().read())
                 val freshMaterials = digest(fixture.scope).await().toString()
                 assertFailsWith<CancellationException> { erasure.clear() }
                 assertEquals(freshMaterials, digest(fixture.scope).await().toString())
@@ -208,7 +201,7 @@ class WebLedgerCacheErasureTest {
             val invalid = if (badPrincipal) fixture.scope.copy(principal = "synthetic-non-hash")
                 else fixture.scope.copy(apiOrigin = fixture.scope.apiOrigin + "/")
             val cache = createWebLedgerFactCache(invalid)
-            try { cache.replace(invalid, localCashLedgerOwnerSnapshot()) } finally { cache.close() }
+            try { check(cache.testJournal().swap(null, pendingRecord())) } finally { cache.close() }
             try {
                 val before = digest(invalid).await().toString()
                 assertFailsWith<IllegalArgumentException> { createWebLedgerCacheErasure(invalid, fixture.directory).clear() }
@@ -231,11 +224,11 @@ class WebLedgerCacheErasureTest {
                 assertTrue(fixture.directory.scopes(fixture.scope.apiOrigin).isEmpty())
                 erasure.clear()
                 val fresh = fixture.open()
-                val facts = localCashLedgerOwnerSnapshot()
+                val pending = pendingRecord()
                 try {
-                    fresh.replace(fixture.scope, facts)
+                    check(fresh.testJournal().swap(null, pending))
                     erasure.clear()
-                    assertEquals(facts, fresh.read(fixture.scope))
+                    assertEquals(pending, fresh.testJournal().read())
                 } finally { fresh.clear(fixture.scope) }
             } finally { fixture.clean() }
         }
@@ -280,11 +273,11 @@ class WebLedgerCacheErasureTest {
             fixture.beforeCas = null
             assertTrue(fixture.directory.scopes(fixture.scope.apiOrigin).isEmpty())
             val fresh = fixture.open()
-            val facts = localCashLedgerOwnerSnapshot()
+            val pending = pendingRecord()
             try {
-                fresh.replace(fixture.scope, facts)
+                check(fresh.testJournal().swap(null, pending))
                 erasure.clear()
-                assertEquals(facts, fresh.read(fixture.scope))
+                assertEquals(pending, fresh.testJournal().read())
             } finally { fresh.clear(fixture.scope) }
         } finally { releaseMetadata().await(); clearing.cancelAndJoin(); fixture.beforeCas = null; fixture.clean() }
     }
@@ -300,11 +293,11 @@ class WebLedgerCacheErasureTest {
             assertTrue(fixture.directory.scopes(fixture.scope.apiOrigin).isEmpty())
             fixture.advanceOperation()
             val fresh = fixture.open()
-            val facts = localCashLedgerOwnerSnapshot()
+            val pending = pendingRecord()
             try {
-                fresh.replace(fixture.scope, facts)
+                check(fresh.testJournal().swap(null, pending))
                 erasure.clear()
-                assertEquals(facts, fresh.read(fixture.scope))
+                assertEquals(pending, fresh.testJournal().read())
             } finally { fresh.clear(fixture.scope) }
         } finally { restoreFinalCloseProbe().await(); fixture.clean() }
     }
@@ -319,7 +312,7 @@ class WebLedgerCacheErasureTest {
             fixture.advanceOperation()
             val fresh = fixture.open()
             try {
-                fresh.replace(fixture.scope, localCashLedgerOwnerSnapshot())
+                check(fresh.testJournal().swap(null, pendingRecord()))
                 val materials = digest(fixture.scope).await().toString()
                 erasure.close(); erasure.close()
                 assertEquals(materials, digest(fixture.scope).await().toString())
@@ -352,7 +345,7 @@ class WebLedgerCacheErasureTest {
         }
         suspend fun seed() {
             val cache = open()
-            try { cache.replace(scope, localCashLedgerOwnerSnapshot().copy(workspaceId = scope.workspaceId)) } finally { cache.close() }
+            try { check(cache.testJournal().swap(null, pendingRecord())) } finally { cache.close() }
         }
         suspend fun clean() {
             beforeCas = null

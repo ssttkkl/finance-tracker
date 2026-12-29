@@ -1,0 +1,1216 @@
+{
+  "models": {
+    "OnlineReceiptRequest": {
+      "receipt_id": "String?",
+      "idempotency_key": "String?"
+    },
+    "OnlineResultsRequest": {
+      "receipt_id": "String",
+      "result_kind": "String",
+      "after": "String",
+      "limit": "i32"
+    },
+    "OnlineImportResult": {
+      "result_id": "String",
+      "item_ref": "String",
+      "outcome": "String",
+      "code": "String?",
+      "operation_ref": "String?",
+      "transaction_id": "String?",
+      "relation_id": "String?",
+      "account_id": "String?"
+    },
+    "OnlineResultProjection": {
+      "transaction_id": "String",
+      "projection_id": "String"
+    },
+    "OnlineResultsPage": {
+      "receipt_id": "String",
+      "result_kind": "String",
+      "items": "OnlineImportResult[]",
+      "next_after": "String?",
+      "projection_refs": "OnlineResultProjection[]",
+      "projection_version": "i64"
+    },
+    "ConfirmOnlineImport": {
+      "session_id": "String",
+      "plan_id": "String",
+      "expected_session_revision": "i64"
+    },
+    "OnlineImportReceipt": {
+      "receipt_id": "String",
+      "session_id": "String",
+      "session_revision": "i64",
+      "plan_id": "String",
+      "operation_kind": "String",
+      "committed": "bool",
+      "status": "String",
+      "commit_outcome": "CashCreationOutcome",
+      "created_at": "String",
+      "ledger_seq": "String",
+      "posted_count": "i32",
+      "draft_count": "i32",
+      "duplicate_count": "i32",
+      "skipped_count": "i32",
+      "updated_count": "i32",
+      "deferred_count": "i32"
+    },
+    "OnlineImportResolution": {
+      "status": "String",
+      "receipt": "OnlineImportReceipt?"
+    },
+    "OnlineDetailRequest": {
+      "session_id": "String",
+      "plan_id": "String",
+      "preview_item_id": "String"
+    },
+    "OnlinePlanComponent": {
+      "source_account_ref": "String",
+      "label": "String",
+      "account_id": "String?",
+      "amount": "String?",
+      "currency": "String",
+      "ordinal": "i32"
+    },
+    "OnlinePlanEntry": {
+      "edit_ref": "String",
+      "editable_fields": "String[]",
+      "counterparty_account": "String",
+      "counterparty_account_attrs": "String[]",
+      "counterparty": "String",
+      "note": "String",
+      "category_id": "String?"
+    },
+    "OnlineSourceChange": {
+      "field": "String",
+      "source_field": "String?",
+      "before": "String",
+      "after": "String"
+    },
+    "OnlineFoldedSource": {
+      "edit_ref": "String",
+      "source_note": "String",
+      "source_counterparty": "String",
+      "source_payload": "JsonObject"
+    },
+    "OnlinePlanPeer": {
+      "row_ref": "String?",
+      "transaction_id": "String?",
+      "account_id": "String",
+      "amount": "String",
+      "currency": "String",
+      "occurred_at": "String",
+      "counterparty": "String",
+      "note": "String",
+      "folded_source": "OnlineFoldedSource?"
+    },
+    "OnlineMergedRefund": {
+      "relation_id": "String",
+      "expense": "OnlinePlanPeer",
+      "refund": "OnlinePlanPeer"
+    },
+    "OnlinePlanRelation": {
+      "suggestion_id": "String",
+      "kind": "String",
+      "action": "String",
+      "is_primary": "bool",
+      "peer": "OnlinePlanPeer",
+      "merged_refund": "OnlineMergedRefund?"
+    },
+    "OnlinePlanDetail": {
+      "session_id": "String",
+      "plan_id": "String",
+      "item": "OnlinePlanRow",
+      "entry": "OnlinePlanEntry",
+      "source_note": "String",
+      "source_counterparty": "String",
+      "planned_action": "String",
+      "allowed_actions": "String[]",
+      "editable_fields": "String[]",
+      "source_type": "String",
+      "source_payload": "JsonObject",
+      "account_id": "String?",
+      "components": "OnlinePlanComponent[]",
+      "changes": "OnlineSourceChange[]",
+      "relations": "OnlinePlanRelation[]"
+    },
+    "OnlineSummaryRequest": {
+      "session_id": "String",
+      "plan_id": "String",
+      "timezone": "String"
+    },
+    "OnlineSummaryGroup": {
+      "count": "i32",
+      "months": "CashMonthlySummary[]"
+    },
+    "OnlinePlanSummary": {
+      "session_id": "String",
+      "plan_id": "String",
+      "timezone": "String",
+      "all": "OnlineSummaryGroup",
+      "confirmed": "OnlineSummaryGroup",
+      "pending": "OnlineSummaryGroup",
+      "can_commit": "bool",
+      "duplicate_count": "i32",
+      "skipped_count": "i32",
+      "updated_count": "i32",
+      "deferred_count": "i32",
+      "posted_count": "i32",
+      "draft_count": "i32",
+      "folded_count": "i32"
+    },
+    "OnlineItemsRequest": {
+      "session_id": "String",
+      "plan_id": "String",
+      "limit": "i32",
+      "cursor": "String?",
+      "start_index": "i32?",
+      "confirmation_status": "String"
+    },
+    "OnlineProcessingRequest": {
+      "session_id": "String",
+      "plan_id": "String",
+      "limit": "i32",
+      "cursor": "String?"
+    },
+    "OnlineItemsPage": {
+      "session_id": "String",
+      "plan_id": "String",
+      "start_index": "i32",
+      "total_count": "i32",
+      "next_cursor": "String?",
+      "items": "OnlinePlanRow[]"
+    },
+    "OnlineProcessingPage": {
+      "session_id": "String",
+      "plan_id": "String",
+      "start_index": "i32",
+      "total_count": "i32",
+      "next_cursor": "String?",
+      "items": "OnlineSkippedRow[]"
+    },
+    "OnlinePlanRow": {
+      "preview_item_id": "String",
+      "row_ref": "String",
+      "file_ref": "String",
+      "confirmation_status": "String",
+      "anticipated_state": "String",
+      "statistics_eligible": "bool",
+      "occurred_at": "String",
+      "record_type": "String",
+      "record_subtype": "String",
+      "amount": "String",
+      "currency": "String",
+      "counterparty": "String",
+      "note": "String",
+      "accounts": "String[]",
+      "issue_codes": "String[]",
+      "category_id": "String?",
+      "is_update": "bool",
+      "net_amount": "String?"
+    },
+    "OnlineSkippedRow": {
+      "row_ref": "String",
+      "file_ref": "String",
+      "planned_action": "String",
+      "code": "String",
+      "message": "String"
+    },
+    "CreateOnlinePlan": {
+      "session_id": "String",
+      "expected_session_revision": "i64",
+      "previous_plan_id": "String?",
+      "account_selections": "OnlineAccountSelection[]",
+      "entry_choices": "OnlineEntryChoice[]?",
+      "row_choices": "OnlineRowChoice[]?"
+    },
+    "OnlineRowChoice": {
+      "row_ref": "String",
+      "action": "String",
+      "patch": "JsonObject"
+    },
+    "OnlineEntryChoice": {
+      "edit_ref": "String",
+      "patch": "JsonObject"
+    },
+    "OnlineAccountSelection": {
+      "source_account_ref": "String",
+      "account_id": "String?",
+      "expected_account_revision": "i64?"
+    },
+    "OnlinePlanRef": {
+      "session_id": "String",
+      "session_revision": "i64",
+      "plan_id": "String",
+      "expires_at": "String",
+      "posted_count": "i32",
+      "draft_count": "i32",
+      "processing_count": "i32"
+    },
+    "ClosedImport": {
+      "session_id": "String",
+      "session_revision": "i64",
+      "state": "String"
+    },
+    "RemoveImportFile": {
+      "session_id": "String",
+      "expected_session_revision": "i64",
+      "file_ref": "String"
+    },
+    "ImportContextRequest": {
+      "session_id": "String"
+    },
+    "OnlineImportContext": {
+      "session_id": "String",
+      "session_revision": "i64",
+      "expires_at": "String",
+      "state": "String",
+      "files": "OnlineImportFile[]",
+      "source_accounts": "OnlineImportSource[]",
+      "can_preview": "bool",
+      "last_plan_id": "String?",
+      "row_choices": "OnlineRowChoice[]",
+      "entry_choices": "OnlineEntryChoice[]"
+    },
+    "OnlineImportFile": {
+      "file_ref": "String",
+      "client_file_ref": "String",
+      "source_type": "String?",
+      "recognized_row_count": "i32",
+      "status": "String",
+      "issue_code": "String?",
+      "selection_order": "i64?"
+    },
+    "OnlineImportSource": {
+      "source_account_ref": "String",
+      "source_type": "String",
+      "display_name": "String",
+      "currencies": "String[]",
+      "row_count": "i32",
+      "suggested_account_id": "String?",
+      "expected_account_revision": "i64?",
+      "basis": "String",
+      "selection_recorded": "bool",
+      "selected_account_id": "String?",
+      "selected_account_revision": "i64?"
+    },
+    "CreateCashAccount": {
+      "name": "String",
+      "type": "String",
+      "currencies": "String[]"
+    },
+    "UpdateCashAccount": {
+      "expected_revision": "i64",
+      "patch": "CashAccountPatch"
+    },
+    "CashAccountPatch": {
+      "name": "String?",
+      "active": "bool?",
+      "currencies": "String[]?"
+    },
+    "ImportCurrencyRequirement": {
+      "idempotency_key": "String",
+      "account_id": "String",
+      "expected_revision": "i64",
+      "currencies": "String[]"
+    },
+    "CurrencyRequirements": {
+      "items": "ImportCurrencyRequirement[]"
+    },
+    "DeleteCashAccount": {
+      "expected_revision": "i64"
+    },
+    "ManualTransferCommand": {
+      "from_account": "String",
+      "to_account": "String",
+      "amount": "String",
+      "from_currency": "String",
+      "to_currency": "String",
+      "date": "String",
+      "time": "String",
+      "to_amount": "String?",
+      "note": "String?"
+    },
+    "ManualCashCommand": {
+      "account_name": "String",
+      "amount": "String",
+      "currency": "String",
+      "occurred_at": "String",
+      "record_type": "String",
+      "record_subtype": "String?",
+      "counterparty": "String?",
+      "counterparty_account": "String?",
+      "counterparty_account_attrs": "String[]?",
+      "note": "String?",
+      "category_id": "String?"
+    },
+    "CashCreationReceipt": {
+      "receipt_id": "String",
+      "operation_kind": "String",
+      "committed": "bool",
+      "created_at": "String",
+      "ledger_seq": "String",
+      "retained_transaction_id": "String?",
+      "status": "String",
+      "commit_outcome": "CashCreationOutcome?"
+    },
+    "CashCreationOutcome": {
+      "has_new_failures": "bool",
+      "has_business_writes": "bool",
+      "reason_codes": "String[]"
+    },
+    "CashAccountDirectory": {
+      "items": "AccountReference[]"
+    },
+    "CashAccountDetails": {
+      "account": "CashAccountView",
+      "balances": "CashAccountBalance[]"
+    },
+    "CashAccountView": {
+      "account_id": "String",
+      "name": "String",
+      "type": "String",
+      "active": "bool",
+      "currencies": "String[]",
+      "account_revision": "i64",
+      "deleted": "bool",
+      "capabilities": "CashAccountCapabilities"
+    },
+    "CashAccountCapabilities": {
+      "can_update": "bool",
+      "can_delete": "bool"
+    },
+    "CashAccountBalance": {
+      "name": "String",
+      "type": "String",
+      "currency": "String",
+      "active": "bool",
+      "balance": "String"
+    },
+    "AccountReference": {
+      "id": "i64",
+      "name": "String",
+      "type": "String",
+      "active": "bool",
+      "currencies": "String[]?"
+    },
+    "CashCategoryPathItem": {
+      "id": "String",
+      "name": "String"
+    },
+    "CashCategory": {
+      "id": "String",
+      "parent_id": "String?",
+      "name": "String",
+      "description": "String?",
+      "path": "CashCategoryPathItem[]",
+      "depth": "i32",
+      "sort_order": "i32",
+      "revision": "i64"
+    },
+    "AcceptedRelationSummary": {
+      "kind": "String",
+      "count": "i32"
+    },
+    "CashTransfer": {
+      "from_account": "AccountReference",
+      "from_amount": "String",
+      "from_currency": "String",
+      "to_account": "AccountReference",
+      "to_amount": "String",
+      "to_currency": "String"
+    },
+    "CashProjection": {
+      "projection_id": "String",
+      "occurred_at": "String?",
+      "account": "AccountReference?",
+      "counterparty": "String",
+      "category": "CashCategory?",
+      "note": "String",
+      "amount": "String?",
+      "currency": "String?",
+      "economic_type": "String?",
+      "business_label": "String?",
+      "composition": "String[]",
+      "member_count": "i32",
+      "accepted_relation_summary": "AcceptedRelationSummary[]",
+      "source_type": "String?",
+      "source_types": "String[]",
+      "record_id": "String",
+      "visible": "bool",
+      "hidden_reason": "String?",
+      "transfer": "CashTransfer?",
+      "state": "String",
+      "statistics_eligible": "bool",
+      "attention_count": "i64",
+      "confirmation_status": "String",
+      "projection_version": "i64?",
+      "entry_id": "String?",
+      "transaction_id": "String",
+      "record_type": "String?",
+      "record_subtype": "String?",
+      "attention_codes": "String[]",
+      "component_accounts": "AccountReference[]"
+    },
+    "CashEconomicTypeFilterOption": {
+      "economic_type": "String",
+      "business_labels": "String[]"
+    },
+    "CashFilterOptions": {
+      "categories": "CashCategory[]",
+      "currencies": "String[]",
+      "economic_types": "CashEconomicTypeFilterOption[]"
+    },
+    "CashMonthlyCurrencySummary": {
+      "currency": "String",
+      "income": "String",
+      "expense": "String"
+    },
+    "CashMonthlySummary": {
+      "month": "String",
+      "currencies": "CashMonthlyCurrencySummary[]"
+    },
+    "CashMonthPosition": {
+      "month": "String",
+      "start_index": "i32",
+      "end_index": "i32"
+    },
+    "CashPage": {
+      "projection_version": "i64",
+      "items": "CashProjection[]",
+      "next_cursor": "String?",
+      "page_size": "i32",
+      "filters": "FilterMap",
+      "filter_options": "CashFilterOptions",
+      "monthly_summaries": "CashMonthlySummary[]",
+      "pending_item_count": "i64",
+      "pending_relation_count": "i64?",
+      "month_positions": "CashMonthPosition[]",
+      "start_index": "i32?",
+      "total_count": "i32?",
+      "items_before": "i32?",
+      "items_after": "i32?",
+      "snapshot": "String?"
+    },
+    "CashFilters": {
+      "date_from": "String?",
+      "date_to": "String?",
+      "account_id": "String?",
+      "counterparty": "String?",
+      "category_id": "String?",
+      "uncategorized": "String?",
+      "currency": "String?",
+      "amount_min": "String?",
+      "amount_max": "String?",
+      "economic_type": "String?",
+      "business_label": "String?",
+      "composition": "String?",
+      "state": "String?",
+      "confirmation_status": "String?",
+      "hide_zero_amount": "String?",
+      "import_transaction_ids": "IdSet?",
+      "import_receipt_id": "String?"
+    },
+    "CashPageRequest": {
+      "filters": "CashFilters",
+      "timezone": "String",
+      "limit": "i32",
+      "cursor": "String?",
+      "start_index": "i32?",
+      "expected_snapshot": "String?",
+      "expected_ledger_seq": "i64?"
+    },
+    "SimpleOption": {
+      "value": "String",
+      "label": "String"
+    },
+    "RecordTypeOption": {
+      "value": "String",
+      "label": "String",
+      "subtypes": "SimpleOption[]"
+    },
+    "LedgerOptions": {
+      "record_types": "RecordTypeOption[]",
+      "relation_types": "SimpleOption[]"
+    },
+    "CashCatalog": {
+      "accounts": "AccountReference[]",
+      "options": "LedgerOptions",
+      "categories": "CatalogCategories"
+    },
+    "CatalogCategory": {
+      "id": "String",
+      "parent_id": "String?",
+      "name": "String",
+      "description": "String?",
+      "ancestors": "CashCategoryPathItem[]",
+      "depth": "i32",
+      "sort_order": "i32",
+      "revision": "i64"
+    },
+    "CatalogCategories": {
+      "revision": "i64",
+      "items": "CatalogCategory[]"
+    },
+    "OnlineLedgerVersion": {
+      "ledger_seq": "i64",
+      "rules_version": "i32"
+    },
+    "CashMembersRequest": {
+      "projection_id": "String"
+    },
+    "CashCurrentMember": {
+      "transaction_id": "String",
+      "row_revision": "i64",
+      "confirmation_status": "String"
+    },
+    "CashCurrentMembers": {
+      "projection_version": "i64",
+      "members": "CashCurrentMember[]"
+    },
+    "CashRecordRelationView": {
+      "relation_id": "String",
+      "kind": "String",
+      "state": "String",
+      "active": "bool",
+      "row_revision": "i64",
+      "decision_group_id": "String?"
+    },
+    "OnlineSourcePart": {
+      "id": "String",
+      "amount": "String?",
+      "currency": "String?",
+      "account_name": "String",
+      "label": "String"
+    },
+    "OnlineSourceMember": {
+      "id": "String",
+      "row_revision": "i64",
+      "fields": "JsonObject",
+      "account_name": "String",
+      "components": "OnlineSourcePart[]",
+      "relations": "CashRecordRelationView[]"
+    },
+    "OnlineCashSources": {
+      "projection_version": "i64",
+      "projection": "CashProjection",
+      "members": "OnlineSourceMember[]"
+    },
+    "CashPlanDisplay": {
+      "occurred_at": "String?",
+      "amount": "String?",
+      "currency": "String?",
+      "counterparty": "String?",
+      "note": "String?",
+      "accounts": "String[]",
+      "category_id": "String?",
+      "counterparty_account": "String?",
+      "counterparty_account_attrs": "String[]?",
+      "record_type": "String?",
+      "record_subtype": "String?"
+    },
+    "CashEntryView": {
+      "entry_id": "String",
+      "revision": "i64",
+      "fields": "JsonObject",
+      "manual_fields": "String[]",
+      "editable_fields": "String[]",
+      "supports_transfer_edit": "bool",
+      "original_note": "String",
+      "original_note_token": "String"
+    },
+    "CashIdentityCandidate": {
+      "transaction_id": "String",
+      "row_revision": "i64",
+      "state": "String",
+      "display": "CashPlanDisplay"
+    },
+    "CashRecordIssue": {
+      "issue_id": "String",
+      "revision": "i64",
+      "code": "String",
+      "message": "String",
+      "field_path": "String?",
+      "blocking_scope": "String",
+      "next_action": "String",
+      "after_import_action": "String?",
+      "allowed_resolutions": "String[]",
+      "pending_fields": "JsonObject",
+      "pending_source_payload": "JsonObject?",
+      "pending_source_payload_present": "bool?",
+      "candidates": "CashIdentityCandidate[]"
+    },
+    "CashCurrentProjectionRef": {
+      "transaction_id": "String",
+      "projection_id": "String",
+      "attention_count": "i64",
+      "projection_version": "i64"
+    },
+    "CashCurrentRecord": {
+      "record_origin": "String",
+      "entry": "CashEntryView?",
+      "transaction_id": "String",
+      "state": "String",
+      "row_revision": "i64",
+      "confirmation_status": "String",
+      "fields": "JsonObject",
+      "editable_fields": "String[]",
+      "issues": "CashRecordIssue[]",
+      "relations": "CashRecordRelationView[]",
+      "projection_ref": "CashCurrentProjectionRef?",
+      "component_choices": "CashAssociationComponentChoice[]",
+      "unavailable_reason": "String?",
+      "ledger_seq": "i64?"
+    },
+    "CashAssociationComponentChoice": {
+      "anchor_component_id": "String",
+      "target_component_id": "String"
+    },
+    "CashRecordRequest": {
+      "transaction_id": "String"
+    }
+  },
+  "kotlin_defaults": {
+    "OnlineImportFile": { "selection_order": "null" },
+    "CreateOnlinePlan": { "entry_choices": "null", "row_choices": "null" },
+    "ManualTransferCommand": {"to_amount": "null", "note": "null"},
+    "ManualCashCommand": {
+      "record_subtype": "null",
+      "counterparty": "null",
+      "counterparty_account": "null",
+      "counterparty_account_attrs": "null",
+      "note": "null",
+      "category_id": "null"
+    },
+    "AccountReference": {
+      "active": "true",
+      "currencies": "null"
+    },
+    "CashCategory": {
+      "parent_id": "null",
+      "description": "null",
+      "path": "emptyList()",
+      "depth": "1",
+      "sort_order": "0",
+      "revision": "0"
+    },
+    "AcceptedRelationSummary": {
+      "count": "0"
+    },
+    "CashProjection": {
+      "account": "null",
+      "counterparty": "\"\"",
+      "category": "null",
+      "note": "\"\"",
+      "business_label": "null",
+      "composition": "emptyList()",
+      "member_count": "1",
+      "accepted_relation_summary": "emptyList()",
+      "source_type": "null",
+      "source_types": "emptyList()",
+      "visible": "true",
+      "hidden_reason": "null",
+      "transfer": "null",
+      "state": "\"posted\"",
+      "statistics_eligible": "true",
+      "attention_count": "0",
+      "confirmation_status": "\"confirmed\"",
+      "projection_version": "null",
+      "entry_id": "null",
+      "record_type": "null",
+      "record_subtype": "null",
+      "attention_codes": "emptyList()",
+      "component_accounts": "emptyList()"
+    },
+    "CashEconomicTypeFilterOption": {
+      "business_labels": "emptyList()"
+    },
+    "CashFilterOptions": {
+      "categories": "emptyList()",
+      "currencies": "emptyList()",
+      "economic_types": "emptyList()"
+    },
+    "CashMonthlySummary": {
+      "currencies": "emptyList()"
+    },
+    "CashPage": {
+      "items": "emptyList()",
+      "next_cursor": "null",
+      "page_size": "0",
+      "filters": "emptyMap()",
+      "filter_options": "CashFilterOptionsDto()",
+      "monthly_summaries": "emptyList()",
+      "pending_item_count": "0",
+      "pending_relation_count": "null",
+      "month_positions": "emptyList()",
+      "start_index": "null",
+      "total_count": "null",
+      "items_before": "null",
+      "items_after": "null",
+      "snapshot": "null"
+    },
+    "CashFilters": {
+      "date_from": "null",
+      "date_to": "null",
+      "account_id": "null",
+      "counterparty": "null",
+      "category_id": "null",
+      "uncategorized": "null",
+      "currency": "null",
+      "amount_min": "null",
+      "amount_max": "null",
+      "economic_type": "null",
+      "business_label": "null",
+      "composition": "null",
+      "state": "null",
+      "confirmation_status": "null",
+      "hide_zero_amount": "null",
+      "import_transaction_ids": "null",
+      "import_receipt_id": "null"
+    },
+    "CashPageRequest": {
+      "cursor": "null",
+      "start_index": "null",
+      "expected_snapshot": "null",
+      "expected_ledger_seq": "null"
+    },
+    "RecordTypeOption": {
+      "subtypes": "emptyList()"
+    },
+    "LedgerOptions": {
+      "record_types": "emptyList()",
+      "relation_types": "emptyList()"
+    },
+    "CashRecordRelationView": {
+      "decision_group_id": "null"
+    },
+    "CashPlanDisplay": {
+      "category_id": "null",
+      "counterparty_account": "null",
+      "counterparty_account_attrs": "null",
+      "record_type": "null",
+      "record_subtype": "null"
+    },
+    "CashRecordIssue": {
+      "field_path": "null",
+      "after_import_action": "null",
+      "pending_source_payload": "null",
+      "pending_source_payload_present": "null",
+      "candidates": "emptyList()"
+    },
+    "CashCurrentRecord": {
+      "entry": "null",
+      "projection_ref": "null",
+      "component_choices": "emptyList()",
+      "unavailable_reason": "null",
+      "ledger_seq": "null"
+    }
+  },
+  "inputs": [
+    "OnlineReceiptRequest",
+    "OnlineResultsRequest",
+    "ConfirmOnlineImport",
+    "OnlineDetailRequest",
+    "OnlineSummaryRequest",
+    "OnlineItemsRequest",
+    "OnlineProcessingRequest",
+    "CreateOnlinePlan",
+    "OnlineEntryChoice",
+    "OnlineRowChoice",
+    "OnlineAccountSelection",
+    "RemoveImportFile",
+    "ImportContextRequest",
+    "CreateCashAccount",
+    "CashAccountPatch",
+    "UpdateCashAccount",
+    "DeleteCashAccount",
+    "ImportCurrencyRequirement",
+    "CurrencyRequirements",
+    "ManualTransferCommand",
+    "ManualCashCommand",
+    "CashPageRequest",
+    "CashFilters",
+    "CashMembersRequest",
+    "CashRecordRequest"
+  ],
+  "operations": {
+    "online_import_receipt": [
+      "POST",
+      "/api/v1/cash-import/receipt",
+      "OnlineReceiptRequest",
+      "OnlineImportReceipt"
+    ],
+    "online_import_results": [
+      "POST",
+      "/api/v1/cash-import/results",
+      "OnlineResultsRequest",
+      "OnlineResultsPage"
+    ],
+    "confirm_online_import": [
+      "POST",
+      "/api/v1/cash-import/plans/confirm",
+      "ConfirmOnlineImport",
+      "OnlineImportReceipt"
+    ],
+    "resolve_online_import": [
+      "POST",
+      "/api/v1/cash-import/plans/resolve",
+      "ConfirmOnlineImport",
+      "OnlineImportResolution"
+    ],
+    "online_plan_detail": [
+      "POST",
+      "/api/v1/cash-import/plans/detail",
+      "OnlineDetailRequest",
+      "OnlinePlanDetail"
+    ],
+    "online_plan_summary": [
+      "POST",
+      "/api/v1/cash-import/plans/summary",
+      "OnlineSummaryRequest",
+      "OnlinePlanSummary"
+    ],
+    "online_plan_items": [
+      "POST",
+      "/api/v1/cash-import/plans/items",
+      "OnlineItemsRequest",
+      "OnlineItemsPage"
+    ],
+    "online_plan_processing": [
+      "POST",
+      "/api/v1/cash-import/plans/processing",
+      "OnlineProcessingRequest",
+      "OnlineProcessingPage"
+    ],
+    "create_online_plan": [
+      "POST",
+      "/api/v1/cash-import/plans",
+      "CreateOnlinePlan",
+      "OnlinePlanRef"
+    ],
+    "cancel_import": [
+      "POST",
+      "/api/v1/cash-import/cancel",
+      "ImportContextRequest",
+      "ClosedImport"
+    ],
+    "remove_import_file": [
+      "POST",
+      "/api/v1/cash-import/files/remove",
+      "RemoveImportFile",
+      "OnlineImportContext"
+    ],
+    "import_context": [
+      "POST",
+      "/api/v1/cash-import/context",
+      "ImportContextRequest",
+      "OnlineImportContext"
+    ],
+    "cash_page": [
+      "POST",
+      "/api/v1/cash-ledger/page",
+      "CashPageRequest",
+      "CashPage"
+    ],
+    "cash_catalog": [
+      "GET",
+      "/api/v1/cash-ledger/catalog",
+      null,
+      "CashCatalog"
+    ],
+    "ledger_version": [
+      "GET",
+      "/api/v1/ledger/version",
+      null,
+      "OnlineLedgerVersion"
+    ],
+    "cash_members": [
+      "POST",
+      "/api/v1/cash-ledger/members",
+      "CashMembersRequest",
+      "CashCurrentMembers"
+    ],
+    "cash_sources": [
+      "POST",
+      "/api/v1/cash-ledger/sources",
+      "CashMembersRequest",
+      "OnlineCashSources"
+    ],
+    "cash_record": [
+      "POST",
+      "/api/v1/cash-ledger/record",
+      "CashRecordRequest",
+      "CashCurrentRecord"
+    ]
+  },
+  "issue_reasons": {
+    "entry_changed": [
+      "这笔收支已变化，请刷新后重试",
+      "open_record"
+    ],
+    "common_field_conflict": [
+      "合并信息存在不同的人工修改，请确认",
+      "review_relation"
+    ],
+    "inheritance_required": [
+      "请选择是否保留整笔修改",
+      "review_relation"
+    ],
+    "manual_relation_forbidden": [
+      "手工流水不能与其他流水合并",
+      "review_relation"
+    ],
+    "account_missing": [
+      "尚未选择账户",
+      "edit"
+    ],
+    "account_unavailable": [
+      "账户暂不可用",
+      "edit"
+    ],
+    "account_changed": [
+      "账户信息已变化，请重新选择",
+      "edit"
+    ],
+    "account_currency_missing": [
+      "账户尚未支持该币种",
+      "edit"
+    ],
+    "funding_unrecognized": [
+      "尚未确认资金账户",
+      "edit"
+    ],
+    "allocation_amount_missing": [
+      "尚未补齐各账户金额",
+      "edit"
+    ],
+    "allocation_amount_invalid": [
+      "账单中的分摊金额无法识别，请检查各账户金额",
+      "edit"
+    ],
+    "allocation_amount_mismatch": [
+      "各账户金额与合计不符",
+      "edit"
+    ],
+    "amount_unreadable": [
+      "金额无法识别",
+      "edit"
+    ],
+    "time_unreadable": [
+      "交易时间无法识别",
+      "edit"
+    ],
+    "currency_unrecognized": [
+      "币种无法识别",
+      "edit"
+    ],
+    "direction_unrecognized": [
+      "收支方向需要补充",
+      "edit"
+    ],
+    "posting_incomplete": [
+      "流水信息尚未补齐",
+      "edit"
+    ],
+    "incomplete_record": [
+      "流水信息尚未补齐",
+      "edit"
+    ],
+    "allocation_missing": [
+      "尚未补齐各账户金额",
+      "edit"
+    ],
+    "component_total_mismatch": [
+      "各账户金额与合计不符",
+      "edit"
+    ],
+    "component_direction_mismatch": [
+      "各账户的收支方向不一致",
+      "edit"
+    ],
+    "component_currency_mismatch": [
+      "各账户金额的币种不一致",
+      "edit"
+    ],
+    "component_account_mismatch": [
+      "账户与资金分配不一致，请检查",
+      "edit"
+    ],
+    "component_reference_invalid": [
+      "账户明细已变化，请重新检查",
+      "edit"
+    ],
+    "duplicate_component_ordinal": [
+      "账户明细有重复项，请检查",
+      "edit"
+    ],
+    "funding_unreadable": [
+      "资金信息无法识别，已跳过",
+      "reselect_file"
+    ],
+    "category_unavailable": [
+      "所选分类已不可用",
+      "edit"
+    ],
+    "source_update_pending": [
+      "账单更新尚未确认，可稍后处理",
+      "open_record"
+    ],
+    "batch_choice_conflict": [
+      "同一笔流水有不同的修改，请重新选择",
+      "edit"
+    ],
+    "row_not_selected": [
+      "这条记录未选择导入",
+      "none"
+    ],
+    "fixed_field_conflict": [
+      "账单与已有流水的固定信息不同，未更新",
+      "open_record"
+    ],
+    "field_not_editable": [
+      "这项信息不能修改",
+      "edit"
+    ],
+    "invalid_field": [
+      "请检查流水信息",
+      "edit"
+    ],
+    "invalid_record_type": [
+      "流水类型与业务细分不符",
+      "edit"
+    ],
+    "source_identity_ambiguous": [
+      "暂时无法确认是否重复，可稍后处理",
+      "open_record"
+    ],
+    "source_identity_conflict": [
+      "来源信息与已有流水不一致",
+      "open_record"
+    ],
+    "source_document_conflict": [
+      "同一账单的页面内容不一致",
+      "reselect_file"
+    ],
+    "batch_identity_conflict": [
+      "同一笔流水在所选账单中的内容不一致",
+      "reselect_file"
+    ],
+    "row_unreadable": [
+      "这条记录无法识别，已跳过",
+      "reselect_file"
+    ],
+    "row_save_failed": [
+      "这条流水未能保存，请稍后重试",
+      "retry"
+    ],
+    "record_changed": [
+      "已有流水已变化，本次未更新",
+      "open_record"
+    ],
+    "issue_changed": [
+      "待处理内容已变化，请刷新后重试",
+      "open_record"
+    ],
+    "issue_resolution_invalid": [
+      "当前处理方式不可用，请刷新后重试",
+      "open_record"
+    ],
+    "source_resolution_conflict": [
+      "待采用的信息不一致，请重新选择",
+      "open_record"
+    ],
+    "source_evidence_save_failed": [
+      "账单信息未能保存，请稍后重试",
+      "retry"
+    ],
+    "retry_aliases_incomplete": [
+      "相关账单已移除，请重新导入",
+      "reselect_file"
+    ],
+    "retry_context_changed": [
+      "相关账单已变化，请重新导入",
+      "reselect_file"
+    ],
+    "relation_save_failed": [
+      "本次未能合并，可稍后处理",
+      "review_relation"
+    ],
+    "relation_context_changed": [
+      "相关流水已变化，请重新确认",
+      "review_relation"
+    ],
+    "relation_pending": [
+      "待确认合并，可回主页处理",
+      "review_relation"
+    ],
+    "relation_discovery_failed": [
+      "这笔流水暂未完成配对，可稍后处理",
+      "review_relation"
+    ],
+    "relation_endpoint_incompatible": [
+      "这些流水暂不能合并",
+      "review_relation"
+    ],
+    "statement_source_unsupported": [
+      "暂不支持这种账单",
+      "reselect_file"
+    ],
+    "import_channel_unrecognized": [
+      "暂不支持这种账单",
+      "reselect_file"
+    ],
+    "import_source_account_invalid": [
+      "无法识别本方卡号，请重新选择含卡号的账单",
+      "reselect_file"
+    ],
+    "statement_unreadable": [
+      "这份账单无法读取，请重新选择",
+      "reselect_file"
+    ],
+    "statement_rows_too_large": [
+      "账单内容过多，请缩小导出范围",
+      "reselect_file"
+    ],
+    "statement_file_too_large": [
+      "文件过大，请缩小导出范围",
+      "reselect_file"
+    ],
+    "statement_input_invalid": [
+      "这份账单内容不完整，请重新选择",
+      "reselect_file"
+    ],
+    "statement_header_not_found": [
+      "账单格式无法识别，请重新导出",
+      "reselect_file"
+    ],
+    "statement_header_invalid": [
+      "账单格式无法识别，请重新导出",
+      "reselect_file"
+    ],
+    "statement_encoding_unsupported": [
+      "账单文字无法读取，请重新导出",
+      "reselect_file"
+    ],
+    "password_required": [
+      "请填写账单密码并重新选择文件",
+      "reselect_file"
+    ],
+    "password_incorrect": [
+      "账单密码不正确",
+      "reselect_file"
+    ],
+    "unpaid_closed": [
+      "交易未付款，已跳过",
+      "none"
+    ],
+    "failed_repay": [
+      "还款未成功，已跳过",
+      "none"
+    ],
+    "account_opening": [
+      "这行是开户信息，已跳过",
+      "none"
+    ]
+  }
+}

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import platform
@@ -26,14 +27,14 @@ USER_AGENT = "finance-tracker-render-build/2.0"
 SHA256_PATTERN = re.compile(r"(?<![A-Fa-f0-9])[A-Fa-f0-9]{64}(?![A-Fa-f0-9])")
 LOCAL_API_ORIGIN = "http://127.0.0.1:8000"
 API_ORIGIN_PATTERN = re.compile(
-    r"^https://(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?$"
+    r"^https://(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?$", re.IGNORECASE | re.ASCII
 )
 PRIVATE_HTTP_ORIGIN_PATTERN = re.compile(
-    r"^http://([0-9]{1,3}(?:\.[0-9]{1,3}){3}):([1-9][0-9]{0,4})$"
+    r"^http://([0-9]{1,3}(?:\.[0-9]{1,3}){3}):([1-9][0-9]{0,4})$", re.IGNORECASE | re.ASCII
 )
 LOCAL_HTTP_ORIGIN_PATTERN = re.compile(
     r"^http://(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})$",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 
 
@@ -337,6 +338,22 @@ def is_private_ipv4(host: str) -> bool:
     )
 
 
+def valid_https_host(host: str) -> bool:
+    if ":" in host:
+        return isinstance(ipaddress.ip_address(host), ipaddress.IPv6Address)
+    domain = host.removesuffix(".")
+    # 浏览器把数字结尾的主机按 IPv4 处理，只接受标准点分十进制。
+    if re.fullmatch(r"[0-9]+|0x[0-9a-f]*", domain.rsplit(".", 1)[-1]):
+        try:
+            return str(ipaddress.IPv4Address(host)) == host
+        except ValueError:
+            return False
+    return len(domain) <= 253 and all(
+        1 <= len(label) <= 63 and not label.startswith("-") and not label.endswith("-")
+        for label in domain.split(".")
+    )
+
+
 def normalize_web_api_origin(api_origin: str) -> str:
     candidate = api_origin.strip().removesuffix("/")
     if not candidate:
@@ -359,7 +376,7 @@ def normalize_web_api_origin(api_origin: str) -> str:
         )
     if parsed.scheme == "https":
         match = API_ORIGIN_PATTERN.fullmatch(candidate)
-        if match is None:
+        if match is None or not valid_https_host(parsed.hostname or ""):
             raise BuildError(
                 "FT_API_ORIGIN 必须是 HTTPS 或私有 IPv4 HTTP origin，不能包含路径、查询参数或凭据"
             )

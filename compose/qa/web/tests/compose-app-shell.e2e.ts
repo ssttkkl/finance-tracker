@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { captureBrowserDiagnostics, clickComposeTarget, clickStableComposeTarget, installComposeApiFixtures, typeIntoComposeInput } from "./compose-fixtures";
+import { clickComposeTarget, cashAccount, captureBrowserDiagnostics, clickStableComposeTarget, installComposeApiFixtures, typeIntoComposeInput } from "./compose-fixtures";
 
 async function countNavigationFocusRingPixels(page: Page, target: Locator): Promise<number> {
   const bounds = await target.boundingBox();
@@ -290,7 +290,7 @@ test("account workspace access errors keep retry available", async ({ page }) =>
   const diagnostics = captureBrowserDiagnostics(page, { expectedErrorStatuses: [403] });
   const api = await installComposeApiFixtures(page, {
     initialSession: {
-      user: { email: "owner@example.com" },
+      user: { id: "user-1", email: "owner@example.com" },
       active_workspace_id: "workspace-1",
       workspaces: [
         { id: "workspace-1", name: "家庭账本", role: "admin" },
@@ -346,7 +346,7 @@ test("account panel switches workspace, opens management, and signs out", async 
   const diagnostics = captureBrowserDiagnostics(page);
   const api = await installComposeApiFixtures(page, {
     initialSession: {
-      user: { email: "owner@example.com" },
+      user: { id: "user-1", email: "owner@example.com" },
       active_workspace_id: "workspace-1",
       workspaces: [
         { id: "workspace-1", name: "家庭账本", role: "admin" },
@@ -395,11 +395,12 @@ const name = scenario === "committed" ? "手工记账回包丢失后从原按钮
   scenario === "session-changed" ? "手工记账核实期间更换令牌后不再提交" : "手工记账保存失败后从原按钮继续保存";
 test(name, async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 900 });
-  await installComposeApiFixtures(page);
+  await installComposeApiFixtures(page, { cashAccounts: [cashAccount] });
   const commands: Array<{ key?: string; workspace?: string; accounts?: string; body: string | null }> = [];
   const receipt = {
     receipt_id: "00000000-0000-4000-8000-000000000001", committed: true,
-    operation_kind: "cash_create_manual", created_at: "2026-11-19T00:00:00Z", ledger_seq: "0",
+    operation_kind: "cash_create_manual", created_at: "2026-11-19T00:00:00Z", ledger_seq: "1",
+    status: "success", retained_transaction_id: "42",
   };
   const askedKeys: Array<string | null> = [];
   await page.route("**/api/v1/cash-mutations/receipts/by-key?**", async route => {
@@ -475,6 +476,19 @@ test("assistant conversations sit below the existing business navigation", async
 
 test("assistant tool sheet dismisses without moving the conversation or issuing commands", async ({ page }) => {
   await installComposeApiFixtures(page);
+  let catalogRequests = 0;
+  let snapshots = 0;
+  await page.route("**/api/v1/ledger/version", route =>
+    route.fulfill({ json: { ledger_seq: 1, rules_version: 1 } }));
+  await page.route("**/api/v1/cash-ledger/catalog", async route => {
+    expect(route.request().headers()["x-ft-workspace-id"]).toBe("workspace-1");
+    if (++catalogRequests === 1) return route.abort("failed");
+    await route.fulfill({ json: { accounts: [cashAccount], categories: { revision: 0, items: [] },
+      options: { record_types: [], relation_types: [] } } });
+  });
+  page.on("request", request => {
+    if (request.url().includes("/ledger/snapshot")) snapshots += 1;
+  });
   let capabilityRequests = 0;
   let inferenceRequests = 0;
   let writeRequests = 0;
@@ -484,7 +498,7 @@ test("assistant tool sheet dismisses without moving the conversation or issuing 
   await page.route("**/api/v1/ledger-assistant/inference", async route => {
     if (route.request().method() === "GET") {
       capabilityRequests += 1;
-      await route.fulfill({ json: { version: 1, skillCapability: "assistant-skills-v3" } });
+      await route.fulfill({ json: { version: 1, maxHistoryBytes: 491520, skillCapability: "assistant-skills-v3" } });
       return;
     }
     expect(route.request().method()).toBe("POST");
@@ -509,6 +523,8 @@ test("assistant tool sheet dismisses without moving the conversation or issuing 
   });
 
   await page.goto("/w/workspace-1/assistant");
+  await expect(page.getByText("网络异常", { exact: true })).toBeVisible({ timeout: 6000 });
+  await clickStableComposeTarget(page, page.getByRole("button", { name: "重试", exact: true }));
   await typeIntoComposeInput(page, '[id="assistant.input"]', "查账户");
   await clickStableComposeTarget(page, page.locator('[id="assistant.send"]'));
   const trigger = page.locator('[id="assistant.tool.toggle"]');
@@ -525,6 +541,8 @@ test("assistant tool sheet dismisses without moving the conversation or issuing 
   await expect(sheet).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
+  expect(snapshots).toBe(0);
+  expect(catalogRequests).toBe(3);
   expect(capabilityRequests).toBe(1);
   expect(inferenceRequests).toBe(2);
   expect(writeRequests).toBe(0);

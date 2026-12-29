@@ -1,5 +1,7 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.AssistantFile
+import com.finance.tracker.domain.AssistantFileContent
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
@@ -10,20 +12,18 @@ private const val LEDGER_ASSISTANT_FILE_BYTES = 2 * 1024 * 1024
 
 @Serializable
 internal data class LedgerAssistantFile(
-    val id: String,
+    override val id: String,
     val path: String,
     val mimeType: String,
     val size: Long,
-    val attached: Boolean = false,
-    val expiresAtMs: Long? = null,
-) {
-    fun canSave(now: Long): Boolean = attached && expiresAtMs?.let { now < it } == true
-
-    val name: String get() = path.substringAfterLast('/')
+    override val attached: Boolean = false,
+    override val expiresAtMs: Long? = null,
+) : AssistantFile {
+    override val name: String get() = path.substringAfterLast('/')
     override fun toString() = "LedgerAssistantFile(size=$size, attached=$attached)"
 }
 
-internal class LedgerAssistantFileContent(val metadata: LedgerAssistantFile, val text: String)
+internal class LedgerAssistantFileContent(override val metadata: LedgerAssistantFile, override val text: String) : AssistantFileContent
 
 @Serializable
 internal data class LedgerAssistantFileReceipt(val callId: String, val fingerprint: String, val result: JsonObject) {

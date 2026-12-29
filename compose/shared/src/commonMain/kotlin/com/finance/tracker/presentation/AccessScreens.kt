@@ -77,16 +77,20 @@ internal fun AuthScreen(
     val emailFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     val confirmPasswordFocus = remember { FocusRequester() }
-    val validation = validateCredentials(email, password)
+    val validation = validateCredentials(email, password, registering)
+    val passwordValidation = validatePassword(password, registering)
     val emailStatus = when {
         email.isBlank() -> if (showValidationError) localizedText("copy_a2789a9770") else null
         validation != CredentialValidation.EmailInvalid && validation != CredentialValidation.EmailRequired -> localizedText("auth_email_valid")
         else -> localizedText("auth_email_invalid")
     }
     val passwordStatus = when {
-        password.length >= 12 -> localizedText("auth_password_valid")
-        password.isEmpty() -> localizedText("auth_password_neutral")
-        else -> localizedText("auth_password_invalid")
+        !registering -> if (showValidationError && password.isEmpty()) localizedText("copy_727bbbf558") else null
+        passwordValidation == CredentialValidation.PasswordRequired ->
+            localizedText(if (showValidationError) "copy_727bbbf558" else "auth_password_neutral")
+        passwordValidation == CredentialValidation.PasswordTooLong -> localizedText("auth_password_too_long")
+        passwordValidation == CredentialValidation.PasswordTooShort -> localizedText("auth_password_invalid")
+        else -> localizedText("auth_password_valid")
     }
     val confirmPasswordStatus = when {
         confirmPassword.isEmpty() -> null
@@ -95,12 +99,18 @@ internal fun AuthScreen(
     }
     val emailIsError = (registering && email.isNotBlank() && validation == CredentialValidation.EmailInvalid) ||
         (showValidationError && (validation == CredentialValidation.EmailRequired || validation == CredentialValidation.EmailInvalid))
-    val passwordIsError = (registering && password.isNotEmpty() && password.length < 12) ||
-        (showValidationError && (validation == CredentialValidation.PasswordRequired || validation == CredentialValidation.PasswordTooShort))
+    val passwordIsError = (showValidationError || password.isNotEmpty()) && passwordValidation != CredentialValidation.Valid
     val confirmPasswordIsError = confirmPasswordError || (confirmPassword.isNotEmpty() && confirmPassword != password)
+    var requestErrorDismissed by remember(requestError, busy) { mutableStateOf(false) }
+    fun clearFeedback() {
+        showValidationError = false
+        confirmPasswordError = false
+        requestErrorDismissed = true
+    }
     val visibleError = when {
         showValidationError -> null
         confirmPasswordError -> localizedText("auth_confirm_password_submit_error")
+        requestErrorDismissed -> null
         else -> requestError
     }
 
@@ -111,14 +121,15 @@ internal fun AuthScreen(
         ),
     ) {
         AuthResponsiveShell { modifier, compact, _, _ ->
-            val onSubmit = {
+            val onSubmit: () -> Unit = {
                 when {
                     validation != CredentialValidation.Valid -> {
                         showValidationError = true
                         confirmPasswordError = false
                         when (validation) {
                             CredentialValidation.EmailRequired, CredentialValidation.EmailInvalid -> emailFocus.requestFocus()
-                            CredentialValidation.PasswordRequired, CredentialValidation.PasswordTooShort -> passwordFocus.requestFocus()
+                            CredentialValidation.PasswordRequired, CredentialValidation.PasswordTooShort,
+                            CredentialValidation.PasswordTooLong -> passwordFocus.requestFocus()
                             else -> Unit
                         }
                         onCredentialValidationFailure(validation)
@@ -126,6 +137,7 @@ internal fun AuthScreen(
                     registering && confirmPassword != password -> {
                         showValidationError = false
                         confirmPasswordError = true
+                        confirmPasswordFocus.requestFocus()
                     }
                     else -> {
                         showValidationError = false
@@ -149,6 +161,7 @@ internal fun AuthScreen(
                     passwordIsError = passwordIsError,
                     confirmPasswordStatus = confirmPasswordStatus,
                     confirmPasswordIsError = confirmPasswordIsError,
+                    valid = validation == CredentialValidation.Valid && (!registering || password == confirmPassword),
                     visibleError = visibleError,
                     busy = busy,
                     compact = compact,
@@ -156,11 +169,11 @@ internal fun AuthScreen(
                     emailFocus = emailFocus,
                     passwordFocus = passwordFocus,
                     confirmPasswordFocus = confirmPasswordFocus,
-                    onEmailChange = { email = it; showValidationError = false; confirmPasswordError = false },
-                    onPasswordChange = { password = it; showValidationError = false; confirmPasswordError = false },
-                    onConfirmPasswordChange = { confirmPassword = it; showValidationError = false; confirmPasswordError = false },
-                    onBack = { registering = false; showValidationError = false; confirmPasswordError = false },
-                    onToggleMode = { registering = true; showValidationError = false; confirmPasswordError = false },
+                    onEmailChange = { email = it; clearFeedback() },
+                    onPasswordChange = { password = it; clearFeedback() },
+                    onConfirmPasswordChange = { confirmPassword = it; clearFeedback() },
+                    onBack = { registering = false; clearFeedback() },
+                    onToggleMode = { registering = true; clearFeedback() },
                     onSubmit = onSubmit,
                 )
             }
@@ -180,6 +193,7 @@ private fun AuthFormContent(
     passwordIsError: Boolean,
     confirmPasswordStatus: String?,
     confirmPasswordIsError: Boolean,
+    valid: Boolean,
     visibleError: String?,
     busy: Boolean,
     compact: Boolean,
@@ -257,7 +271,7 @@ private fun AuthFormContent(
                                     feedback,
                                     color = when {
                                         passwordIsError -> MaterialTheme.colorScheme.error
-                                        password.length >= 12 -> MaterialTheme.colorScheme.primary
+                                        password.isNotEmpty() -> MaterialTheme.colorScheme.primary
                                         else -> MaterialTheme.colorScheme.outline
                                     },
                                     style = MaterialTheme.typography.bodySmall,
@@ -337,6 +351,10 @@ private fun AuthFormContent(
         Button(
             onClick = onSubmit,
             enabled = !busy,
+            colors = if (valid) ButtonDefaults.buttonColors() else ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
             modifier = Modifier.fillMaxWidth().testTag(SemanticIds.authSubmit)
                 .then(if (busy) Modifier.semantics { disabled() } else Modifier),
             shape = MaterialTheme.shapes.small,

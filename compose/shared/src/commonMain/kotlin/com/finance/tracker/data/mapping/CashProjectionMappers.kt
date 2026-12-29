@@ -14,6 +14,7 @@ fun CashProjectionDto.toDomain(): CashProjection = CashProjection(
     projectionId = projectionId,
     occurredAt = occurredAt,
     account = account?.toDomain(),
+    componentAccounts = componentAccounts.map { it.toDomain() },
     counterparty = counterparty,
     category = category?.toDomain(),
     note = note,
@@ -39,6 +40,7 @@ fun CashProjection.toDto(): CashProjectionDto = CashProjectionDto(
     projectionId = projectionId,
     occurredAt = occurredAt,
     account = account?.toDto(),
+    componentAccounts = componentAccounts.map { it.toDto() },
     counterparty = counterparty,
     category = category?.toDto(),
     note = note,
@@ -130,6 +132,7 @@ fun CashPageDto.toDomain(): CashPage = CashPage(
     totalCount = totalCount,
     itemsBefore = itemsBefore,
     itemsAfter = itemsAfter,
+    snapshot = snapshot,
 )
 
 fun CashPage.toDto(): CashPageDto = CashPageDto(
@@ -146,6 +149,7 @@ fun CashPage.toDto(): CashPageDto = CashPageDto(
     totalCount = totalCount,
     itemsBefore = itemsBefore,
     itemsAfter = itemsAfter,
+    snapshot = snapshot,
 )
 
 fun CashProjectionDeleteImpactDto.toDomain(): CashProjectionDeleteImpact = CashProjectionDeleteImpact(

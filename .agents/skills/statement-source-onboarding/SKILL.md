@@ -328,12 +328,12 @@ After rule changes:
 
 | Concern | Typical location |
 |---|---|
-| Parse source | `compose/backend/src/main/kotlin/com/finance/tracker/backend/CashStatementDocument.kt`、`CashStatementRowNormalization.kt` |
-| Mapping | `compose/backend/src/main/kotlin/com/finance/tracker/backend/CashSourceAccountMapping.kt`、用户 `~/.ft/mapping.yaml` |
-| Import orchestration | `compose/backend/src/main/kotlin/com/finance/tracker/backend/CashImportHttpService.kt`、`CashImportCommitWriter.kt` |
+| Parse source | `compose/rust/crates/ft-import/src/`（`csv_source` / `xlsx_source` / `tabular` / `identity`） |
+| Mapping | `compose/rust/crates/ft-server/src/import.rs` 的 `mapping`、用户 `~/.ft/mapping.yaml` |
+| Import orchestration | `compose/rust/crates/ft-server/src/import.rs`（批次/暂存/核对/确认）与 `write_set.rs`（弃用写集） |
 | Phase A hard keys | `compose/business-domain/src/commonMain/kotlin/...` 的 `CashPlatformRefund` 规则 |
 | Phase B/C/D pure rules | `compose/business-domain/src/commonMain/kotlin/...` 的关系规则 |
-| Check orchestration | `compose/backend/src/main/kotlin/com/finance/tracker/backend/CashImportRelationDiscovery.kt` |
+| Check orchestration | `compose/rust/crates/ft-server/src/relation.rs`（匹配器）与 `import.rs` 的核对页 |
 | Payload for scan | fact `source_payload` / detailed list views |
 | Specs | `openspec/changes/<name>/`；导入语义见 `docs/import/import-flow.md` |
 

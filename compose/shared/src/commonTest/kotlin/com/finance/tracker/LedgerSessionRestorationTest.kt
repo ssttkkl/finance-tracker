@@ -4,12 +4,12 @@ import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.business.contracts.UserDto
 import com.finance.tracker.business.contracts.WorkspaceDto
 import com.finance.tracker.business.contracts.Role
-import com.finance.tracker.business.contracts.LedgerSnapshotDto
-import com.finance.tracker.business.contracts.LedgerVersionDto
 import com.finance.tracker.core.TokenStore
 import com.finance.tracker.data.*
 import com.finance.tracker.domain.LedgerCacheScope
-import com.finance.tracker.domain.DomainFailure
+import com.finance.tracker.domain.CashCreationDraft
+import com.finance.tracker.domain.CashOrdinaryInput
+import com.finance.tracker.domain.CashTransferInput
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.*
@@ -26,6 +26,58 @@ class LedgerSessionRestorationTest {
         listOf(WorkspaceDto("workspace", "Synthetic", Role.EDITOR)))
     private val scope = LedgerCacheScope(origin, ledgerOfflinePrincipal(session.user.email), "workspace")
     private val headers = headersOf(HttpHeaders.ContentType, "application/json")
+
+    @Test fun onlineEntryDoesNotOpenOrRefreshLedger() = runTest {
+        val f = fixture(disconnected = false)
+        try {
+            assertEquals(session, f.operation.restore())
+            assertEquals(1, f.requests)
+            assertTrue(f.modes.isEmpty())
+        } finally { f.operation.close(); f.api.close() }
+    }
+
+    @Test fun onlineCreationRecoveryNeedsNoLedgerAndExpiresWithSession() = runTest {
+        val f = fixture(disconnected = false, published = false)
+        try {
+            assertEquals(session, f.operation.restore())
+            val journal = assertNotNull(f.operation.cashCreationJournal())
+            assertTrue(f.modes.isEmpty())
+            assertNull(journal.read())
+            val frozen = com.finance.tracker.client.freezeCashRecord(
+                com.finance.tracker.client.NewCashRecord("1", "-1.20", "CNY", "2026-11-19T12:00:00Z", "consumption"),
+                "Original", "pending-record")
+            val pending = CashCreationRecovery(frozen, CashCreationDraft(CashOrdinaryInput(emptyMap()), CashTransferInput()))
+            assertTrue(journal.swap(null, pending))
+            assertEquals(listOf(false), f.modes)
+            assertEquals(listOf(scope), f.directory.scopes(f.ticket))
+            assertNull(f.directory.current(f.ticket))
+            assertEquals(1, f.requests)
+            f.directory.begin(origin)
+            assertFailsWith<CancellationException> { journal.read() }
+            assertFailsWith<CancellationException> { journal.swap(pending, null) }
+            assertEquals(1, f.storage.swaps)
+        } finally { f.operation.close(); f.api.close() }
+        assertEquals(1, f.storage.closes)
+    }
+
+    @Test fun onlineJournalIsUnavailableWithoutAnActiveWorkspace() = runTest {
+        val f = fixture(disconnected = false)
+        f.online = session.copy(activeWorkspaceId = null)
+        try {
+            f.operation.restore()
+            assertNull(f.operation.cashCreationJournal())
+            assertTrue(f.modes.isEmpty())
+        } finally { f.operation.close(); f.api.close() }
+    }
+
+    @Test fun onlineEntryRejectsNetworkFailureWithoutReadingSavedSession() = runTest {
+        val f = fixture(disconnected = true)
+        try {
+            assertFailsWith<IOException> { f.operation.restore() }
+            assertEquals(1, f.requests)
+            assertTrue(f.modes.isEmpty())
+        } finally { f.operation.close(); f.api.close() }
+    }
 
     @Test fun aVerifiedSessionWithNoAccessibleWorkspaceRemovesItsHistoricalCacheReferences() = runTest {
         val f = fixture(disconnected = false)
@@ -53,7 +105,7 @@ class LedgerSessionRestorationTest {
             assertEquals(session, f.operation.restore())
             assertEquals(listOf(revoked), f.createdErasures)
             assertEquals(scope, f.directory.current(f.ticket))
-            assertNotNull(f.operation.page())
+            assertNull(assertNotNull(f.operation.cashCreationJournal()).read())
         } finally { f.operation.close(); f.api.close() }
     }
 
@@ -62,10 +114,10 @@ class LedgerSessionRestorationTest {
         val historical = scope.copy(workspaceId = "not-in-old-session")
         f.directory.register(f.ticket, historical)
         try {
-            assertEquals(session, f.operation.restore())
+            assertFailsWith<IOException> { f.operation.restore() }
             assertTrue(f.createdErasures.isEmpty())
             assertEquals(listOf(scope, historical), f.directory.scopes(origin))
-            assertNotNull(f.operation.page())
+            assertTrue(f.modes.isEmpty())
         } finally { f.operation.close(); f.api.close() }
     }
 
@@ -89,7 +141,7 @@ class LedgerSessionRestorationTest {
         try {
             val actual = assertFailsWith<IllegalStateException> { f.operation.restore() }
             assertTrue(generateSequence<Throwable>(actual) { it.cause }.any { it === failure })
-            assertNull(f.operation.page()); assertTrue(f.modes.isEmpty())
+            assertNull(f.operation.cashCreationJournal()); assertTrue(f.modes.isEmpty())
             assertEquals(1, f.requests)
             assertFailsWith<IllegalStateException> { f.operation.close() }
             assertEquals(listOf(revoked), f.createdErasures)
@@ -168,45 +220,13 @@ class LedgerSessionRestorationTest {
         }
     }
 
-    @Test fun disconnectedRestorationLocatesTheBoundIdentityAndBrowsesWithoutMoreHttp() = runTest {
-        val f = fixture(disconnected = true)
-        try {
-            assertEquals(session, f.operation.restore())
-            assertEquals(listOf(true), f.modes)
-            assertEquals(17, assertNotNull(f.operation.options()).recordTypes.size)
-            assertEquals(0L, assertNotNull(f.operation.categories()).revision)
-            assertEquals(listOf("Cash"), assertNotNull(f.operation.accounts()).map { it.name })
-            assertNotNull(f.operation.page())
-            assertEquals(1, f.requests)
-            f.operation.close()
-            assertEquals(1, f.storage.closes)
-            assertNotNull(f.storage.facts)
-        } finally { f.operation.close(); f.api.close() }
-    }
-
-    @Test fun onlineRestorationRefreshesFactsBeforePublishingTheVerifiedIdentity() = runTest {
-        val f = fixture(disconnected = false, published = false)
-        f.storage.facts = null; f.storage.saved = null
-        try {
-            assertEquals(session, f.operation.restore())
-            assertEquals(listOf(false), f.modes)
-            assertEquals(3, f.requests)
-            assertEquals(f.snapshot, f.storage.facts)
-            assertEquals(session, f.storage.saved)
-            assertEquals(scope, f.directory.current(f.ticket))
-            assertNotNull(f.operation.page())
-            assertEquals(3, f.requests)
-        } finally { f.operation.close(); f.api.close() }
-    }
-
     @Test fun anHttpRejectionCannotOpenOrPublishCachedIdentity() = runTest {
         val f = fixture(disconnected = false)
         f.status = HttpStatusCode.Forbidden
         try {
             assertEquals(403, assertFailsWith<ApiFailure> { f.operation.restore() }.status)
             assertTrue(f.modes.isEmpty())
-            assertNull(f.operation.page())
-            assertNull(f.operation.categories()); assertNull(f.operation.options()); assertNull(f.operation.accounts())
+            assertNull(f.operation.cashCreationJournal())
             assertEquals(1, f.requests)
         } finally { f.operation.close(); f.api.close() }
     }
@@ -217,18 +237,6 @@ class LedgerSessionRestorationTest {
             assertFailsWith<IOException> { f.operation.restore() }
             assertTrue(f.modes.isEmpty())
             assertEquals(1, f.requests)
-        } finally { f.operation.close(); f.api.close() }
-    }
-
-    @Test fun noBoundIdentityKeepsTheOriginalNetworkFailureAndTheOpenedOwner() = runTest {
-        val f = fixture(disconnected = true)
-        f.storage.saved = null
-        try {
-            assertFailsWith<IOException> { f.operation.restore() }
-            assertEquals(0, f.storage.closes)
-            assertNull(f.operation.page())
-            f.operation.close()
-            assertEquals(1, f.storage.closes)
         } finally { f.operation.close(); f.api.close() }
     }
 
@@ -248,7 +256,7 @@ class LedgerSessionRestorationTest {
         try {
             assertEquals(f.online, f.operation.restore())
             assertTrue(f.modes.isEmpty())
-            assertNull(f.operation.page())
+            assertNull(f.operation.cashCreationJournal())
             assertEquals(1, f.requests)
         } finally { f.operation.close(); f.api.close() }
     }
@@ -264,27 +272,28 @@ class LedgerSessionRestorationTest {
             assertTrue(f.modes.isEmpty())
             release.complete(Unit); restoring.await()
             assertTrue(f.modes.isEmpty())
-            assertFailsWith<CancellationException> { f.operation.page() }
+            assertFailsWith<CancellationException> { f.operation.cashCreationJournal() }
         } finally { release.complete(Unit); f.operation.close(); f.api.close() }
     }
 
-    @Test fun aLaterLoginOrDirectoryOperationFencesAuthenticationAndPages() = runTest {
+    @Test fun aLaterLoginOrDirectoryOperationFencesAuthenticationAndStorage() = runTest {
         for (changeToken in listOf(false, true)) {
-            val f = fixture(disconnected = true)
+            val f = fixture(disconnected = false)
             try {
                 assertEquals(session, f.operation.restore())
                 if (changeToken) f.api.writeToken("later-token") else f.directory.begin(origin)
-                assertFailsWith<CancellationException> { f.operation.page() }
+                assertFailsWith<CancellationException> { f.operation.cashCreationJournal() }
             } finally { f.operation.close(); f.api.close() }
         }
     }
 
     @Test fun cancelledOpenAndFailedCloseKeepTheSameActualOwnerUntilCloseSucceeds() = runTest {
-        val f = fixture(disconnected = true)
+        val f = fixture(disconnected = false)
         val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
         f.beforeOpenReturn = { entered.complete(Unit); release.await() }
         try {
-            val restoring = launch { f.operation.restore() }
+            f.operation.restore()
+            val restoring = launch { assertNotNull(f.operation.cashCreationJournal()).read() }
             entered.await(); restoring.cancel(); release.complete(Unit); restoring.join()
             assertTrue(restoring.isCancelled)
             f.storage.failClose = true
@@ -293,32 +302,17 @@ class LedgerSessionRestorationTest {
             f.storage.failClose = false
             f.operation.close()
             assertEquals(2, f.storage.closes)
-            assertEquals(listOf(true), f.modes)
+            assertEquals(listOf(false), f.modes)
         } finally { release.complete(Unit); f.storage.failClose = false; f.operation.close(); f.api.close() }
     }
 
     @Test fun anOperationAuthenticatesOnlyOnceAndCannotBrowseBeforeCompletion() = runTest {
-        val f = fixture(disconnected = true)
+        val f = fixture(disconnected = false)
         try {
-            assertNull(f.operation.page())
+            assertNull(f.operation.cashCreationJournal())
             assertEquals(session, f.operation.restore())
             assertFailsWith<IllegalStateException> { f.operation.restore() }
             assertEquals(1, f.requests)
-        } finally { f.operation.close(); f.api.close() }
-    }
-
-    @Test fun aFactDownloadIoFailureAfterVerifiedAuthenticationCannotReadOldIdentity() = runTest {
-        val f = fixture(disconnected = false)
-        f.storage.facts = null
-        f.beforeSnapshot = { throw IOException("synthetic snapshot transport failure") }
-        try {
-            val actual = assertFailsWith<DomainFailure> { f.operation.restore() }
-            assertEquals("network_unavailable", actual.code)
-            assertTrue(generateSequence<Throwable>(actual) { it.cause }.any { it is IOException })
-            assertEquals(0, f.storage.identityReads)
-            assertEquals(listOf(false), f.modes)
-            assertNull(f.operation.page())
-            assertEquals(3, f.requests)
         } finally { f.operation.close(); f.api.close() }
     }
 
@@ -347,31 +341,6 @@ class LedgerSessionRestorationTest {
         }
     }
 
-    @Test fun completeDetailsReadOfflineAndOnlineWithTheOriginalBoundRoleAndNoDetailHttp() = runTest {
-        for (disconnected in listOf(true, false)) for (role in listOf(Role.ADMIN, Role.EDITOR, Role.VIEWER)) {
-            val f = fixture(disconnected)
-            val identity = session.copy(workspaces = session.workspaces.map { it.copy(role = role) })
-            f.online = identity; f.storage.saved = identity
-            try {
-                assertEquals(identity, f.operation.restore())
-                val calls = f.requests
-                val group = assertNotNull(f.operation.currentGroup("cash-entry:entry:1"))
-                val record = assertNotNull(f.operation.record("1"))
-                val sources = assertNotNull(f.operation.sourceRecords("cash-entry:entry:1"))
-                assertEquals(9007199254740993L, group.projectionVersion)
-                assertEquals(group.projectionVersion, record.projectionRef?.projectionVersion)
-                assertEquals(record, sources.records.getValue("1"))
-                assertEquals(group.projectionVersion, sources.evidence.projectionVersion)
-                assertEquals(role.canWrite, "note" in assertNotNull(record.entry).editableFields)
-                assertEquals(calls, f.requests)
-                f.operation.close()
-                assertFailsWith<CancellationException> { f.operation.record("1") }
-                assertFailsWith<CancellationException> { f.operation.currentGroup("cash-entry:entry:1") }
-                assertFailsWith<CancellationException> { f.operation.sourceRecords("cash-entry:entry:1") }
-            } finally { f.operation.close(); f.api.close() }
-        }
-    }
-
     private suspend fun fixture(disconnected: Boolean, published: Boolean = true): Fixture {
         val f = Fixture(disconnected)
         val old = f.directory.begin(origin)
@@ -396,14 +365,12 @@ class LedgerSessionRestorationTest {
     }
 
     private inner class Fixture(val disconnected: Boolean) {
-        val snapshot = localCashLedgerOwnerSnapshot()
-        val storage = Storage(snapshot, session)
+        val storage = Storage()
         var requests = 0
         var status = HttpStatusCode.OK
         var online = session
         var sessionBody: String? = null
         var beforeSession: (suspend () -> Unit)? = null
-        var beforeSnapshot: (suspend () -> Unit)? = null
         var beforeOpenReturn: (suspend () -> Unit)? = null
         var beforeErase: (suspend (LedgerCacheScope) -> Unit)? = null
         var beforeEraseAcquire: (suspend () -> Unit)? = null
@@ -432,8 +399,6 @@ class LedgerSessionRestorationTest {
                     if (disconnected) throw IOException("synthetic disconnected session transport")
                     respond(sessionBody ?: Json.encodeToString(online), status, headers)
                 }
-                "/api/v1/ledger/version" -> respond(Json.encodeToString(LedgerVersionDto(snapshot.ledgerSeq)), headers = headers)
-                "/api/v1/ledger/snapshot" -> { beforeSnapshot?.invoke(); respond(Json.encodeToString(snapshot), headers = headers) }
                 else -> error("Unexpected request: ${request.url.encodedPath}")
             }
         })
@@ -441,18 +406,23 @@ class LedgerSessionRestorationTest {
         lateinit var operation: LedgerSessionRestoration
     }
 
-    private class Storage(var facts: LedgerSnapshotDto?, var saved: SessionDto?) : LedgerStorage {
-        override val imports: com.finance.tracker.data.LedgerImportBatches get() = error("No import file access in this fixture")
+    private class Storage : LedgerStorage {
         var closes = 0
-        var identityReads = 0
-        var failClose = false
-        override suspend fun read(scope: LedgerCacheScope) = facts
-        override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) { facts = snapshot }
-        override suspend fun readOfflineSession(scope: LedgerCacheScope, token: String): SessionDto? {
-            identityReads++
-            return saved.takeIf { facts != null && token == "original-token" }
+        var swaps = 0
+        override fun cashCreationJournal(token: String): CashCreationJournal {
+            assertEquals("original-token", token)
+            return object : CashCreationJournal {
+                override suspend fun read(): CashCreationRecovery? = null
+                override suspend fun swap(previous: CashCreationRecovery?, next: CashCreationRecovery?): Boolean {
+                    swaps++
+                    return true
+                }
+            }
         }
-        override suspend fun saveOfflineSession(scope: LedgerCacheScope, token: String, session: SessionDto) { check(facts != null); saved = session }
+        var failClose = false
+        override suspend fun registerSession(token: String) = assertEquals("original-token", token)
+        override suspend fun canEraseScopeForToken(scope: LedgerCacheScope, token: String) = error("No erasure")
+        override suspend fun clearTokenRecords(token: String) = error("No token cleanup")
         override suspend fun close() { closes++; check(!failClose) { "synthetic unconfirmed close" } }
         override suspend fun clear(scope: LedgerCacheScope) = error("No implicit erasure")
     }

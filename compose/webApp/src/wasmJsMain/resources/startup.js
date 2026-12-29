@@ -185,11 +185,6 @@
         return;
     }
 
-    var importWorkerClient = document.createElement("script");
-    importWorkerClient.type = "module";
-    importWorkerClient.src = "/cash-import-worker/client.mjs";
-    document.body.appendChild(importWorkerClient);
-
     sources.forEach(function (source) {
         var script = document.createElement("script");
         script.src = source;

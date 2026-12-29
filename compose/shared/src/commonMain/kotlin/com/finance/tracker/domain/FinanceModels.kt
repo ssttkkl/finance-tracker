@@ -91,6 +91,7 @@ data class CashProjection(
     val recordType: String? = null,
     val recordSubtype: String? = null,
     val attentionCodes: List<String> = emptyList(),
+    val componentAccounts: List<Account> = emptyList(),
 )
 
 data class CashEconomicTypeFilterOption(
@@ -135,6 +136,7 @@ data class CashPage(
     val totalCount: Int? = null,
     val itemsBefore: Int? = null,
     val itemsAfter: Int? = null,
+    val snapshot: String? = null,
 )
 
 data class CashProjectionDeleteImpact(
@@ -329,7 +331,16 @@ data class CashFilters(
     val confirmationStatus: String? = null,
     val hideZeroAmount: Boolean = true,
     val importTransactionIds: Set<String>? = null,
-)
+    val importReceiptId: String? = null,
+) {
+    val hasImportScope: Boolean get() = importReceiptId != null || importTransactionIds != null
+
+    fun withConfirmationStatus(status: String?) = copy(
+        confirmationStatus = status,
+        importTransactionIds = importTransactionIds.takeIf { status == "pending" },
+        importReceiptId = importReceiptId.takeIf { status == "pending" },
+    )
+}
 
 data class AccountList(
     val items: List<Account> = emptyList(),

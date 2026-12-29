@@ -5,6 +5,18 @@ import com.finance.tracker.presentation.*
 import kotlin.test.*
 
 class CashEntryInputTest {
+    @Test fun statementComparisonUsesClearedPublicFieldsAndOriginalFinancialValues() {
+        val source = record()
+        val current = source.copy(
+            fields = StructuredObject(source.fields.fields + ("category_id" to StructuredText("old"))),
+            entry = source.entry!!.copy(fields = StructuredObject(mapOf("note" to StructuredText(""), "category_id" to StructuredNull))),
+        )
+        assertEquals(StructuredText(""), current.currentFields().fields["note"])
+        assertEquals(StructuredNull, current.currentFields().fields["category_id"])
+        assertEquals(source.fields.fields["amount"], current.currentFields().fields["amount"])
+        assertEquals(source.fields, source.copy(entry = null).currentFields())
+    }
+
     @Test fun importedEntryUsesPublicValuesAndClearsWithBothRealRevisions() {
         val current = record()
         assertEquals("公共备注", cashEntryInitialValues(current)["note"])

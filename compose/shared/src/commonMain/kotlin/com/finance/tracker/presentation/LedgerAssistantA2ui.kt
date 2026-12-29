@@ -10,7 +10,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import com.finance.tracker.data.newAssistantId
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 import dev.ynagai.a2ui.compose.A2uiRenderer
 import dev.ynagai.a2ui.compose.A2uiRendererConfig
 import dev.ynagai.a2ui.compose.A2uiSurface
@@ -64,7 +65,8 @@ internal fun LedgerAssistantConfirmationSurface(
     enabled: Boolean = true,
     content: @Composable (LedgerAssistantCardContent) -> Unit,
 ) = key(identity) {
-    val surfaceId = remember { newAssistantId() }
+    @OptIn(ExperimentalUuidApi::class)
+    val surfaceId = remember { Uuid.random().toString() }
     val current = rememberUpdatedState(content)
     val currentActions = rememberUpdatedState(actions)
     val actionEnabled = rememberUpdatedState(enabled)

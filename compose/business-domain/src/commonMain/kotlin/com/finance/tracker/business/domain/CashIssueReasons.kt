@@ -1,6 +1,7 @@
+// 由 compose/rust/scripts/gen-identity.py 生成，请修改 ft-contracts/cash-ledger.json。
 package com.finance.tracker.business.domain
 
-internal val cashIssueReasons=mapOf(
+internal val cashIssueReasons = mapOf(
     "entry_changed" to ("这笔收支已变化，请刷新后重试" to "open_record"),
     "common_field_conflict" to ("合并信息存在不同的人工修改，请确认" to "review_relation"),
     "inheritance_required" to ("请选择是否保留整笔修改" to "review_relation"),
@@ -55,6 +56,7 @@ internal val cashIssueReasons=mapOf(
     "relation_endpoint_incompatible" to ("这些流水暂不能合并" to "review_relation"),
     "statement_source_unsupported" to ("暂不支持这种账单" to "reselect_file"),
     "import_channel_unrecognized" to ("暂不支持这种账单" to "reselect_file"),
+    "import_source_account_invalid" to ("无法识别本方卡号，请重新选择含卡号的账单" to "reselect_file"),
     "statement_unreadable" to ("这份账单无法读取，请重新选择" to "reselect_file"),
     "statement_rows_too_large" to ("账单内容过多，请缩小导出范围" to "reselect_file"),
     "statement_file_too_large" to ("文件过大，请缩小导出范围" to "reselect_file"),

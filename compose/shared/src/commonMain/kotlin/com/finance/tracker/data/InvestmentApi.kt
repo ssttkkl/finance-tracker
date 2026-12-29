@@ -10,23 +10,37 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 
-suspend fun FinanceApiClient.fetchInvestmentPage(filters: InvestmentFiltersDto, cursor: String? = null): InvestmentPageDto = request(
-    HttpMethod.Get,
-    appendQuery("/api/v1/investment-events", listOf(
-        "date_from" to filters.dateFrom,
-        "date_to" to filters.dateTo,
-        "account_id" to filters.accountId,
-        "record_type" to filters.recordType,
-        "ticker" to filters.ticker,
-        "timezone" to getLocalTimeZoneId(),
-        "cursor" to cursor,
-    )),
-)
+suspend fun FinanceApiClient.fetchInvestmentPage(filters: InvestmentFiltersDto, cursor: String? = null): InvestmentPageDto =
+    withOnlineCredentials { credentials, _, _ ->
+        val path = appendQuery("/api/v1/investment-events", listOf(
+            "date_from" to filters.dateFrom,
+            "date_to" to filters.dateTo,
+            "account_id" to filters.accountId,
+            "record_type" to filters.recordType,
+            "ticker" to filters.ticker,
+            "timezone" to getLocalTimeZoneId(),
+            "cursor" to cursor,
+        ))
+        request(HttpMethod.Get, path, credentials = credentials, clearUnauthorizedToken = false)
+    }
 
-suspend fun FinanceApiClient.fetchInvestmentEvidence(eventId: String): InvestmentEvidenceDto = request(
-    HttpMethod.Get,
-    "/api/v1/evidence/investment-events/${encodePathSegment(eventId)}",
-)
+suspend fun FinanceApiClient.fetchInvestmentEvidence(eventId: String): InvestmentEvidenceDto =
+    withOnlineCredentials { credentials, token, workspace ->
+        val calls = com.finance.tracker.client.InvestmentCalls(clientHttp(credentials, clearUnauthorizedToken = false))
+        val result = calls.investmentEvidence(token, workspace, encodePathSegment(eventId))
+        val event = result.event
+        val source = event.sourceType
+        val matches = if (source.isNullOrEmpty()) {
+            val id = eventId.removePrefix("ledger:").toLongOrNull()
+            id != null && id > 0 && eventId == "ledger:$id"
+        } else {
+            source != "ledger" && ':' !in source && event.recordId.isNotEmpty() && eventId == "$source:${event.recordId}"
+        }
+        if (!matches || result.dataVersion < 0 || event.eventId != eventId || event.relations != result.relations) {
+            throw ApiFailure("protocol_error", 200)
+        }
+        result
+    }
 
 suspend fun FinanceApiClient.fetchInvestmentPortfolio(
     displayCurrency: String? = null,
@@ -91,7 +105,12 @@ suspend fun FinanceApiClient.streamInvestmentPortfolio(
 }
 
 suspend fun FinanceApiClient.fetchInvestmentAccounts(): List<AccountDto> =
-    request<AccountListDto>(HttpMethod.Get, "/api/v1/accounts?view=investment").items
+    withOnlineCredentials { credentials, _, _ ->
+        request<AccountListDto>(
+            HttpMethod.Get, "/api/v1/accounts?view=investment",
+            credentials = credentials, clearUnauthorizedToken = false,
+        ).items
+    }
 
 
 @Serializable

@@ -1,8 +1,5 @@
 package com.finance.tracker.data
 
-import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_HEADER
-import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_VERSION
-import kotlinx.coroutines.flow.MutableStateFlow
 import com.finance.tracker.client.ClientHttp
 import com.finance.tracker.client.ClientHttpBody
 import com.finance.tracker.client.ClientHttpResponse
@@ -75,11 +72,6 @@ class FinanceApiClient private constructor(
     }
 
     internal val allowsBrowserJsonTransport: Boolean = shared?.allowsBrowserJsonTransport ?: (engine == null)
-    internal val pagedReadIdentity: MutableStateFlow<ApiCredentialSnapshot?> = shared?.pagedReadIdentity ?: MutableStateFlow(null)
-
-    internal fun supportsReadPages(credentials: ApiCredentialSnapshot): Boolean =
-        pagedReadIdentity.value?.let { it.token == credentials.token && it.apiOrigin == credentials.apiOrigin } == true
-
     internal suspend fun checkPageCredentials(credentials: ApiCredentialSnapshot) {
         requireCurrentRequest()
         if (readToken() != credentials.token || normalizeApiOrigin((shared ?: this).baseUrl(), allowInsecureHttp) != credentials.apiOrigin)
@@ -154,13 +146,16 @@ internal fun FinanceApiClient.clientHttp(
         is ClientHttpBody.AuthenticatedJson -> error("Unsupported authenticated request body")
         is ClientHttpBody.Statement -> error("Statement requests use the platform statement transport")
     }
-    var supportsPages = false
+    val headers = request.headers.filterNot { (key, value) ->
+        if (!key.equals("X-FT-Workspace-ID", ignoreCase = true)) return@filterNot false
+        check(expectedWorkspace == value) { "workspace_header_override" }
+        true
+    }
     exchange(HttpMethod.parse(request.method), request.path,
-        normalizeApiOrigin(credentials.apiOrigin, allowInsecureHttp), request.token, body, request.headers,
-        clearUnauthorizedToken = clearUnauthorizedToken, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure,
-        onHeaders = { supportsPages = it[COMPATIBLE_READ_PAGES_HEADER] == COMPATIBLE_READ_PAGES_VERSION }) { status, response ->
+        normalizeApiOrigin(credentials.apiOrigin, allowInsecureHttp), request.token, body, headers,
+        clearUnauthorizedToken = clearUnauthorizedToken, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure) { status, response ->
         if (status !in 200..299) rejectApiPayload(status, response, request.token, clearUnauthorizedToken)
-        ClientHttpResponse(status, response, supportsPages)
+        ClientHttpResponse(status, response)
     }
 }
 
@@ -168,14 +163,21 @@ internal suspend fun FinanceApiClient.rejectApiPayload(
     status: Int, responseText: String, token: String?, clearUnauthorizedToken: Boolean,
 ): Nothing {
     val code = apiErrorCode(status, responseText) ?: "request_failed"
-    val receiptId = runCatching {
-        ((apiJson.parseToJsonElement(responseText) as? JsonObject)?.get("receipt_id") as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?.takeIf { it.matches(Regex("[A-Za-z0-9_:.~-]{1,36}")) }
-    }.getOrNull()
-    val commitState = runCatching {
-        ((apiJson.parseToJsonElement(responseText) as? JsonObject)?.get("commit_state") as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?.takeIf { it in setOf("unknown", "not_committed") }
-    }.getOrNull()
+    val payload = runCatching { apiJson.parseToJsonElement(responseText) as? JsonObject }.getOrNull()
+    val receiptId = (payload?.get("receipt_id") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?.takeIf { it.matches(Regex("[A-Za-z0-9_:.~-]{1,36}")) }
+    val error = payload?.get("error") as? JsonObject
+    val evidence = listOfNotNull(payload, error, error?.get("details") as? JsonObject)
+    val commitState = when {
+        code == "result_unknown" -> "unknown"
+        evidence.any { part ->
+            "receipt_id" in part ||
+                "committed" in part && part["committed"] != JsonPrimitive(false) ||
+                "commit_state" in part && part["commit_state"] != JsonPrimitive("not_committed")
+        } -> "unknown"
+        evidence.any { "commit_state" in it } -> "not_committed"
+        else -> null
+    }
     val failure = ApiFailure(code, status, receiptId = receiptId, commitState = commitState,
         diagnostic = apiErrorDiagnostic(responseText))
     return rejectHttpFailure(failure, token, clearUnauthorizedToken)
@@ -195,7 +197,6 @@ internal suspend fun <T> FinanceApiClient.exchange(
     browserJson: Boolean = false,
     maxResponseBytes: Int? = null,
     beforeSend: suspend () -> Unit = {},
-    onHeaders: (io.ktor.http.Headers) -> Unit = {},
     readPayload: suspend (Int, String) -> T,
 ): T {
     check(extraHeaders.keys.none { it.equals("X-FT-Workspace-ID", ignoreCase = true) }) { "workspace_header_override" }
@@ -238,7 +239,6 @@ internal suspend fun <T> FinanceApiClient.exchange(
             }
         }
         val readResponse: suspend (HttpResponse) -> T = { response ->
-            onHeaders(response.headers)
             val status = response.status.value
             if (preserveHttpRejectionOnBodyFailure && status !in 200..299) rejectedStatus = status
             val text = if (maxResponseBytes == null) response.bodyAsText() else {
@@ -305,7 +305,7 @@ internal suspend fun FinanceApiClient.writeToken(value: String) = credentialMute
 
 /** Only called while holding this client's credentialMutex. */
 internal suspend fun FinanceApiClient.writeTokenLocked(value: String) {
-    try { tokenStore.set(value); pagedReadIdentity.value = null }
+    try { tokenStore.set(value) }
     catch (cancelled: CancellationException) { throw cancelled }
     catch (failure: Throwable) { throw ApiFailure("token_store_unavailable", 0, cause = failure) }
 }
@@ -313,7 +313,7 @@ internal suspend fun FinanceApiClient.writeTokenLocked(value: String) {
 internal suspend fun FinanceApiClient.clearTokenIfCurrent(expected: String?) {
     if (expected == null) return
     credentialMutex.withLock {
-        try { if (tokenStore.get() == expected) { tokenStore.clear(); pagedReadIdentity.value = null } }
+        try { if (tokenStore.get() == expected) { tokenStore.clear() } }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Throwable) { throw ApiFailure("token_store_unavailable", 0, cause = failure) }
     }

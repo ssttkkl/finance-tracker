@@ -41,6 +41,7 @@ class WorkspaceManagementViewModelTest {
             assertEquals(WorkspaceRole.VIEWER, repository.invitedRole)
             assertEquals(WorkspaceRole.VIEWER, viewModel.state.value.generatedInvitation?.role)
             assertEquals(true, viewModel.state.value.invitationLink.contains("invite=invite-token"))
+            assertFalse(viewModel.state.value.toString().contains("invite-token"))
 
             viewModel.updateMember("member-1", WorkspaceRole.EDITOR, canManage = true)
             advanceUntilIdle()

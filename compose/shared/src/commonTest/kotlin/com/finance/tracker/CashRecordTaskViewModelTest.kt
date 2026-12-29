@@ -37,6 +37,22 @@ class CashRecordTaskViewModelTest {
         assertTrue(vm.state.value.details.isEmpty()); assertTrue(vm.state.value.affectedRecords.isEmpty())
         vm.confirmPlan(); advanceUntilIdle(); assertTrue(repo.commits.isEmpty())
     } }
+    @Test fun busyPreviewBlocksReloadAndReopeningSameVersionRefreshesSources() = runTest { task { vm, repo, _ ->
+        vm.open("11"); advanceUntilIdle()
+        val initial = vm.state.value
+        assertTrue(initial.canReloadRecord)
+        repo.delayPreview = CompletableDeferred()
+        vm.prepare(CashMaintenanceRequest("edit_entry", "11", 3)); runCurrent()
+        assertFalse(vm.state.value.canReloadRecord)
+        vm.open("11"); runCurrent()
+        assertEquals(initial.readRevision, vm.state.value.readRevision)
+        repo.delayPreview!!.complete(Unit); advanceUntilIdle()
+        assertTrue(vm.state.value.canReloadRecord)
+        vm.open("11"); advanceUntilIdle()
+        assertEquals(initial.record?.projectionRef, vm.state.value.record?.projectionRef)
+        assertTrue(vm.state.value.readRevision > initial.readRevision)
+    } }
+
     @Test fun suspendedPreviewCannotBeReportedAsDiscarded() = runTest { task { vm, repo, _ ->
         vm.open("11"); advanceUntilIdle(); repo.delayPreview = CompletableDeferred()
         vm.prepare(CashMaintenanceRequest("edit_entry", "11", 3)); runCurrent()
@@ -59,6 +75,28 @@ class CashRecordTaskViewModelTest {
         assertEquals("source_update_pending", vm.state.value.pendingMembers.single().issues.single().code)
         assertEquals(listOf("11", "12"), repo.reads)
     } }
+    @Test fun openingStatementUpdateNeverCommitsEvenWithoutAdditionalEffects() = runTest { task { vm, repo, store ->
+        repo.grouped = true; repo.emptyEffects = true
+        vm.open("12"); advanceUntilIdle()
+        vm.resolveIssue("31", "apply_source"); advanceUntilIdle()
+        assertEquals(1, repo.previews.size)
+        assertTrue(repo.commits.isEmpty())
+        assertNotNull(vm.state.value.plan)
+        assertNull(store.pointer)
+        vm.dismissPlan()
+        assertNull(vm.state.value.plan)
+        assertTrue(repo.commits.isEmpty())
+    } }
+
+    @Test fun failedStatementDetailsDoNotPublishAnEmptyPreview() = runTest { task { vm, repo, _ ->
+        repo.grouped = true; repo.emptyEffects = true; repo.paged = true; repo.detailFailure = true
+        vm.open("12"); advanceUntilIdle()
+        vm.resolveIssue("31", "apply_source"); advanceUntilIdle()
+        assertTrue(repo.commits.isEmpty())
+        assertNotNull(vm.state.value.errorCode)
+        assertNull(vm.state.value.plan)
+    } }
+
     @Test fun memberIssueUsesItsOwnRevisionAndReceiptReadTarget() = runTest { task { vm, repo, store ->
         repo.grouped = true; repo.emptyEffects = true
         repo.commitReceipt = detailReceipt().copy(retainedTransactionId = null)
@@ -200,6 +238,17 @@ class CashRecordTaskViewModelTest {
         assertTrue(repo.commits.isEmpty()); assertNotNull(vm.state.value.plan)
         vm.confirmPlan(); advanceUntilIdle(); assertEquals(1, repo.commits.size)
     } }
+    @Test fun unsupportedOriginCannotStartRelationMaintenance() = runTest { task { vm, repo, _ ->
+        repo.origin = "legacy"
+        vm.open("11"); advanceUntilIdle()
+        vm.beginRelations(); advanceUntilIdle()
+        vm.beginRelations(StructuredObject(emptyMap())); advanceUntilIdle()
+        vm.addRelation(CashRelationAddition("12", 1, "1", "2", "payment_mirror")); advanceUntilIdle()
+        vm.prepare(CashMaintenanceRequest("maintain_relations", "11", 3)); advanceUntilIdle()
+        assertTrue(repo.previews.isEmpty())
+        val failure = assertFailsWith<DomainFailure> { vm.associationTargets(CashAssociationSearch()) }
+        assertEquals("choice_invalid", failure.code)
+    } }
     @Test fun automaticRelationDiscoveryCannotHideEditingOrRepeatAfterFailure() = runTest { task { vm, repo, _ ->
         vm.open("11"); advanceUntilIdle(); repo.emptyEffects = true
         vm.beginRelations(); advanceUntilIdle(); assertNull(vm.state.value.plan)
@@ -329,7 +378,7 @@ class CashRecordTaskViewModelTest {
     private lateinit var store: DetailStore
 }
 private fun detailRecord() = CashCurrentRecord("import", null, "11", "draft", 3, "pending", StructuredObject(emptyMap()), listOf("amount", "note"), emptyList(), emptyList(), null)
-private fun detailReceipt() = ImportReceipt("receipt1", "mp_one", "finalize_draft", true, "2026-10-24T00:00:00Z", "completed", emptyMap(), emptyMap(), null, null, null, "11", null, null, null)
+private fun detailReceipt() = ImportReceipt("receipt1", "mp_one", "finalize_draft", true, "2026-10-24T00:00:00Z", "completed", emptyMap(), null, null, null, "11", null, null, null)
 private class DetailStore : CashMaintenanceRecoveryStore {
     var delayLoad: CompletableDeferred<Unit>? = null
     var pointer: CashMaintenanceRecoveryPointer? = null; var failSave = false
@@ -338,6 +387,7 @@ private class DetailStore : CashMaintenanceRecoveryStore {
     override suspend fun clear() { pointer = null }
 }
 private class DetailRepo : CashMaintenanceRepository {
+    var origin = "import"
     var transferPair = false; var transferCapability = true
     var delayPreview: CompletableDeferred<Unit>? = null
     var grouped = false; var failGroupRead = false; var groupVersion = 7L; var memberRevision = 3L
@@ -362,11 +412,11 @@ private class DetailRepo : CashMaintenanceRepository {
             fields = StructuredObject(mapOf("amount" to StructuredText(if (transactionId == "11") "-1.00" else "1.00"),
                 "manual_transfer_id" to StructuredText("pair-one"), "currency" to StructuredText("CNY"))),
             projectionRef = CashCurrentProjectionRef(transactionId, "group-one", 0, 7))
-        return detailRecord().copy(transactionId = transactionId,
+        return detailRecord().copy(transactionId = transactionId, recordOrigin = origin,
         state = if (grouped) "posted" else "draft",
         confirmationStatus = if (grouped && transactionId == "11") "confirmed" else "pending",
         projectionRef = if (grouped) CashCurrentProjectionRef(transactionId, "group-one", 1, 7) else null,
-        issues = if (grouped && transactionId == "12") listOf(CashRecordIssue("31", 4, "source_update_pending", "来源有更新", null, "posting", "open_record", listOf("keep_existing"), StructuredObject(emptyMap()), null, emptyList())) else emptyList()) }
+        issues = if (grouped && transactionId == "12") listOf(CashRecordIssue("31", 4, "source_update_pending", "来源有更新", null, "posting", "open_record", listOf("apply_source", "keep_existing"), StructuredObject(emptyMap()), null, emptyList())) else emptyList()) }
     override suspend fun saveDraft(transactionId: String, revision: Long, patch: StructuredObject, key: String): CashDraftSaveResult {
         draftPatch = patch; return CashDraftSaveResult(detailReceipt().copy(operationKind = "save_draft"), if (currentUnavailable) "unavailable" else "available", detailRecord().takeUnless { currentUnavailable })
     }

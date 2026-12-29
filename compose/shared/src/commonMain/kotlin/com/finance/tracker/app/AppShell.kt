@@ -1,6 +1,7 @@
 package com.finance.tracker.app
 
 import com.finance.tracker.core.*
+import com.finance.tracker.domain.AssistantConversation
 import com.finance.tracker.domain.*
 import com.finance.tracker.presentation.*
 import com.finance.tracker.resources.Res
@@ -43,13 +44,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -73,7 +72,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -81,7 +79,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -98,7 +95,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.contentDescription
@@ -443,7 +439,7 @@ private fun LedgerAssistantNavigation(
     }
     assistant.conversations
         .filter { !it.historyTitle.isNullOrEmpty() }
-        .sortedWith(compareByDescending<com.finance.tracker.data.LedgerAssistantConversation> { it.pinned }
+        .sortedWith(compareByDescending<AssistantConversation> { it.pinned }
             .thenByDescending { kotlin.time.Instant.parse(it.updatedAt) }.thenByDescending { it.id })
         .forEach { conversation ->
             key(conversation.id) {
@@ -1015,10 +1011,10 @@ internal fun DestinationScaffold(
     state: DestinationState,
     modifier: Modifier = Modifier,
 ) {
-    val managementOwner = remember(state.session.activeWorkspaceId) {
+    val sessionOwner = remember(SessionInstance(state.session)) {
         object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
     }
-    DisposableEffect(managementOwner) { onDispose { managementOwner.viewModelStore.clear() } }
+    DisposableEffect(sessionOwner) { onDispose { sessionOwner.viewModelStore.clear() } }
     val importAccountOwner = remember(state.cashImportRepository, state.importAccountRecovery) {
         object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
     }
@@ -1027,24 +1023,9 @@ internal fun DestinationScaffold(
         initializer { CashImportTaskViewModel(state.cashImportRepository, state.importRecovery) }
     })
     val importTaskState by importTask.state.collectAsStateWithLifecycle()
-    val connection = LocalSessionConnection.current
-    LaunchedEffect(importTask, state.importCompletionPending, state.route.page, connection.ready, connection.offline) {
-        if (state.importCompletionPending && state.route.page != AppPage.CASH_IMPORT && connection.ready && !connection.offline) {
-            while (importTask.state.value.receipt == null && importTask.state.value.internalFailure == null) {
-                importTask.restoreCommittedReceipt()
-                kotlinx.coroutines.delay(30_000)
-            }
-        }
-    }
-    LaunchedEffect(importTask, importTaskState.completionRetryExhausted, connection.ready, connection.offline) {
-        if (importTaskState.completionRetryExhausted && connection.ready && !connection.offline) {
-            kotlinx.coroutines.delay(30_000)
-            importTask.resumeCompletionWhenReady()
-        }
-    }
-    LaunchedEffect(importTask, importTaskState.receipt?.receiptId, importTaskState.recoveryBatchId, importTaskState.busy, state.route.page) {
+    LaunchedEffect(importTask, importTaskState.receipt?.receiptId, importTaskState.busy, state.route.page) {
         if (state.route.page != AppPage.CASH_IMPORT && importTaskState.receipt != null &&
-            importTaskState.recoveryBatchId == null && !importTaskState.busy) {
+            !importTaskState.busy) {
             state.onImportRecovered()
             importTask.startNew()
         }
@@ -1104,21 +1085,25 @@ internal fun DestinationScaffold(
             if (state.route.page != AppPage.CASH_IMPORT) SessionConnectionNotice(Modifier.padding(horizontal = 24.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
             when (primaryPageFor(page)) {
-                AppPage.CASH_LEDGER -> CashLedgerScreen(
-                    state.financeRepository,
-                    state.session,
-                    state.sizeClass,
-                    state.onNavigate,
-                    state.diagnosticLogger,
-                    state.cashLedgerReloadRevision,
-                    maintenanceRepository = state.cashMaintenanceRepository,
-                    creationRepository = state.cashCreationRepository,
-                    maintenanceRecovery = state.cashMaintenanceRecovery,
-                    accountRepository = state.cashImportRepository,
-                    accountRecovery = state.bookingAccountRecovery,
-                    importPendingFilters = state.importPendingFilters,
-                    onImportPendingFiltersApplied = state.onImportPendingFiltersApplied,
-                )
+                AppPage.CASH_LEDGER -> androidx.compose.runtime.key(sessionOwner) {
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides sessionOwner) {
+                        CashLedgerScreen(
+                            state.financeRepository,
+                            state.session,
+                            state.sizeClass,
+                            state.onNavigate,
+                            state.diagnosticLogger,
+                            state.cashLedgerReloadRevision,
+                            maintenanceRepository = state.cashMaintenanceRepository,
+                            creationRepository = state.cashCreationRepository,
+                            maintenanceRecovery = state.cashMaintenanceRecovery,
+                            accountRepository = state.cashImportRepository,
+                            accountRecovery = state.bookingAccountRecovery,
+                            importPendingFilters = state.importPendingFilters,
+                            onImportPendingFiltersApplied = state.onImportPendingFiltersApplied,
+                        )
+                    }
+                }
                 AppPage.LEDGER_ASSISTANT -> Unit
                 AppPage.CASH_IMPORT -> Unit
                 AppPage.CASH_CATEGORIES -> Unit
@@ -1134,22 +1119,27 @@ internal fun DestinationScaffold(
                     state.sizeClass,
                     state.diagnosticLogger,
                 )
-                AppPage.WORKSPACE_MANAGEMENT -> androidx.compose.runtime.key(state.session.activeWorkspaceId) {
-                  CompositionLocalProvider(LocalViewModelStoreOwner provides managementOwner) {
-                    WorkspaceManagementScreen(
-                    repository = state.sessionRepository,
-                    categoryRepository = state.financeRepository,
-                    workspaceId = state.session.activeWorkspaceId.orEmpty(),
-                    session = state.session,
-                    initialSection = initialManagementSection(state.route.page),
-                    directoryOpen = directoryOpen,
-                    onCloseDirectory = closeDirectory,
-                    sizeClass = state.sizeClass,
-                    onSessionUpdated = state.onSessionUpdated,
-                    onWorkspaceDeleted = state.onWorkspaceDeleted,
-                    diagnostics = state.diagnosticLogger,
-                )
-                  }
+                AppPage.WORKSPACE_MANAGEMENT -> {
+                    val workspaceId = state.session.activeWorkspaceId.orEmpty()
+                    val pendingNameNotice = remember(workspaceId, state.session.user.email) { mutableStateOf(false) }
+                    key(sessionOwner) {
+                        CompositionLocalProvider(LocalViewModelStoreOwner provides sessionOwner) {
+                            WorkspaceManagementScreen(
+                                repository = state.sessionRepository,
+                                categoryRepository = state.financeRepository,
+                                workspaceId = workspaceId,
+                                pendingNameNotice = pendingNameNotice,
+                                session = state.session,
+                                initialSection = initialManagementSection(state.route.page),
+                                directoryOpen = directoryOpen,
+                                onCloseDirectory = closeDirectory,
+                                sizeClass = state.sizeClass,
+                                onSessionUpdated = state.onSessionUpdated,
+                                onWorkspaceDeleted = state.onWorkspaceDeleted,
+                                diagnostics = state.diagnosticLogger,
+                            )
+                        }
+                    }
                 }
                 AppPage.INVITATION -> InvitationScreen(
                     repository = state.sessionRepository,
@@ -1164,10 +1154,11 @@ internal fun DestinationScaffold(
                     },
                     diagnostics = state.diagnosticLogger,
                 )
-                AppPage.SYSTEM_ADMIN -> AdminSystemConfigScreen(
-                    repository = state.systemConfigRepository,
-                    sizeClass = state.sizeClass,
-                )
+                AppPage.SYSTEM_ADMIN -> key(sessionOwner) {
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides sessionOwner) {
+                        AdminSystemConfigScreen(state.systemConfigRepository, state.sizeClass)
+                    }
+                }
                 AppPage.NOT_FOUND -> FeaturePage(localizedText("copy_55c9e10608"), "page.not-found", Modifier.fillMaxSize().padding(24.dp), showTitle = false) {
                     StateMessage(localizedText("copy_c2bed2ec5b"))
                 }
@@ -1175,14 +1166,14 @@ internal fun DestinationScaffold(
             }
         }
     }
-    if (state.route.page == AppPage.CASH_IMPORT) {
+    if (state.route.page == AppPage.CASH_IMPORT) key(importAccountOwner) {
         val accounts: ImportAccountViewModel = viewModel(viewModelStoreOwner = importAccountOwner, factory = viewModelFactory {
             initializer { ImportAccountViewModel(state.cashImportRepository, state.importAccountRecovery) }
         })
         CashImportTaskScreen(state.cashImportRepository, state.financeRepository,
             importTask, accounts, state.session.activeWorkspaceId.orEmpty(),
             state.sizeClass, canWrite, state.registerImportExit, state.onCloseSecondaryPage, state.onImportDone,
-            state.onReviewImportPending, state.onImportCompletionPending, state.demoStatement)
+            state.onReviewImportPending, importFileSource, state.demoStatement)
     }
 }
 

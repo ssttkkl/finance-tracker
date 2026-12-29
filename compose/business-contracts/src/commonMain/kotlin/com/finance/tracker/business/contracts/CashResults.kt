@@ -42,7 +42,6 @@ data class CashMutationReceiptDto(
     @SerialName("created_at") val createdAt: String,
     val status: String? = null,
     val summary: Map<String, Long> = emptyMap(),
-    @SerialName("legacy_by_account") val legacyByAccount: Map<String, Long> = emptyMap(),
     @SerialName("needs_attention_count") val needsAttentionCount: Long? = null,
     @SerialName("pending_item_count") val pendingItemCount: Long? = null,
     @SerialName("projection_version") val projectionVersion: Long? = null,
@@ -54,9 +53,6 @@ data class CashMutationReceiptDto(
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @Serializable(with = ReceiptLedgerSequenceSerializer::class)
     @SerialName("ledger_seq") val ledgerSeq: String? = null,
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
-    @Serializable(with = ReceiptWriteSetResultSerializer::class)
-    @SerialName("write_set_result") val writeSetResult: CashWriteSetResultDto? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("pending_transaction_ids") val pendingTransactionIds: List<String>? = null,
 )

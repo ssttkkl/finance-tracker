@@ -7,91 +7,103 @@ description: 使用 Finance Tracker 的 ft CLI 操作个人账本、运维后端
 
 ## 连接服务与选择工作区
 
-先运行 `ft --version`。如未安装，在 Node.js 26.2.0 或更高版本的环境中，从项目 **Ledger CLI** 工作流的成功运行下载 artifact，解压后安装其中的 npm 包。以下命令假设当前目录中是 0.1.0 版本。[CLI 构建产物](https://github.com/ssttkkl/finance-tracker/actions/workflows/ledger-cli.yml)
+先运行 `ft --version`。若尚未安装，在仓库根目录构建 Rust CLI，将可执行文件安装为 `ft`。以下示例假定 `~/.local/bin` 已加入 PATH。
 
 ```sh
-npm install --global ./finance-tracker-cli-0.1.0.tgz
+(cd compose/rust && cargo build --locked --release -p ft-cli)
+mkdir -p "$HOME/.local/bin"
+install -m 755 compose/rust/target/release/ft-cli "$HOME/.local/bin/ft"
 ft --help
 ```
 
-将 `FT_CLI_SERVER` 设为用户的服务地址，也可以逐次传 `--server URL`。远端使用 HTTPS，本机环回地址可用 HTTP。先执行 `ft auth status --json`；需要登录时，通过标准输入提供密码，例如从用户指定的凭据文件读取。已有会话可直接选择工作区。
+将 `FT_SERVER_URL` 设为服务地址，也可以逐次传 `--server URL`。远端使用 HTTPS，本机环回地址可用 HTTP。先执行 `ft auth status --json`。需要登录时，从用户指定的凭据文件通过标准输入提供密码，避免使用可能留在命令历史中的 `--password`。
 
 ```sh
 ft auth login --email "$EMAIL" --password-stdin --json < "$PASSWORD_FILE"
 ft workspace list --json
 ft workspace use "$WORKSPACE_ID" --json
-ft account list --workspace "$WORKSPACE_ID" --json
+ft workspace member list --workspace "$WORKSPACE_ID" --json
 ```
 
-从返回值选择工作区和账户的 ID。后续命令带上 `--workspace "$WORKSPACE_ID"`，防止同一会话在另一进程切换工作区后写错账本。macOS 默认使用登录钥匙串；无交互环境可由密钥管理器为各次调用注入同一 `FT_CLI_STORAGE_KEY`（32 字节密钥的 Base64）。跨进程恢复需沿用原服务、身份和状态目录（默认 `~/.finance-tracker-cli`）。
+从返回值选择工作区和账户 ID。支持 `--workspace` 的命令应传入预期工作区 ID。登录令牌和当前工作区以明文保存到 `~/.config/ft/cli.json`，Unix 下写入权限为 0600。自动化脚本通过 `FT_CLI_STATE` 指定仓库外独立的状态文件，不共享文件或输出令牌。
+
+工作区写入返回 `result_unknown` 时，先运行 `ft workspace list --json` 刷新会话，确认当前工作区。成员变动再用 `ft workspace member list --workspace "$WORKSPACE_ID" --json` 查看。创建邀请的令牌无法补查。不要自动重发。遇到 `state_read_failed` 时保留文件，检查状态路径和权限，避免把凭据输出到日志。
 
 ## 后端运维与业务测试
 
-先用 `ft --help` 和对应命令组的帮助确定覆盖范围。排查在线业务时，在目标服务上用 `ft auth status --json` 核对会话，再用带工作区 ID 的命令复现。例如排查余额差异，用 `ft account show "$ACCOUNT_ID" --workspace "$WORKSPACE_ID" --json` 核对分币种余额，再用 `ft cash list --account "$ACCOUNT_ID" --workspace "$WORKSPACE_ID" --json` 查相关收支。若结果标记为 `offline: true`，只能说明本机缓存的内容；在线验证需在服务可达时重跑。
-
-在源码仓库测试后端业务时，优先从实际安装的 CLI 发起操作并核对结果。以下命令从仓库根目录执行，使用 JDK 21 和 CLI 所需的 Node.js：
+优先通过实际 CLI 复现业务问题。以下命令在独立 SQLite 库中验证真实请求，使用合成数据，端口须空闲。
 
 ```sh
-(cd compose && ./gradlew :backend:installDist :cli:stageNpm)
-node --test compose/cli/test/server.test.cjs
+cd compose/rust
+cargo build --locked
+work=$(mktemp -d)
+scripts/verify/cli-e2e.sh "$work/qa" "sqlite://$work/cli.db?mode=rwc" 29871
 ```
 
-该测试用合成数据、临时状态目录和独立 SQLite 库启动后端，打包安装 `ft` 后验证真实请求与收据恢复。要验证 PostgreSQL，先准备专用、库名以 `_test` 结尾的数据库，显式配置 `FT_TEST_POSTGRES_URL` 后运行同一命令。服务启动、部署、数据库迁移及 CLI 尚未覆盖的能力使用对应的运维入口；定位 HTTP 协议、存储或内部逻辑问题时运行相应专项测试。
+验证 PostgreSQL 时，准备专用空库，库名以 `_test` 结尾。显式设置 `FT_TEST_POSTGRES_URL`，执行 `scripts/verify/cli-e2e.sh "$work/pg" "$FT_TEST_POSTGRES_URL" 29871 pg`。服务启动、部署、迁移及 CLI 未覆盖的流程使用对应的运维入口。
 
 ## 查账与记账
 
-脚本使用 `--json`，同时检查退出码。下例查询上海时区的 11 月收支、列出最近的记录，并按列表返回的 `page.items[].projection_id` 查看一笔收支和账单来源。
+脚本使用 `--json`，同时检查退出码。下例查询上海时区的 11 月收支并列出最近的记录。
 
 ```sh
 ft cash summary --workspace "$WORKSPACE_ID" --timezone Asia/Shanghai \
   --date-from 2026-11-01 --date-to 2026-11-30 --json
 ft cash list --workspace "$WORKSPACE_ID" --limit 20 --json
-ft cash show "$PROJECTION_ID" --workspace "$WORKSPACE_ID" --json
-ft account show "$ACCOUNT_ID" --workspace "$WORKSPACE_ID" --json
 ```
 
-续页使用原筛选条件和返回的 `page.next_cursor`，传 `--cursor "$CURSOR"`。汇总和余额按币种读取。返回 `offline: true` 时，用 `synced_at` 说明数据截至何时。明确的权限错误按错误处理。
+从 `page.items[]` 取 `projection_id`，用 `ft cash show "$PROJECTION_ID" --json` 查看组成流水、关联、退款时间线和资金调拨依据。
+
+续页使用原筛选条件和返回的 `page.next_cursor`，传 `--cursor "$CURSOR"`。按位置翻页时可用 `--start-index 20 --ledger-seq "$SEQ"` 读取同一版本。版本过期时重新读取第一页。列表和月度汇总都在线查询，按币种读取汇总。
 
 用户要求保存一笔收入时，用已选账户 ID、原币种、十进制金额文本和带时区的发生时间。例如收到一笔 35 元报销款：
 
 ```sh
 ft cash add --workspace "$WORKSPACE_ID" --account "$ACCOUNT_ID" \
   --amount 35.00 --currency CNY --type income --subtype not_applicable \
-  --occurred-at '2026-11-12T12:00:00+08:00' --note '报销' --json
+  --occurred-at '2026-11-12T04:00:00Z' --note '报销' --json
 ```
+
+用 `ft account list --json` 选择账户，用 `ft account show ID --json` 查看分币种余额。记账前确认账户已支持所需币种。`ft account create` 默认使用 CNY，多币种可重复传 `--currency`。需要追加时用 `ft account add-currency ID --currency CODE`，保留已有币种。创建普通账户和补币种如果返回 `result_unknown`，CLI 已按原键查询一次。保留 `error.operation_id`，重新读取账户及币种，不要自动重发。
+
+用 `ft cash record ID --json` 查看单笔流水，ID 取自 `receipt.retained_transaction_id`。未收到明确结果时，命令在当前进程查一次原收据。若仍返回 `result_unknown`，保留 `error.operation_id`，先看账本，不要重新发起记账。
 
 | 用户任务 | CLI 入口 |
 |---|---|
-| 账户间转账 | `ft cash transfer`。指定转出和转入账户、两端币种、日期、时间；跨币种时提供实际到账金额 `--to-amount` |
-| 编辑、分类或删除收支 | `ft cash --help`。编辑先生成计划，按该计划及核对版本提交；批量分类和删除使用当前账本版本 |
-| 查看或调整分类 | `ft category --help`。删除前用 `ft category impact ID` 查看引用影响 |
+| 账户间转账 | `ft cash transfer`。指定转出和转入账户、两端币种、日期和 UTC 时间。跨币种时必须提供实际到账金额 `--to-amount`，同币种禁止传入该参数 |
+| 编辑收支和处理关联 | 用 `ft cash candidates ID --json` 查看可关联流水。`ft cash edit --input FILE --json` 预览，`ft cash plan PLAN --json` 查看。用 `ft cash plan PLAN --item ID --json` 读单项详情。ID 取自 `items[].preview_item_id`，已有建议从 `relation_choices` 选择后重新预览。用户确认后用 `ft cash commit PLAN --review N --json` 提交原版本。 |
+| 分类或删除收支 | 分类用 `ft cash categorize ID... --ledger-seq SEQ (--category ID 或 --clear) --json`，ID 为 `cash-entry:` 加 `ledger pages --section cash_entries` 返回的收支 ID。用 `ft cash delete ID... --ledger-seq SEQ --json` 查看删除影响，用户确认后加 `--confirm`。结果未知时先刷新列表 |
+| 查看或调整分类 | `ft category --help`。删除前用 `ft category impact ID --json` 查看引用影响，确认时传 `--revision`、`--category-revision`、`--usage` 和 `--confirm`。影响查询失败时停止。写入返回 `result_unknown` 时刷新目录，按需重查收支，不自动重发 |
 | 创建账户、管理工作区成员或邀请 | `ft account --help`、`ft workspace --help`。财务账户用账户 ID，成员操作用用户 ID |
 
 ## 导入现金账单
 
-支持多文件一起核对。CSV、XLSX 在本地解析，PDF、旧 XLS 需要联网解析。有密码的 PDF 单文件传入，并用 `--password-stdin` 提供密码。
-
-1. **准备文件。** `ft import prepare "$FILE" --workspace "$WORKSPACE_ID" --json` 返回 `batch_id`、批次 `revision` 和 `source_accounts`。保留批次 ID，检查每个文件的结果。
-2. **选择对应账户。** 从 `source_accounts[].source_account_ref` 取来源引用，从 `ft account show` 取目标账户的 `account.account_id` 和 `account.account_revision`。逐项映射。第一项用准备结果的 `revision`，下一项使用上一次映射返回的 `review_revision`。
-3. **核对整批。** 查看 `review` 的 `can_commit`、`review_revision`，用 `items --status pending` 查看待处理项。只要求预览时在此返回预计结果。用户要求入账且本次核对可以提交时，用当前版本确认整批，随后读取实际结果。修改选择后重新核对。
+先准备文件，按 `sources` 中每组的 `ref`、名称、笔数和建议账户选择目标账户。使用本次返回的 `preparation_id`，把示例映射替换成实际选择。只有一个来源时可直接执行 `ft import preview "$FILE" --account-id "$ACCOUNT_ID"`。
 
 ```sh
-ft import map "$BATCH_ID" --workspace "$WORKSPACE_ID" --revision "$BATCH_REV" \
-  --source-account "$SOURCE_REF" --account "$ACCOUNT_ID" --account-revision "$ACCOUNT_REV" --json
-ft import review "$BATCH_ID" --workspace "$WORKSPACE_ID" --json
-ft import items "$BATCH_ID" --workspace "$WORKSPACE_ID" --status pending --json
-ft import confirm "$BATCH_ID" --workspace "$WORKSPACE_ID" --review "$REVIEW_REV" --json
-ft import status "$BATCH_ID" --workspace "$WORKSPACE_ID" --json
-ft import result "$BATCH_ID" --workspace "$WORKSPACE_ID" --kind row --json
+ft import prepare "$FILE1" "$FILE2"
+ft import preview --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34
 ```
 
-用 `items`、`item` 和 `processing` 查看已核对修订。批次文件、选择、账本和规则版本不变时，上次核对的条目标识和游标可在重开或断网后继续使用。需要更新结论时运行 `ft import review`。核对分页仅影响显示范围。导入期间新建账户或补币种会单独生效，需要撤回时查看 `ft import --help` 中的 `account undo` 和 `cancel`。结束时根据实际结果报告已保存、草稿和未导入原因。投资账单不在此命令的支持范围内。
+脚本使用 `ft --json import preview "$FILE"` 时，失败后从唯一的 JSON 结果读取 `error.code`，按可用的 `error.next_action` 处理。缺映射会整批停止。读取标准输出的 `missing_sources`，补齐后复用准备 ID。若 `unresolved_rows` 非空，先检查对应文件中的来源信息。不要用一个账户覆盖多组。
 
-核对和确认的进展写入标准错误。`--json` 的标准输出仍只返回单个结果。若返回 `payload_too_large` 和 `error.commit_state = "not_committed"`，使用原批次调整文件并重新核对。结果未知时继续下节的原批次核实流程。
+预览不入账。从 `batch_id` 取预览 ID，检查 `account_id` 或 `mappings`。预计保存的流水共 `total` 笔，明细 `items` 包含待分摊草稿和已有流水的更新，排除重复及跳过项。带 `transaction_id` 的更新行用 `changes` 列出变化，确认后计入 `updated`，不增加 `inserted`。按需选择以下操作。
+
+- 用 `ft import review "$BATCH_ID" --limit 50 --after 0` 翻看预计流水。预览和翻页都按每行的 `amount` 字符串和 `currency` 币种代码读金额。每行的 `relations` 列出关联建议，没有建议时为空数组。按 `suggestion_id` 去重。同一消费可有多笔部分退款建议，默认分别入账。接受其中几笔后，这几条建议的 `projection.amount` 都表示抵扣后的同一笔净额，不能重复相加。原订单唯一且通过校验的全额退款或微信原路退回默认显示 `action=accept`，确认导入后抵扣。银行和支付平台分别记录同一笔消费且通过同卡、唯一性和商户或凭证校验时，默认接受同笔支付关联，保留两条流水，只算一次支出。两边的退款全部接受且逐笔通过同笔支付校验后，每笔退款只减一次。消费和多笔退款一起跨渠道合并时，`relations[].payment_mirrors` 前两项分别列出消费和当前退款的两对流水。双方早已确认抵扣、随本次合并的其他退款在组内首项一起列出。按引用去重。若消费本来就是同笔支付，`payment_mirrors` 只列本次新增的那对退款。两端都接受才合并。若消费及退款能逐笔唯一对应且没有拒绝项，未决定的抵扣和同笔支付留到详情整组处理。分批导入时，`--decide` 只处理本批预览中的建议。即使本批全部接受，前一批仍待确认的独立建议也要到详情处理。拒绝或解除整组不撤销已单独接受的抵扣。每对先列平台再列银行，本批新增流水用 `row_ref`，已入账流水用 `transaction_id`。`action=defer` 的建议在导入后仍待确认。
+- 用 `ft import processing "$BATCH_ID" --limit 50 --after 0` 查看来源行的处理结果。`duplicate` 表示账本已有，`batch_duplicate` 表示批内重复，`skipped` 表示冲突跳过，原因见 `issue`。两个命令独立分页，`next` 非空时用它作为下一页的 `--after`。
+- 需要处理关联建议时，用 `ft import preview --batch-id "$BATCH_ID" --decide "$SUGGESTION_ID=accept"` 查看预计合并结果。`defer` 保留待确认建议，`ignore` 关闭建议。可重复传 `--decide` 处理不同建议。若 `relations[].conflict_fields` 列出手填值冲突，保留该建议待确认，导入后在流水详情选择公共值。改账户须单独预览。确认时使用最后返回的批次 ID。
+- 用 `ft import preview --batch-id "$BATCH_ID" --map s2=56` 返回改选账户，其他组保留原选择。改选成功后检查新预览，改用新 ID。不要把预览 ID 传给 `--preparation-id`。
+
+用户确认内容后执行以下命令，保留本次操作的幂等键。
+
+```sh
+ft import confirm "$BATCH_ID" --idempotency-key "$KEY"
+```
+
+确认不能改变账户或传入版本。账本变化或预览失效时，重新上传文件并预览。明确要求一步导入时，可执行 `ft import run "$FILE" --account-id "$ACCOUNT_ID"`，该命令会直接入账。若返回 `import_preview_invalid`，请重新准备并查看预览，不要直接确认响应中的批次。
+
+无交易编号的银行账单中，若无法确认多出的消费是否重复，预览会返回 `state=draft` 和 `issue=source_identity_ambiguous`。确认后这笔草稿不计入收支，可从流水详情单独保留或合并。
 
 ## 中断后继续
 
-写入期间断线、进程退出，或错误返回 `error.commit_state = "unknown"` 时，沿原操作核实，再判断是否入账。
-
-- **记账、转账或维护。** 用 `ft cash pending --json` 找回原操作，或使用错误返回的 `error.operation_id`，再执行 `ft cash resume "$OPERATION_ID" --workspace "$WORKSPACE_ID" --json`。
-- **现金导入。** 确认默认等待实际收据。明确需要提前退出时在确认命令添加 `--no-wait`，已受理仍须用 `ft import status` 查询原批次状态。用 `ft import resume "$BATCH_ID" --workspace "$WORKSPACE_ID" --json` 接续同一操作。退出等待保留原批次。只有明确要求撤销已受理的导入时，才调用 `ft import cancel-confirmation "$BATCH_ID" --json`。区分取消未记录、正在取消、已取消和已入账。
+用 `ft import status "$BATCH_ID"` 查看批次。确认结果未知时，使用原批次 ID 和原操作键重试 `ft import confirm`。即使暂存已过期，已提交的操作仍返回原收据。按顶层 `receipt_id` 和 `batch_id` 识别收据，读取 `inserted`、`updated`、`drafts` 和 `ledger_seq`。首次确认、重试和断线查回的结果相同。不要重新执行 `import run` 创建新批次。缺少原参数时先查证入账结果。

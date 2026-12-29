@@ -24,7 +24,7 @@ actual val isWebPlatform: Boolean = true
 @Composable
 actual fun platformFinanceFontFamily(): FontFamily {
     val notoSansScFont = Font(Res.font.noto_sans_sc)
-    return remember { FontFamily(notoSansScFont) }
+    return remember(notoSansScFont) { FontFamily(notoSansScFont) }
 }
 
 actual val platformFinanceFontRequiresPreload: Boolean = true

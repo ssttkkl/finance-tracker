@@ -1,7 +1,10 @@
 """Rebuild import regression bytes from an already identity-anonymized source JSON.
 
-This tool never reads original personal bills. Java 21 and the existing backend
-installDist supply POI/SnakeYAML; no additional Python or JVM dependency is needed.
+This tool never reads original personal bills. PDF、CSV 与 XLSX 由纯 Python 生成
+（XLSX 用 zipfile + inlineStr 直接拼最小工作簿，不依赖 openpyxl 或已下线的 POI）。
+XLS（BIFF8 二进制）不在这里生成：Rust 侧 `ft-import` 的 xls 分支只读不写，
+需要 xls 回归时用 `compose/rust/crates/ft-import/tests/xlsx_fixture.rs` 的同一套表头
+在 Rust 单测里构造，或由真实导出文件另行脱敏。
 """
 
 import argparse
@@ -11,8 +14,9 @@ import io
 import json
 import math
 import re
-import subprocess
+import zipfile
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 
 def metadata(document, period):
@@ -107,11 +111,65 @@ def pdf_bytes(document, period):
     return bytes(result)
 
 
+def _column(index):
+    name = ""
+    index += 1
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(65 + remainder) + name
+    return name
+
+
+def _sheet_row(number, cells):
+    joined = "".join(
+        '<c r="%s%d" t="inlineStr"><is><t>%s</t></is></c>' % (_column(index), number, escape(text))
+        for index, text in enumerate(cells)
+        if text != ""
+    )
+    return '<row r="%d">%s</row>' % (number, joined)
+
+
+def _xlsx_bytes(rows):
+    """最小 XLSX：inlineStr 单元格 + 单工作表，供解析层回归用。"""
+    sheet = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+        + "".join(_sheet_row(index + 1, row) for index, row in enumerate(rows))
+        + "</sheetData></worksheet>"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            "</Types>")
+        archive.writestr("_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            "</Relationships>")
+        archive.writestr("xl/workbook.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        archive.writestr("xl/_rels/workbook.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            "</Relationships>")
+        archive.writestr("xl/worksheets/sheet1.xml", sheet)
+    return buffer.getvalue()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--backend-install", type=Path, default=Path("compose/backend/build/install/backend"))
     options = parser.parse_args()
     source = json.loads(options.source.read_text())
     options.output.mkdir(parents=True, exist_ok=True)
@@ -133,12 +191,16 @@ def main():
                 writer.writerow(content["headers"])
                 writer.writerows([row[key] for key in content["headers"]] for row in document["rows"])
                 target.write_bytes(output.getvalue().encode(document.get("encoding", "utf-8-sig")))
+            elif kind == "xlsx":
+                rows = [content["metadata"], content["headers"]]
+                rows.extend([row[header] for header in content["headers"]] for row in content["rows"])
+                target.write_bytes(_xlsx_bytes(rows))
             else:
-                helper = Path(__file__).parent / "fixtures/CashFixtureWorkbook.java"
-                result = subprocess.run(["java", "--class-path", str(options.backend_install / "lib/*"), str(helper), kind, str(target)],
-                                        input=json.dumps(content, ensure_ascii=False).encode(), capture_output=True, timeout=60)
-                if result.returncode:
-                    raise RuntimeError("Fixture workbook generation failed: " + result.stderr.decode(errors="replace")[-1000:])
+                raise SystemExit(
+                    "xls（BIFF8）不在本脚本生成：Rust 侧 `ft-import` 只读 xls。"
+                    "需要 xls 回归时在 `compose/rust/crates/ft-import/tests/` 下按同一表头构造，"
+                    "或提供已脱敏的真实导出；xlsx 可直接用本脚本（--format xlsx）。"
+                )
         entries.append({"file": filename, "source": document["source"], "rows": len(document["rows"]), "sha256": hashlib.sha256(target.read_bytes()).hexdigest()})
     manifest = {"period": source["period"], "privacy": source["privacy"], "files": entries}
     (options.output / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")

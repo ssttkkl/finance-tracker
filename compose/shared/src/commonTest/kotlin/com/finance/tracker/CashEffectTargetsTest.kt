@@ -2,9 +2,19 @@ package com.finance.tracker
 
 import com.finance.tracker.domain.*
 import com.finance.tracker.presentation.cashEffectTargets
+import com.finance.tracker.presentation.cashVisibleDifference
 import kotlin.test.*
 
 class CashEffectTargetsTest {
+    @Test fun protectedDifferenceIsHiddenEvenAfterAnExplicitClear() {
+        val cleared = StructuredText("")
+        val diff = ImportFieldDiff(null, "11", "note", cleared, StructuredText("账单备注"), cleared, "protected")
+        assertFalse(cashVisibleDifference(diff))
+        assertFalse(cashVisibleDifference(diff.copy(incoming = cleared)))
+        assertFalse(cashVisibleDifference(diff.copy(resolution = "apply")))
+        assertTrue(cashVisibleDifference(diff.copy(resolution = "apply", effective = diff.incoming)))
+    }
+
     @Test fun relationEffectUsesWholeGroupAndKeepsDifferentObjects() {
         val first = detail("a", "11", "12", "sg_one", "71")
         val second = detail("b", "13", "14", "sg_two", "72")

@@ -1,6 +1,8 @@
 # 认证模块
 
-`ft auth` 使用同一认证服务，并在给定服务地址下保存原登录令牌。终端安装和密码输入见[账本 CLI](../../compose/README.md#账本-cli)。
+[注册](../../compose/rust/crates/ft-server/src/auth.rs)成功后直接登录，重复邮箱返回冲突，注册页在提交按钮上方提示“该邮箱已注册，请直接登录。”注册密码允许 12 至 256 个 Unicode 标量值，登录按原文验证。注册不授予已有工作区权限。未知邮箱和密码错误返回同一登录错误。需要会话的请求只能携带一个 `Authorization` 请求头，即使两个值相同也会被拒绝。
+
+`ft-cli auth` 与 Compose 的注册、登录、读取会话和退出共用 [Rust 身份合同](../../compose/rust/crates/ft-contracts/identity.json)。注册和登录按字段名提交邮箱和密码。服务端拒绝按位置排列的数组，不创建用户或会话。登录响应缺少用户 ID 或工作区列表时，客户端拒绝替换令牌。终端安装和密码输入见[账本 CLI](../../compose/README.md#账本-cli)。
 
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)
@@ -15,7 +17,7 @@
 
 **失败与恢复：** 认证失败保留表单，可修改输入或重试。
 
-登录／注册及工作区切换会先以原响应凭据准备对应本地账本，再交付会话；导入仓储绑定确切的会话发表实例。错误密码不撤销此前令牌；退出固定原令牌、地址与待清理资源，迟到退出不清除后来登录。共享 Host／JS／Wasm 回归及生产 Web 新登录导入已有证据，详见[离线账本任务](../../openspec/changes/offline-first-ledger-import/tasks.md)。原生设备 QA 未执行。
+登录、注册或切换工作区后，客户端用当前会话在线读取账本。输入错误的密码不会撤销原令牌。[会话仓库](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/SessionCacheRepository.kt)将请求失败的原因交给登录页，网络请求无法发出时显示“网络异常”。旧会话失效时只清理该会话的数据，保留新会话的未决记账操作。最后一个会话清空后再删除共享密钥。验证范围见[在线客户端任务](../../openspec/changes/archive/2026-12-29-compose-online-client/tasks.md)。
 
 ### 实现与验证证据
 

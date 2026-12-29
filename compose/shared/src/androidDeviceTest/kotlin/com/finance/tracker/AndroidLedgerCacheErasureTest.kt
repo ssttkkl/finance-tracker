@@ -56,7 +56,7 @@ class AndroidLedgerCacheErasureTest {
                 assertNull(vault.read())
                 assertEquals(other, directory.current(ticket))
                 assertEquals(listOf(other), directory.scopes(scope.apiOrigin))
-                assertNull(cache.read(other))
+                assertNull(cache.testJournal().read())
             } finally { cache.clear(other) }
         }
     }
@@ -77,11 +77,11 @@ class AndroidLedgerCacheErasureTest {
                 erasure.clear()
                 assertTrue(directory.scopes(scope.apiOrigin).isEmpty())
                 val cache = createAndroidLedgerFactCache(context, scope, root)
-                val expected = localCashLedgerOwnerSnapshot()
+                val expected = pendingRecord()
                 try {
-                    cache.replace(scope, expected)
+                    check(cache.testJournal().swap(null, expected))
                     erasure.clear()
-                    assertEquals(expected, cache.read(scope))
+                    assertEquals(expected, cache.testJournal().read())
                 } finally { cache.clear(scope) }
             } finally { metadataFailure = null; erasure.clear() }
         }
@@ -107,14 +107,14 @@ class AndroidLedgerCacheErasureTest {
             val ticket = directory.begin(scope.apiOrigin)
             val cache = createAndroidLedgerFactCache(context, scope, root,
                 registration = LedgerSessionRegistration(scope, directory, ticket))
-            try { cache.replace(scope, localCashLedgerOwnerSnapshot()) } finally { cache.close() }
+            try { check(cache.testJournal().swap(null, pendingRecord())) } finally { cache.close() }
         }
     }
 
     private suspend fun Fixture.assertInvalidScopePreserved(invalid: LedgerCacheScope) {
         // The existing low-level cache accepts opaque identities; cleanup must validate first.
         val cache = createAndroidLedgerFactCache(context, invalid, root)
-        try { cache.replace(invalid, localCashLedgerOwnerSnapshot()) } finally { cache.close() }
+        try { check(cache.testJournal().swap(null, pendingRecord())) } finally { cache.close() }
         val file = File(root, "facts/" + ledgerStorageId(invalid) + "/ledger.db")
         val before = file.readBytes()
         val invalidVault = AndroidLedgerKeyVault(context, ledgerStorageId(invalid))

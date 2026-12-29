@@ -1,11 +1,24 @@
 package com.finance.tracker.app
 
+import com.finance.tracker.domain.CashMaintenanceRecoveryStore
+import com.finance.tracker.domain.ImportAccountRecovery
+import com.finance.tracker.domain.ImportRecoveryStore
+import com.finance.tracker.core.InMemoryImportRecoveryStorage
+import com.finance.tracker.core.createPlatformImportRecoveryStorage
+import com.finance.tracker.data.ImportRecoveryScope
+import com.finance.tracker.data.InMemoryCashMaintenanceRecoveryStore
+import com.finance.tracker.data.ScopedCashMaintenanceRecoveryStore
+import com.finance.tracker.data.ScopedImportAccountRecovery
+import com.finance.tracker.data.ScopedImportRecoveryStore
 import com.finance.tracker.core.TokenStore
 import com.finance.tracker.core.DiagnosticLogger
 import com.finance.tracker.core.createDiagnosticLogger
 import com.finance.tracker.core.NoOpDiagnosticLogger
-import com.finance.tracker.data.LocalCashImportLifecycleRepository
-import com.finance.tracker.data.LedgerAssistantWorkspace
+import com.finance.tracker.data.onlineImportRepository
+import com.finance.tracker.data.PlatformCashImportFileSource
+import com.finance.tracker.domain.AssistantSession
+import com.finance.tracker.domain.BoundedFileSource
+import io.github.vinceglb.filekit.PlatformFile
 import com.finance.tracker.domain.Session
 import com.finance.tracker.data.DemoCashImportLifecycleRepository
 import com.finance.tracker.domain.CashImportLifecycleRepository
@@ -25,8 +38,6 @@ import com.finance.tracker.data.KtorSessionRepository
 import com.finance.tracker.data.KtorSystemConfigRepository
 import com.finance.tracker.data.DemoSystemConfigRepository
 import com.finance.tracker.data.LedgerSessionRestoration
-import com.finance.tracker.data.LocalFirstFinanceRepository
-import com.finance.tracker.data.LocalCashMaintenanceRepository
 import com.finance.tracker.data.captureCredentials
 import com.finance.tracker.data.clearTokenIfCurrent
 import com.finance.tracker.data.SessionCacheRepository
@@ -36,6 +47,26 @@ import com.finance.tracker.domain.FinanceRepository
 import com.finance.tracker.domain.FileSource
 import com.finance.tracker.domain.SessionRepository
 import com.finance.tracker.domain.SystemConfigRepository
+
+internal class CashRecoveryStores(
+    val imports: ImportRecoveryStore,
+    val importAccounts: ImportAccountRecovery,
+    val bookingAccounts: ImportAccountRecovery,
+    val maintenance: CashMaintenanceRecoveryStore,
+)
+
+internal fun createCashRecoveryStores(apiOrigin: String, session: Session, demo: Boolean): CashRecoveryStores {
+    val scope = ImportRecoveryScope(apiOrigin, session.user.email, checkNotNull(session.activeWorkspaceId))
+    val storage = if (demo) InMemoryImportRecoveryStorage() else createPlatformImportRecoveryStorage()
+    return CashRecoveryStores(
+        imports = ScopedImportRecoveryStore(scope, storage, online = !demo),
+        importAccounts = ScopedImportAccountRecovery(scope, storage),
+        bookingAccounts = ScopedImportAccountRecovery(scope, storage, forManualBooking = true),
+        maintenance = if (demo) InMemoryCashMaintenanceRecoveryStore() else ScopedCashMaintenanceRecoveryStore(scope, storage),
+    )
+}
+
+internal val importFileSource: (PlatformFile) -> BoundedFileSource = ::PlatformCashImportFileSource
 
 data class FinanceTrackerGraph(
     val apiClient: FinanceApiClient?,
@@ -48,10 +79,10 @@ data class FinanceTrackerGraph(
     val diagnosticLogger: DiagnosticLogger,
     val demoStatement: FileSource? = null,
 ) {
-    internal var assistantWorkspace: (suspend (Session) -> LedgerAssistantWorkspace)? = null
+    internal var assistantWorkspace: (suspend (Session) -> AssistantSession)? = null
         private set
 
-    internal fun withAssistant(open: suspend (Session) -> LedgerAssistantWorkspace): FinanceTrackerGraph =
+    internal fun withAssistant(open: suspend (Session) -> AssistantSession): FinanceTrackerGraph =
         apply { assistantWorkspace = open }
 }
 
@@ -61,7 +92,6 @@ fun createFinanceTrackerGraph(apiOrigin: String, tokenStore: TokenStore): Financ
     val remoteSessionRepository = KtorSessionRepository(apiClient)
     val sessionRepository = SessionCacheRepository(
         delegate = remoteSessionRepository,
-        diagnosticLogger = diagnosticLogger,
         apiOrigin = apiOrigin,
         captureCredentials = { apiClient.captureCredentials() },
         clearRejectedToken = { apiClient.clearTokenIfCurrent(it) },
@@ -77,15 +107,12 @@ fun createFinanceTrackerGraph(apiOrigin: String, tokenStore: TokenStore): Financ
     return FinanceTrackerGraph(
         apiClient = apiClient,
         sessionRepository = sessionRepository,
-        financeRepository = LocalFirstFinanceRepository(
-            KtorFinanceRepository(apiClient, cashOperations),
-            { sessionRepository.localReader() },
-            refreshBrowsing = sessionRepository::refreshBrowsingFacts,
-        ),
-        cashMaintenanceRepository = LocalCashMaintenanceRepository(KtorCashMaintenanceRepository(apiClient, cashOperations), sessionRepository::localReader),
-        cashCreationRepository = KtorCashCreationRepository(apiClient, cashOperations, sessionRepository::captureCashCreationJournal),
-        cashImportRepository = LocalCashImportLifecycleRepository(sessionRepository::captureImports,
-            captureSessionImports = sessionRepository::captureImportsFor),
+        financeRepository = KtorFinanceRepository(apiClient, cashOperations),
+        cashMaintenanceRepository = KtorCashMaintenanceRepository(apiClient, cashOperations),
+        cashCreationRepository = KtorCashCreationRepository(cashOperations, sessionRepository::captureCashCreationJournal),
+        cashImportRepository = onlineImportRepository(cashOperations) { session ->
+            onlineImportRepository(sessionRepository.accountOperations(apiClient, session))
+        },
         systemConfigRepository = systemConfigRepository,
         diagnosticLogger = diagnosticLogger,
     ).withAssistant { sessionRepository.openAssistantWorkspace(apiClient, it) }

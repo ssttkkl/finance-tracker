@@ -2,6 +2,9 @@ package com.finance.tracker.presentation
 
 import com.finance.tracker.domain.*
 
+internal fun cashVisibleDifference(diff: ImportFieldDiff): Boolean =
+    diff.current != diff.effective
+
 internal fun cashEffectTargets(effect: CashAdditionalEffect, details: List<ImportItemDetail>, input: CashMaintenanceRequest?): Set<String> {
     val members = details.flatMap { it.members }.mapNotNull { it.transactionId }.toSet()
     return when (effect.kind) {

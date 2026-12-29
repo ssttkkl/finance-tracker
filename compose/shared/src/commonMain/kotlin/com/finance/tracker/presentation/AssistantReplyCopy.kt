@@ -21,8 +21,8 @@ import androidx.compose.ui.unit.dp
 import com.finance.tracker.client.LedgerAssistantDeliveryStatus
 import com.finance.tracker.core.getLocalDateForInput
 import com.finance.tracker.core.getLocalDateForInstant
-import com.finance.tracker.data.LedgerAssistantMessage
-import com.finance.tracker.data.LedgerAssistantToolStatus
+import com.finance.tracker.domain.AssistantMessage
+import com.finance.tracker.domain.LedgerAssistantToolStatus
 import com.finance.tracker.resources.Res
 import com.finance.tracker.resources.ic_content_copy
 import kotlinx.coroutines.CancellationException
@@ -34,10 +34,10 @@ import kotlin.time.Clock
 internal data class AssistantReplyCopy(val markdown: String, val time: String?)
 
 internal fun assistantReplyCopies(
-    rows: List<List<LedgerAssistantMessage>>,
+    rows: List<List<AssistantMessage>>,
     latestPending: Boolean,
 ): Map<Int, AssistantReplyCopy> = buildMap {
-    var input: LedgerAssistantMessage? = null
+    var input: AssistantMessage? = null
     var waiting = false
     val fragments = mutableListOf<String>()
     fun finish(index: Int) {

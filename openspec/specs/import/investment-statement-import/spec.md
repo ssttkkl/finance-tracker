@@ -2,6 +2,9 @@
 
 ## Purpose
 
+> **适用范围**　当前 Rust 批量入口接收[投资事件 JSON](../../investment/investment-event-model/spec.md)，未接入券商账单文件。下列文件解析场景仅作为对应适配器的验收条件。
+
+
 定义券商 CSV、PDF 和其他受支持文件导入为统一投资事件时的来源动作映射、核对、来源说明和安全处理行为。
 
 ## Requirements
@@ -14,8 +17,13 @@
 - **THEN** 系统 MUST 导入交易与非交易业务行，保留来源净现金和可安全识别的交易总费用
 
 #### Scenario: 导入 IBKR 或 Charles Schwab 账单
-- **WHEN** 使用者提交受支持版本的 IBKR Activity CSV 或 Charles Schwab Transaction History CSV
-- **THEN** 系统 MUST 按对应来源合同生成统一投资事件，并拒绝未声明的列结构或动作
+- **WHEN** 使用者提交受支持版本的 IBKR Activity CSV 或 Charles Schwab Transaction History CSV，列结构与动作均已声明
+- **THEN** 系统 MUST 按对应来源合同生成统一投资事件
+
+#### Scenario: 券商文件包含未知列结构或动作
+
+- **WHEN** 该渠道的文件包含未声明的列结构或动作
+- **THEN** 系统 MUST 拒绝整批导入，不写入部分投资事件
 
 ### Requirement: uSmart HK 加密月结单可安全导入
 系统 MUST 支持使用显式密码解密并导入受支持的 uSmart HK 月结单 PDF，解析交易明细、非交易资金、期末余额和持仓核对信息。密码和原始账单隐私不得进入日志或仓库证据。

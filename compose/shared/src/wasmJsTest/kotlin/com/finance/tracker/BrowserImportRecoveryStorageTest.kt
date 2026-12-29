@@ -2,6 +2,10 @@
 
 package com.finance.tracker
 
+import com.finance.tracker.domain.ImportRecoveryPointer
+import com.finance.tracker.data.ScopedImportAccountRecovery
+import com.finance.tracker.data.ScopedImportRecoveryStore
+import com.finance.tracker.data.ImportRecoveryScope
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.DomainFailure
 import kotlinx.coroutines.test.runTest

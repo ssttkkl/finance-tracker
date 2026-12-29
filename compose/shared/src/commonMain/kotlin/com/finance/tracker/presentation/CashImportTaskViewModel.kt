@@ -2,10 +2,6 @@ package com.finance.tracker.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.finance.tracker.business.contracts.CashImportConfirmation
-import com.finance.tracker.business.contracts.CashImportConfirmationStatus
-import com.finance.tracker.core.ImportRecoveryPointer
-import com.finance.tracker.core.ImportRecoveryStore
 import com.finance.tracker.domain.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -24,18 +20,13 @@ class CashImportTaskViewModel(
     private val mutableState = MutableStateFlow(ImportTaskUiState(recoveryReady = false))
     val state: StateFlow<ImportTaskUiState> = mutableState.asStateFlow()
     private var job: Job? = null
-    private var completionRetryJob: Job? = null
-    private var confirmationCancelJob: Job? = null
     private var recoverySessionId: String? = null
-    private data class QueuedUpload(val upload: ImportUpload, val replacingFileRef: String?)
-    private val uploadQueue = ArrayDeque<QueuedUpload>()
+    private var resolvedSubmission: ImportRecoveryPointer.Submission? = null
+    private val uploadQueue = ArrayDeque<ImportUpload>()
     private val uploadJobs = mutableSetOf<Job>()
     private val inFlightUploads = mutableSetOf<String>()
     private var uploadGeneration = 0
-
-    fun closeView() {
-        if (state.value.receipt == null || state.value.recoveryBatchId == null) detach()
-    }
+    private var selectionOrder = 0L
 
     fun detach() {
         uploadGeneration++
@@ -45,54 +36,14 @@ class CashImportTaskViewModel(
         uploadJobs.clear()
         job?.cancel()
         job = null
-        completionRetryJob?.cancel()
-        completionRetryJob = null
-        confirmationCancelJob?.cancel()
-        confirmationCancelJob = null
         recoverySessionId = null
+        resolvedSubmission = null
         mutableState.value = ImportTaskUiState(recoveryReady = false)
-    }
-
-    fun restoreCommittedReceipt() {
-        val current = state.value
-        if (current.busy || current.internalFailure != null || current.receipt != null) return
-        current.receiptToFetch?.let { id ->
-            execute(current.beginRequest()) { restoreKnownReceipt(it, id) }
-            return
-        }
-        if (current.recoveryReady) return
-        execute(current.beginRequest()) { request ->
-            val pointer = recovery.load()
-            if (!current(request)) return@execute
-            when (pointer) {
-                is ImportRecoveryPointer.Receipt -> restoreKnownReceipt(request, pointer.receiptId)
-                is ImportRecoveryPointer.LocalBatch -> restoreProvenBatch(request, pointer.batchId)
-                else -> Unit
-            }
-        }
-    }
-
-    private suspend fun restoreProvenBatch(request: ImportTaskRequest, batchId: String) {
-        try {
-            repository.restoreCommittedBatch(batchId) { receipt ->
-                if (!current(request)) throw CancellationException("import_task_detached")
-                mutableState.value = state.value.copy(recoveryReady = true, recoveryBatchId = batchId)
-                publishReceipt(request, receipt, originalBatchId = batchId)
-            }
-        } catch (failure: ImportCompletionFailure) {
-            if (!current(request)) return
-            mutableState.value = state.value.copy(recoveryReady = true, recoveryBatchId = batchId)
-            publishCompletionFailure(request, failure, batchId)
-        }
     }
 
     private suspend fun restoreKnownReceipt(request: ImportTaskRequest, receiptId: String) {
         mutableState.value = state.value.copy(recoveryReady = true, receiptToFetch = receiptId)
-        try {
-            repository.restoreReceipt(receiptId) { publishReceipt(request, it) }
-        } catch (failure: ImportCompletionFailure) {
-            publishCompletionFailure(request, failure, failure.batchId)
-        }
+        repository.restoreReceipt(receiptId) { publishReceipt(request, it) }
     }
 
     fun restore() {
@@ -101,12 +52,6 @@ class CashImportTaskViewModel(
             val pointer = recovery.load()
             if (!current(request)) return@execute
             when (pointer) {
-                is ImportRecoveryPointer.LocalBatch -> {
-                    recoverySessionId = pointer.batchId
-                    mutableState.value = state.value.copy(recoveryReady = true, recoveryBatchId = pointer.batchId,
-                        submission = ImportSubmissionState.CHECKING, needsContextRefresh = true)
-                    resumeBatch(request, pointer.batchId)
-                }
                 null -> mutableState.value = state.value.copy(recoveryReady = true)
                 is ImportRecoveryPointer.Session -> {
                     recoverySessionId = pointer.sessionId
@@ -149,7 +94,7 @@ class CashImportTaskViewModel(
         }
         if (!state.value.canAddFiles) return
         val known = (state.value.context?.files?.map { it.clientFileRef }.orEmpty() +
-            uploadQueue.map { it.upload.clientFileRef } + inFlightUploads).toSet()
+            uploadQueue.map { it.clientFileRef } + inFlightUploads).toSet()
         val unique = files.filterNot { it.clientFileRef in known }
         val accepted = unique.take((20 - known.size).coerceAtLeast(0))
         val rejected = unique.drop(accepted.size)
@@ -163,7 +108,13 @@ class CashImportTaskViewModel(
             localFileFailures = state.value.localFileFailures.filterNot { it.clientFileRef in retryRefs },
             unprocessedFileRefs = state.value.unprocessedFileRefs.filterNot { it in retryRefs })
         val generation = uploadGeneration
-        uploadQueue.addAll(accepted.map { QueuedUpload(it, null) })
+        // 选择顺序在并发读取文件前确定，不能用上传完成顺序代替。
+        val savedOrder = state.value.context?.files?.maxOfOrNull { it.selectionOrder ?: 0L }
+        selectionOrder = maxOf(selectionOrder, savedOrder ?: 0L)
+        for (file in accepted) {
+            val ordered = ImportUpload(file.clientFileRef, file.file, file.password, file.sourceHint, ++selectionOrder)
+            uploadQueue.addLast(ordered)
+        }
         pumpUploads(generation)
     }
 
@@ -176,7 +127,8 @@ class CashImportTaskViewModel(
         execute(state.value.beginRequest()) { request ->
             flushChoices(request)
             if (!current(request)) return@execute
-            val batch = repository.upload(files, state.value.context, replacingFileRef) { context ->
+            val session = state.value.context ?: return@execute
+            val batch = repository.upload(files, session, replacingFileRef) { context ->
                 if (!current(request)) throw CancellationException("import_task_detached")
                 adoptContext(request, context)
                 if (!current(request)) throw CancellationException("import_task_detached")
@@ -198,7 +150,7 @@ class CashImportTaskViewModel(
         }
         if (current.context == null) {
             if (current.activeRequest != null || recoverySessionId != null) return
-            if (uploadJobs.isEmpty() && uploadQueue.isNotEmpty()) startUpload(uploadQueue.removeFirst(), generation, creating = true)
+            if (uploadJobs.isEmpty() && uploadQueue.isNotEmpty()) startUpload(uploadQueue.removeFirst(), generation)
             return
         }
         if (current.previewDirty && current.activeUploads == 0 && current.activeRequest != null) return
@@ -215,34 +167,34 @@ class CashImportTaskViewModel(
             return
         }
         while (uploadJobs.size < MAX_CONCURRENT_IMPORT_UPLOADS && uploadQueue.isNotEmpty()) {
-            startUpload(uploadQueue.removeFirst(), generation, creating = false)
+            startUpload(uploadQueue.removeFirst(), generation)
         }
     }
 
     private fun dropQueuedAsUnprocessed(code: String = state.value.errorCode ?: "request_failed") {
         if (uploadQueue.isEmpty()) return
         mutableState.value = state.value.copy(
-            localFileFailures = state.value.localFileFailures + uploadQueue.map { ImportLocalFileFailure(it.upload.clientFileRef, code) },
-            unprocessedFileRefs = (state.value.unprocessedFileRefs + uploadQueue.map { it.upload.clientFileRef }).distinct())
+            localFileFailures = state.value.localFileFailures + uploadQueue.map { ImportLocalFileFailure(it.clientFileRef, code) },
+            unprocessedFileRefs = (state.value.unprocessedFileRefs + uploadQueue.map { it.clientFileRef }).distinct())
         uploadQueue.clear()
     }
 
-    private fun startUpload(item: QueuedUpload, generation: Int, creating: Boolean) {
+    private fun startUpload(item: ImportUpload, generation: Int) {
         val started = state.value.uploadStarted()
         if (started === state.value) {
             mutableState.value = state.value.copy(
-                unprocessedFileRefs = (state.value.unprocessedFileRefs + item.upload.clientFileRef).distinct())
+                unprocessedFileRefs = (state.value.unprocessedFileRefs + item.clientFileRef).distinct())
             return
         }
         mutableState.value = started
-        inFlightUploads += item.upload.clientFileRef
+        inFlightUploads += item.clientFileRef
         lateinit var launched: Job
         launched = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                uploadOne(item, generation, creating)
+                uploadOne(item, generation)
             } finally {
                 if (generation == uploadGeneration) {
-                    inFlightUploads -= item.upload.clientFileRef
+                    inFlightUploads -= item.clientFileRef
                     uploadJobs.remove(launched)
                     mutableState.value = state.value.uploadFinished()
                     pumpUploads(generation)
@@ -255,29 +207,25 @@ class CashImportTaskViewModel(
         launched.start()
     }
 
-    private suspend fun uploadOne(item: QueuedUpload, generation: Int, creating: Boolean) {
+    private suspend fun uploadOne(item: ImportUpload, generation: Int) {
         try {
-            val existing = state.value.context
-            val session = existing ?: repository.createSession()
-            if (session != null && existing == null) applyUploadedContext(session)
-            val batch = if (session != null) {
-                repository.uploadToSession(session.sessionId, listOf(item.upload), null) { context ->
-                    if (generation != uploadGeneration) throw CancellationException("import_task_detached")
-                    applyUploadedContext(context)
-                }
-            } else {
-                repository.upload(listOf(item.upload), null, null) { context ->
-                    if (generation != uploadGeneration) throw CancellationException("import_task_detached")
-                    applyUploadedContext(context)
-                }
+            val session = state.value.context ?: repository.createSession().also { created ->
+                if (generation != uploadGeneration) return
+                recovery.save(created.recoveryPointer())
+                if (generation != uploadGeneration) return
+                recoverySessionId = created.sessionId
+                mutableState.value = state.value.acceptUploadedContext(created)
+            }
+            val batch = repository.upload(listOf(item), session) { context ->
+                if (generation != uploadGeneration) throw CancellationException("import_task_detached")
+                applyUploadedContext(context)
             }
             if (generation != uploadGeneration) return
-            if (batch.context != null && state.value.context?.sessionId != batch.context.sessionId) applyUploadedContext(batch.context)
-            applyUploadOutcome(item, batch, creating)
+            applyUploadOutcome(item, batch)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (cause: Exception) {
             if (generation == uploadGeneration) {
-                if (cause is DomainFailure && cause.category == FailureCategory.RECOVERABLE && cause.code != "internal_error") applyUploadFailure(item, cause, creating)
+                if (cause is DomainFailure && cause.category == FailureCategory.RECOVERABLE && cause.code != "internal_error") applyUploadFailure(item, cause)
                 else stopForInternalFailure(cause)
             }
         }
@@ -290,29 +238,26 @@ class CashImportTaskViewModel(
         recovery.save(context.recoveryPointer())
     }
 
-    private fun applyUploadOutcome(item: QueuedUpload, batch: ImportUploadBatch, creating: Boolean) {
+    private fun applyUploadOutcome(item: ImportUpload, batch: ImportUploadBatch) {
         val local = batch.localFailures.distinctBy { it.clientFileRef }
         if (local.isNotEmpty()) mutableState.value = state.value.copy(
             localFileFailures = state.value.localFileFailures.filterNot { old -> local.any { it.clientFileRef == old.clientFileRef } } + local)
-        val interruption = batch.interruption
-        if (interruption == null && (local.isNotEmpty() || !(creating && state.value.context == null))) return
-        applyUploadInterruption(item, interruption, creating)
+        batch.interruption?.let { applyUploadInterruption(item, it) }
     }
 
-    private fun applyUploadFailure(item: QueuedUpload, failure: DomainFailure, creating: Boolean) =
+    private fun applyUploadFailure(item: ImportUpload, failure: DomainFailure) =
         applyUploadInterruption(item, ImportUploadInterruption(failure.code, failure.status, failure.receiptId,
-            listOf(item.upload.clientFileRef), failure.diagnostic), creating)
+            listOf(item.clientFileRef), failure.diagnostic))
 
-    private fun applyUploadInterruption(item: QueuedUpload, interruption: ImportUploadInterruption?, creating: Boolean) {
-        val failure = interruption ?: ImportUploadInterruption("request_failed", 0, null, listOf(item.upload.clientFileRef))
-        val fatal = (creating && state.value.context == null) || failure.code in FATAL_IMPORT_UPLOAD_CODES
-        val failedRefs = (failure.unprocessedFileRefs.ifEmpty { listOf(item.upload.clientFileRef) } +
-            if (fatal) uploadQueue.map { it.upload.clientFileRef } else emptyList()).distinct()
+    private fun applyUploadInterruption(item: ImportUpload, failure: ImportUploadInterruption) {
+        val fatal = state.value.context == null || failure.code in FATAL_IMPORT_UPLOAD_CODES
+        val failedRefs = (failure.unprocessedFileRefs.ifEmpty { listOf(item.clientFileRef) } +
+            if (fatal) uploadQueue.map { it.clientFileRef } else emptyList()).distinct()
         mutableState.value = state.value.copy(
             localFileFailures = state.value.localFileFailures.filterNot { it.clientFileRef in failedRefs } +
                 failedRefs.map { ImportLocalFileFailure(it, failure.code) },
             unprocessedFileRefs = (state.value.unprocessedFileRefs + failure.unprocessedFileRefs +
-                (if (fatal) uploadQueue.map { it.upload.clientFileRef } else emptyList())).distinct(),
+                (if (fatal) uploadQueue.map { it.clientFileRef } else emptyList())).distinct(),
             errorCode = failure.code.takeIf { fatal } ?: state.value.errorCode,
             errorDiagnostic = failure.diagnostic.takeIf { fatal } ?: state.value.errorDiagnostic,
             needsContextRefresh = state.value.needsContextRefresh || state.value.context != null)
@@ -355,7 +300,6 @@ class CashImportTaskViewModel(
     fun selectReviewFilter(value: String) = edit { it.changeFilter(value) }
     fun editRow(choice: ImportRecordChoice) = edit { it.editRow(choice) }
     fun editEntry(choice: ImportEntryChoice) = edit { it.editEntry(choice) }
-    fun editPair(choice: ImportPairChoice) = edit { it.editPair(choice) }
 
     fun restartPreview() {
         val before = state.value
@@ -368,7 +312,7 @@ class CashImportTaskViewModel(
             }
             loadContext(request, sessionId)
             if (current(request) && state.value.receipt == null && state.value.context?.state == "open" && state.value.context?.canPreview == true) {
-                mutableState.value = state.value.copy(choices = state.value.choices.copy(entries = emptyList(), relations = emptyList()))
+                mutableState.value = state.value.copy(choices = state.value.choices.copy(entries = emptyList()))
                 buildPlan(request)
             }
         }
@@ -390,8 +334,10 @@ class CashImportTaskViewModel(
         mutableState.value = before.copy(needsContextRefresh = true)
         val plan = try { repository.preview(context.sessionId, context.revision ?: invalidTask(), before.plan?.planId ?: context.lastPlanId, choices) }
         catch (failure: DomainFailure) {
-            if (failure.status == 422 && failure.code == "import_session_draft_too_large" || failure.isRejectedWriteSetSize()) {
-                if (current(request)) mutableState.value = state.value.rejectOversizedPreview()
+            val missingCurrency = failure.status == 422 && failure.code == "import_account_currency_required"
+            if (missingCurrency || failure.status == 422 && failure.code == "import_session_draft_too_large" || failure.isRejectedWriteSetSize()) {
+                val code = if (missingCurrency) failure.code else "import_session_draft_too_large"
+                if (current(request)) mutableState.value = state.value.rejectPreviewContent(code)
                 return
             }
             if (failure.code !in setOf("plan_input_invalid", "import_payload_invalid")) throw failure
@@ -459,122 +405,18 @@ class CashImportTaskViewModel(
 
     fun confirm() {
         if (!state.value.canConfirm) return
-        execute(state.value.beginConfirmation(state.value.context?.takeIf { it.origin == ImportContextOrigin.LOCAL }?.sessionId ?: newKey())) { sendOriginal(it) }
-    }
-
-    fun cancelConfirmation(operationId: String, canSubmit: () -> Boolean) {
-        val before = state.value
-        val batch = before.recoveryBatchId ?: return
-        val key = before.observedConfirmation?.operationId ?: return
-        if (!before.canCancelConfirmation || key != operationId || !canSubmit()) return
-        mutableState.value = before.copy(requestingCancellation = true, cancellationError = null)
-        fun matches() = state.value.taskId == before.taskId && state.value.recoveryBatchId == batch &&
-            state.value.observedConfirmation?.operationId == key
-        confirmationCancelJob = viewModelScope.launch {
-            try {
-                if (!matches() || !canSubmit() || !state.value.hasCancellableOperation) return@launch
-                val result = repository.cancelConfirmation(batch, key)
-                if (matches() && result.operationId == key && state.value.receipt == null &&
-                    state.value.confirmationStatus !in setOf(CashImportConfirmationStatus.COMMITTED, CashImportConfirmationStatus.REJECTED, CashImportConfirmationStatus.CANCELLED)) {
-                    val current = state.value
-                    if (result.status == CashImportConfirmationStatus.CANCELLED) {
-                        mutableState.value = current.copy(observedConfirmation = result, cancellationError = null,
-                            activeRequest = null, busy = false, errorCode = null, errorDiagnostic = null)
-                        job?.cancel()
-                        job = null
-                    } else {
-                        current.activeRequest?.let { publishConfirmationStatus(it, result) }
-                        if (!current.busy) resolve()
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: DomainFailure) {
-                if (matches() && state.value.hasCancellableOperation) {
-                    val current = state.value
-                    mutableState.value = if (failure.code == "import_cancel_not_recorded")
-                        current.copy(cancellationError = failure.code)
-                    else current.copy(observedConfirmation = null, requestingCancellation = false,
-                        workStage = ImportWorkStage.VERIFYING, cancellationError = failure.safeFailure().code)
-                }
-            } catch (failure: Exception) {
-                if (matches()) stopForInternalFailure(failure)
-            } finally {
-                if (matches()) mutableState.value = state.value.copy(requestingCancellation = false)
-            }
-        }
-    }
-
-    private fun publishWorkStage(request: ImportTaskRequest, stage: ImportWorkStage) {
-        if (current(request)) mutableState.value = state.value.copy(workStage = stage, observedConfirmation = null,
-            requestingCancellation = false, cancellationError = null)
-    }
-
-    private fun publishConfirmationStatus(request: ImportTaskRequest, update: CashImportConfirmation) {
-        if (!current(request) || state.value.receipt != null) return
-        val previous = state.value
-        val old = previous.observedConfirmation
-        if (old?.operationId == update.operationId) {
-            if (old.status in setOf(CashImportConfirmationStatus.CANCELLED, CashImportConfirmationStatus.COMMITTED,
-                    CashImportConfirmationStatus.REJECTED)) return
-            if (old.status == CashImportConfirmationStatus.CANCEL_REQUESTED &&
-                update.status in setOf(CashImportConfirmationStatus.ACCEPTED, CashImportConfirmationStatus.RUNNING)) return
-        }
-        if (old?.operationId == update.operationId && old.status == CashImportConfirmationStatus.RUNNING &&
-            update.status == CashImportConfirmationStatus.ACCEPTED) return
-        val changedOperation = old?.operationId != update.operationId
-        mutableState.value = previous.copy(observedConfirmation = update, workStage = null,
-            cancellationError = if (changedOperation) null else previous.cancellationError,
-            requestingCancellation = !changedOperation && previous.requestingCancellation)
-    }
-
-    fun finishCancelledConfirmation(onExit: () -> Unit) {
-        val before = state.value
-        if (!before.confirmationCancelled || before.requestingCancellation) return
-        val batch = before.recoveryBatchId ?: return
-        val operation = before.observedConfirmation ?: return
-        job?.cancel()
-        mutableState.value = before.copy(activeRequest = null, requestingCancellation = true, cancellationError = null)
-        fun matches() = state.value.taskId == before.taskId && state.value.recoveryBatchId == batch &&
-            state.value.observedConfirmation?.operationId == operation.operationId
-        job = viewModelScope.launch {
-            try {
-                repository.finishCancelledConfirmation(batch, operation.operationId)
-                if (!matches()) return@launch
-                if ((recovery.load() as? ImportRecoveryPointer.LocalBatch)?.batchId == batch) recovery.clear()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: DomainFailure) {
-                if (matches()) mutableState.value = state.value.copy(cancellationError = failure.safeFailure().code)
-                return@launch
-            } catch (failure: Exception) {
-                if (matches()) stopForInternalFailure(failure)
-                return@launch
-            } finally {
-                if (matches()) mutableState.value = state.value.copy(requestingCancellation = false)
-            }
-            if (matches()) {
-                mutableState.value = ImportTaskUiState(recoveryReady = true)
-                onExit()
-            }
-        }
+        execute(state.value.beginConfirmation(newKey())) { sendOriginal(it) }
     }
 
     fun retryOriginal() {
-        val before = state.value
-        val recoveryBatch = before.recoveryBatchId.takeUnless { before.errorCode == "cash_import_worker_failed" }
-        execute(before.retryOriginal()) { request ->
-            if (recoveryBatch != null) resumeBatch(request, recoveryBatch) else sendOriginal(request)
-        }
+        execute(state.value.retryOriginal()) { sendOriginal(it) }
     }
 
     private suspend fun sendOriginal(request: ImportTaskRequest) {
         val command = state.value.frozenCommand ?: return
         val sessionId = state.value.context?.sessionId ?: recoverySessionId ?: invalidTask()
-        val local = state.value.context?.origin == ImportContextOrigin.LOCAL
         try {
-            recovery.save(if (local) ImportRecoveryPointer.LocalBatch(sessionId)
-                else ImportRecoveryPointer.Submission(sessionId, command))
+            recovery.save(ImportRecoveryPointer.Submission(sessionId, command))
         }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (cause: Exception) {
@@ -591,17 +433,11 @@ class CashImportTaskViewModel(
             return
         }
         if (!current(request)) return
-        try {
-            val receipt = repository.confirmWithStatus(command, { status ->
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { publishConfirmationStatus(request, status) }
-            }, { stage ->
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { publishWorkStage(request, stage) }
-            }) { receipt ->
-                publishReceipt(request, receipt, command, pendingCleanupBatchId = sessionId.takeIf { local })
-            }
-            if (local) saveCompletedReceipt(request, receipt)
-        } catch (failure: ImportCompletionFailure) { publishCompletionFailure(request, failure, sessionId) }
-        catch (failure: ImportReviewRequired) { publishReviewRequired(request, failure, sessionId) }
+        repository.confirmInSession(sessionId, command, { stage ->
+            if (current(request)) mutableState.value = state.value.copy(workStage = stage)
+        }) { receipt ->
+            publishReceipt(request, receipt, command)
+        }
     }
 
     fun continueSubmission(canSubmit: () -> Boolean) {
@@ -611,13 +447,17 @@ class CashImportTaskViewModel(
             retryOriginal()
             return
         }
-        if (before.recoveryBatchId != null) {
-            resolve()
-            return
-        }
         val command = before.frozenCommand ?: return
         execute(before.beginResolution()) { request ->
             resolveRequest(request, command)
+            if (before.needsNewLedgerPreview) {
+                val resolved = state.value
+                if (current(request) && canSubmit() && resolved.receipt == null && !resolved.hasSubmission &&
+                    resolved.submission == ImportSubmissionState.IDLE && resolved.context?.canPreview == true) {
+                    buildPlan(request)
+                }
+                return@execute
+            }
             if (current(request) && canSubmit() && state.value.internalFailure == null &&
                 state.value.submission == ImportSubmissionState.RETRY_ORIGINAL &&
                 state.value.frozenCommand == command && state.value.receipt == null) {
@@ -628,10 +468,6 @@ class CashImportTaskViewModel(
     }
 
     fun resolve() {
-        state.value.recoveryBatchId?.let { batchId ->
-            execute(state.value.beginResolution()) { resumeBatch(it, batchId) }
-            return
-        }
         val command = state.value.frozenCommand ?: return
         execute(state.value.beginResolution()) { resolveRequest(it, command) }
     }
@@ -672,6 +508,14 @@ class CashImportTaskViewModel(
                     if (!current(request)) return@execute
                     if (cancelled.sessionId != sessionId || cancelled.state != "cancelled") invalidTask()
                 } catch (failure: DomainFailure) {
+                    if (!current(request)) return@execute
+                    val command = before.frozenCommand ?: resolvedSubmission?.takeIf { it.sessionId == sessionId }?.command
+                    if (repository.requiresResolutionBeforeRetry && command != null &&
+                        failure.status == 409 && failure.code == "import_batch_already_committed") {
+                        mutableState.value = state.value.copy(frozenCommand = command, submission = ImportSubmissionState.CHECKING)
+                        resolveRequest(request, command)
+                        return@execute
+                    }
                     val gone = failure.code == "session_expired" && failure.status == 410 ||
                         failure.code == "session_not_found" && failure.status == 404 ||
                         failure.code == "session_closed" && failure.status == 409
@@ -699,82 +543,26 @@ class CashImportTaskViewModel(
         recovery.clear()
         if (!current(request)) return
         recoverySessionId = null
+        resolvedSubmission = null
         mutableState.value = ImportTaskUiState(recoveryReady = true, cancelledTaskId = request.taskId.takeIf { cancelled })
     }
 
-    private suspend fun resumeBatch(request: ImportTaskRequest, batchId: String) {
-        val context = try {
-            repository.resumeBatchWithStatus(batchId, { status ->
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { publishConfirmationStatus(request, status) }
-            }, { stage ->
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { publishWorkStage(request, stage) }
-            }) { receipt ->
-                publishReceipt(request, receipt, originalBatchId = batchId, pendingCleanupBatchId = batchId)
-            }
-        } catch (failure: ImportCompletionFailure) {
-            publishCompletionFailure(request, failure, batchId)
-            return
-        } catch (failure: ImportReviewRequired) {
-            publishReviewRequired(request, failure, batchId)
-            return
-        }
-        if (!current(request)) return
-        state.value.receipt?.let { receipt ->
-            check(context.origin == ImportContextOrigin.LOCAL && context.sessionId == batchId && context.state == "committed") {
-                "import_batch_recovery_context_invalid"
-            }
-            saveCompletedReceipt(request, receipt)
-            return
-        }
-        check(context.origin == ImportContextOrigin.LOCAL && context.sessionId == batchId && context.state in setOf("open", "cancelled")) {
-            "import_batch_recovery_context_invalid"
-        }
-        mutableState.value = state.value.copy(recoveryBatchId = null, frozenCommand = null, submission = ImportSubmissionState.IDLE,
-            completionRetryExhausted = false)
-        adoptContext(request, context)
-    }
-
     private suspend fun resolveRequest(request: ImportTaskRequest, command: ImportFrozenCommand) {
-        val originalBatchId = state.value.context?.sessionId ?: recoverySessionId ?: invalidTask()
-        val local = state.value.context?.origin == ImportContextOrigin.LOCAL
-        val result = try { repository.resolve(command) { receipt ->
+        val sessionId = state.value.context?.sessionId ?: recoverySessionId ?: invalidTask()
+        val result = repository.resolveInSession(sessionId, command) { receipt ->
             if (!current(request)) throw CancellationException("import_task_detached")
-            mutableState.value = state.value.acceptResolution(request, ImportResolveResult("committed", receipt), command).copy(busy = true)
-            publishReceipt(request, receipt, command, pendingCleanupBatchId = originalBatchId.takeIf { local })
-        } } catch (failure: ImportReviewRequired) {
-            publishReviewRequired(request, failure, originalBatchId)
-            return
+            publishReceipt(request, receipt, command, resolved = true)
         }
         if (!current(request)) return
-        if (local) result.receipt?.let { saveCompletedReceipt(request, it) }
-        if (!current(request)) return
-        mutableState.value = state.value.acceptResolution(request, result, command).copy(busy = true)
-        if (state.value.receipt == null && result.status == "not_committed")
-            loadContext(request, recoverySessionId ?: state.value.context?.sessionId ?: invalidTask())
+        mutableState.value = state.value.acceptResolution(request, result, command, sessionId).copy(busy = true)
+        if (state.value.receipt == null && result.status == "not_committed") {
+            if (repository.requiresResolutionBeforeRetry)
+                resolvedSubmission = ImportRecoveryPointer.Submission(sessionId, command)
+            loadContext(request, sessionId)
+        }
     }
 
     private suspend fun loadContext(request: ImportTaskRequest, sessionId: String) = adoptContext(request, repository.context(sessionId))
-
-    private suspend fun publishReviewRequired(request: ImportTaskRequest, failure: ImportReviewRequired, originalBatchId: String) {
-        if (!current(request)) return
-        val context = failure.context
-        check(state.value.receipt == null && failure.batchId == originalBatchId && (context == null ||
-            context.sessionId == originalBatchId && context.origin == ImportContextOrigin.LOCAL && context.state == "open")) {
-            "import_review_recovery_context_invalid"
-        }
-        if (context == null) {
-            mutableState.value = state.value.copy(frozenCommand = null, recoveryBatchId = originalBatchId,
-                submission = ImportSubmissionState.RETRY_ORIGINAL, needsContextRefresh = true,
-                errorCode = failure.reason.code, errorDiagnostic = failure.reason.diagnostic)
-            if (failure.reason.category == FailureCategory.UNKNOWN || failure.reason.code == "internal_error") stopForInternalFailure(failure)
-            return
-        }
-        mutableState.value = state.value.copy(recoveryBatchId = null, frozenCommand = null, submission = ImportSubmissionState.IDLE,
-            completionRetryExhausted = false)
-        adoptContext(request, context)
-        if (current(request)) mutableState.value = if (failure.reason.isRejectedWriteSetSize()) state.value.rejectOversizedPreview()
-            else state.value.copy(errorCode = failure.reason.code, errorDiagnostic = failure.reason.diagnostic)
-    }
 
     private suspend fun adoptContext(request: ImportTaskRequest, context: ImportContext) {
         if (!current(request)) return
@@ -797,75 +585,29 @@ class CashImportTaskViewModel(
         }
     }
 
-    private suspend fun publishReceipt(request: ImportTaskRequest, receipt: ImportReceipt, originalCommand: ImportFrozenCommand? = null,
-        originalBatchId: String? = null, pendingCleanupBatchId: String? = null) {
+    private suspend fun publishReceipt(
+        request: ImportTaskRequest, receipt: ImportReceipt, originalCommand: ImportFrozenCommand? = null,
+        resolved: Boolean = false,
+    ) {
         if (!current(request)) {
-            if (originalCommand != null || originalBatchId != null) throw CancellationException("import_task_detached")
+            if (originalCommand != null) throw CancellationException("import_task_detached")
             return
         }
-        mutableState.value = state.value.acceptReceipt(request, receipt, originalCommand, originalBatchId).copy(busy = true)
-        if (originalCommand != null || originalBatchId != null) check(state.value.receipt == receipt) { "import_receipt_not_accepted" }
-        if (state.value.receipt?.receiptId == receipt.receiptId) {
-            recovery.save(if (pendingCleanupBatchId == null) ImportRecoveryPointer.Receipt(receipt.receiptId)
-                else ImportRecoveryPointer.LocalBatch(pendingCleanupBatchId))
-        }
-        if ((originalCommand != null || originalBatchId != null) && !current(request)) throw CancellationException("import_task_detached")
-    }
-
-    private suspend fun saveCompletedReceipt(request: ImportTaskRequest, receipt: ImportReceipt) {
-        if (current(request) && state.value.receipt == receipt) recovery.save(ImportRecoveryPointer.Receipt(receipt.receiptId))
-    }
-
-    private fun publishCompletionFailure(request: ImportTaskRequest, cause: ImportCompletionFailure, originalBatchId: String) {
-        if (!current(request)) return
-        val original = checkNotNull(cause.cause)
-        val failure = original.safeFailure()
         val before = state.value
-        val accepted = before.acceptCompletionFailure(request, cause.knownReceipt, cause.batchId, originalBatchId, failure)
-        if (accepted === before) stopForInternalFailure(cause)
-        else {
-            mutableState.value = accepted
-            if (failure.category == FailureCategory.UNKNOWN || failure.code == "internal_error") stopForInternalFailure(original)
-            else scheduleCompletionRetry(cause.batchId)
+        val sessionId = before.context?.sessionId ?: recoverySessionId
+        val accepted = if (resolved) {
+            before.acceptResolution(request, ImportResolveResult("committed", receipt), originalCommand, sessionId)
+        } else before.acceptReceipt(request, receipt, originalCommand, sessionId)
+        mutableState.value = accepted.copy(busy = true)
+        if (originalCommand != null) check(state.value.receipt == receipt) { "import_receipt_not_accepted" }
+        if (state.value.receipt?.receiptId == receipt.receiptId) {
+            recovery.save(ImportRecoveryPointer.Receipt(receipt.receiptId))
         }
-    }
-
-    fun resumeCompletionWhenReady() {
-        val current = state.value
-        val batchId = current.recoveryBatchId ?: return
-        if (current.receipt != null && current.completionRetryExhausted && current.internalFailure == null) {
-            mutableState.value = current.copy(completionRetryExhausted = false)
-            scheduleCompletionRetry(batchId)
-        }
-    }
-
-    /** Finish the committed receipt without repeating the import write. */
-    private fun scheduleCompletionRetry(batchId: String) {
-        if (completionRetryJob?.isActive == true) return
-        completionRetryJob = viewModelScope.launch {
-            var attempt = 0
-            while (attempt < 3) {
-                kotlinx.coroutines.delay(1_000L shl attempt)
-                attempt++
-                val snapshot = state.value
-                if (snapshot.recoveryBatchId != batchId || snapshot.receipt == null || snapshot.internalFailure != null) return@launch
-                val started = snapshot.beginResolution()
-                if (started === snapshot) return@launch
-                val request = started.activeRequest ?: return@launch
-                mutableState.value = started
-                try {
-                    resumeBatch(request, batchId)
-                    if (state.value.recoveryBatchId == null) return@launch
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { }
-                finally { mutableState.value = state.value.finishRequest(request) }
-            }
-            mutableState.value = state.value.copy(completionRetryExhausted = true)
-        }
+        if (originalCommand != null && !current(request)) throw CancellationException("import_task_detached")
     }
 
     private fun ImportContext.recoveryPointer(): ImportRecoveryPointer =
-        if (origin == ImportContextOrigin.LOCAL) ImportRecoveryPointer.LocalBatch(sessionId) else ImportRecoveryPointer.Session(sessionId)
+        resolvedSubmission?.takeIf { it.sessionId == sessionId } ?: ImportRecoveryPointer.Session(sessionId)
 
     private fun edit(action: (ImportTaskUiState) -> ImportTaskUiState) {
         try { mutableState.value = action(state.value) }
@@ -897,7 +639,7 @@ class CashImportTaskViewModel(
                 if (current(request)) {
                     val failure = cause.safeFailure()
                     if (failure.category == FailureCategory.UNKNOWN || failure.code == "internal_error") stopForInternalFailure(cause)
-                    mutableState.value = if (state.value.hasSubmission) state.value.confirmationFailed(request, failure)
+                    mutableState.value = if (state.value.hasSubmission) state.value.confirmationFailed(request, failure, repository.requiresResolutionBeforeRetry)
                     else state.value.copy(errorCode = failure.code, errorDiagnostic = failure.diagnostic, needsContextRefresh = state.value.needsContextRefresh || failure.code in setOf("plan_changed", "session_changed", "cash_import_worker_failed"))
                 }
             } finally {

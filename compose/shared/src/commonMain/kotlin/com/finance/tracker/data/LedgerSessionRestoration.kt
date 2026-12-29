@@ -1,20 +1,12 @@
 package com.finance.tracker.data
 
-import com.finance.tracker.business.contracts.AccountReferenceDto
-import com.finance.tracker.business.contracts.CashFiltersDto
-import com.finance.tracker.business.contracts.CashPageDto
-import com.finance.tracker.business.contracts.CategoryDirectoryDto
-import com.finance.tracker.business.contracts.LedgerOptionsDto
 import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.domain.LedgerCacheScope
-import com.finance.tracker.domain.DomainFailure
-import com.finance.tracker.domain.FailureCategory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -35,14 +27,10 @@ internal class LedgerSessionRestoration(
         data object Ready : Phase
         data object Closed : Phase
     }
-    private val offlineState = MutableStateFlow(false)
-    override val offline = offlineState.asStateFlow()
-    override fun markOffline() { offlineState.value = true }
     override val token: String? get() = credentials.token
     private val phase = MutableStateFlow<Phase>(Phase.Initial)
     private val resourceMutex = Mutex()
-    private class Bound(val scope: LedgerCacheScope, val owner: LedgerSessionCacheOwner)
-    private var owned: Bound? = null // Only under resourceMutex; failed close retains the exact owner.
+    private var owned: LedgerSessionCacheOwner? = null
     private val cleanup = MutableStateFlow<LedgerSessionCacheCleanup?>(null) // Publishes ownership to immediate close fencing.
 
     init { require(credentials.apiOrigin == ticket.apiOrigin) { "ledger_session_scope_invalid" } }
@@ -50,29 +38,23 @@ internal class LedgerSessionRestoration(
     override suspend fun restore(): SessionDto {
         requireOpen()
         check(phase.compareAndSet(Phase.Initial, Phase.Running)) { "ledger_session_restoration_already_started" }
-        if (credentials.token == null) throw ApiFailure("authentication_required", 401)
         requireCurrent()
-        var recoveredOffline = false
-        val session = api.restoreSessionWithOfflineFallback(credentials) {
-            requireCurrent()
-            val scope = directory.current(ticket) ?: return@restoreSessionWithOfflineFallback null
-            owner(scope).readOfflineSession()?.also { recoveredOffline = true }
+        val session = api.verifiedSession(credentials)
+        requireCurrent()
+        val workspaceId = session.activeWorkspaceId
+        val principal = ledgerOfflinePrincipal(session.user.email)
+        val verifiedScopes = session.workspaces.map { workspace ->
+            LedgerCacheScope(credentials.apiOrigin, principal, workspace.id).also(directory::validateScope)
         }
-        requireCurrent()
-        offlineState.value = recoveredOffline
-        if (!recoveredOffline) {
-            val workspaceId = session.activeWorkspaceId
-            val principal = ledgerOfflinePrincipal(session.user.email)
-            val verifiedScopes = session.workspaces.map { workspace ->
-                LedgerCacheScope(credentials.apiOrigin, principal, workspace.id).also(directory::validateScope)
-            }
-            if (workspaceId != null) {
-                check(session.workspaces.count { it.id == workspaceId } == 1) { "ledger_session_scope_invalid" }
-            }
-            val activeScope = verifiedScopes.singleOrNull { it.workspaceId == workspaceId }
-            clearInaccessible(session)
-            if (activeScope != null) {
-                owner(activeScope).refresh(session)
+        if (workspaceId != null) {
+            check(session.workspaces.count { it.id == workspaceId } == 1) { "ledger_session_scope_invalid" }
+        }
+        val activeScope = verifiedScopes.singleOrNull { it.workspaceId == workspaceId }
+        clearInaccessible(session)
+        if (activeScope != null) resourceMutex.withLock {
+            requireCurrent()
+            owned = LedgerSessionCacheOwner(api, directory, ticket, activeScope, credentials) { registration ->
+                openCache(activeScope, false, registration)
             }
         }
         requireCurrent()
@@ -81,48 +63,14 @@ internal class LedgerSessionRestoration(
         return session
     }
 
-    override suspend fun refreshFacts(committedLedgerSeq: String?) {
-        requireOpen()
-        if (phase.value != Phase.Ready) return
-        requireCurrent()
-        val resource = resourceMutex.withLock { requireOpen(); owned } ?: return
-        resource.owner.refreshFacts(committedLedgerSeq)
-        requireCurrent()
-    }
-
-    override suspend fun page(filters: CashFiltersDto, timeZoneId: String?,
-        cursor: String?, startIndex: Int?, expectedLedgerSeq: Long?, limit: Int): CashPageDto? =
-        readReady { it.page(filters, timeZoneId, cursor, startIndex, expectedLedgerSeq, limit) }
-    override suspend fun ledgerVersion() = readReady { it.ledgerVersion() }
-
     override suspend fun cashCreationJournal() = readReady { it.cashCreationJournal() }
     override suspend fun assistantConversations() = readReady { it.assistantConversations() }
 
-    override suspend fun imports(): LedgerSessionImports? = readReady { owner ->
-        LedgerSessionImports(owner, { _ ->
-            requireCurrent()
-            if (phase.value != Phase.Ready) superseded()
-        }, {
-            requireCurrent()
-            if (phase.value != Phase.Ready) superseded()
-            if (offline.value) throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
-        })
-    }
-
-    override suspend fun currentGroup(projectionId: String) = readReady { it.currentGroup(projectionId) }
-    override suspend fun record(transactionId: String) = readReady { it.record(transactionId) }
-    override suspend fun sourceRecords(projectionId: String) = readReady { it.sourceRecords(projectionId) }
-
-    override suspend fun categories(): CategoryDirectoryDto? = readReady { it.categories() }
-    override suspend fun options(): LedgerOptionsDto? = readReady { it.options() }
-    override suspend fun accounts(): List<AccountReferenceDto>? = readReady { it.accounts() }
-
-    private suspend fun <T> readReady(read: suspend (LedgerSessionCacheOwner) -> T?): T? {
+    private suspend fun <T> readReady(read: (LedgerSessionCacheOwner) -> T): T? {
         requireOpen()
         if (phase.value != Phase.Ready) return null
         requireCurrent()
-        val resource = resourceMutex.withLock { requireOpen(); owned }
-        val result = resource?.owner?.let { read(it) }
+        val result = resourceMutex.withLock { requireOpen(); owned?.let(read) }
         requireCurrent()
         if (phase.value != Phase.Ready) superseded()
         return result
@@ -134,7 +82,7 @@ internal class LedgerSessionRestoration(
         cleanup.value?.stop()
         withContext(NonCancellable) {
             resourceMutex.withLock {
-                owned?.owner?.close()
+                owned?.close()
                 owned = null
                 cleanup.value?.close()
                 cleanup.value = null
@@ -142,7 +90,7 @@ internal class LedgerSessionRestoration(
         }
     }
 
-    /** A verified response is the sole source of revocation decisions; historical offline identity cannot prune. */
+    /** 只有服务端确认的可访问工作区才能用于清理。 */
     private suspend fun clearInaccessible(session: SessionDto) = resourceMutex.withLock {
         requireCurrent()
         withContext(NonCancellable) {
@@ -153,20 +101,6 @@ internal class LedgerSessionRestoration(
             action.clear()
             cleanup.value = null
             requireCurrent()
-        }
-    }
-
-    private suspend fun owner(scope: LedgerCacheScope): LedgerSessionCacheOwner = resourceMutex.withLock {
-        requireCurrent()
-        val existing = owned
-        if (existing != null) {
-            check(existing.scope == scope) { "ledger_session_scope_invalid" }
-            existing.owner
-        } else {
-            // No asynchronous storage work before the new owner becomes strongly held here.
-            LedgerSessionCacheOwner(api, directory, ticket, scope, credentials,
-                openCache = { existingOnly, registration -> openCache(scope, existingOnly, registration) })
-                .also { owned = Bound(scope, it) }
         }
     }
 

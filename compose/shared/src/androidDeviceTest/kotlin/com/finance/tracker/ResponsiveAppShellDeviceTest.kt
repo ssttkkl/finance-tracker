@@ -225,7 +225,7 @@ private fun shellState(
         route = AppRoute(AppPage.CASH_LEDGER),
         financeRepository = testProxy(FinanceRepository::class.java),
         cashMaintenanceRepository = testProxy(com.finance.tracker.domain.CashMaintenanceRepository::class.java),
-        cashMaintenanceRecovery = com.finance.tracker.core.InMemoryCashMaintenanceRecoveryStore(),
+        cashMaintenanceRecovery = InMemoryCashMaintenanceRecoveryStore(),
         cashCreationRepository = testProxy(CashCreationRepository::class.java),
         cashImportRepository = testProxy(CashImportLifecycleRepository::class.java),
         importRecovery = testProxy(ImportRecoveryStore::class.java),

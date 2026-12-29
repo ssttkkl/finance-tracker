@@ -13,6 +13,29 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CashLedgerDisplayTest {
+    @Test fun amountFilterChecksTheExpandedDigitsWithoutRounding() {
+        val boundary = "-000" + "9".repeat(20) + "." + "0".repeat(18)
+        for (text in listOf(boundary, "0", "+1", "1e19", "-1.00e-16", "001e-18", "0e999999999999999999")) {
+            assertTrue(isFilterAmount(text), text)
+        }
+        for (text in listOf(boundary + "0", "9".repeat(21), "1e20", "1.00e-17", "0e-19",
+            "0e1000000000000000000", "1e9223372036854775808", "0.1e-9223372036854775808", "1e", "1.2.3", "NaN")) {
+            assertFalse(isFilterAmount(text), text)
+        }
+        assertEquals("-0.00120", filterAmountText("-1.20e-3"))
+        assertEquals("10000000000000000000", filterAmountText("1e19"))
+        assertTrue(isExactDecimalString("9".repeat(40)))
+    }
+
+    @Test fun pendingRelationHasItsOwnLabelWithoutDraftStatus() {
+        val tag = cashAttentionTags("posted", "pending", listOf("relation_pending")).single()
+        assertEquals("cash_pair_suggestion", tag.labelId)
+        val preview = cashAttentionTags("posted", "pending", listOf("relation_pending"), importPreview = true).single()
+        assertEquals("cash_detail_suggestion", preview.labelId)
+        assertEquals(tag.testKey, preview.testKey)
+        assertTrue(cashAttentionTags("posted", "confirmed", emptyList(), importPreview = true).isEmpty())
+    }
+
     @Test fun internalTransferIsLabeledAsTransferRatherThanItsMergeState() {
         for (subtype in listOf("ordinary_transfer", "currency_exchange", "credit_repayment")) {
             assertEquals("ledger_quick_transfer", cashProjectionEconomicTypeResourceKey(
@@ -122,6 +145,17 @@ class CashLedgerDisplayTest {
         assertEquals("银行卡 → 证券账户", cashProjectionAccountValue(row))
         assertEquals("100 USD → 650 CNY", cashProjectionAmountLabel(row))
         assertEquals("cash_source_bank_security_transfer", cashProjectionSourceResourceKey(row))
+    }
+
+    @Test
+    fun splitDraftDisplaysMappedAccountsWithoutInventingAPrimaryAccount() {
+        val row = projection(amount = "-100").copy(
+            state = "draft", account = null, componentAccounts = listOf(
+                Account(1, "余额", "cash"), Account(2, "花呗", "loan"),
+            ),
+        )
+        assertEquals("余额、花呗", cashProjectionAccountValue(row))
+        assertNull(cashProjectionAccountValue(row.copy(componentAccounts = emptyList())))
     }
 
     @Test

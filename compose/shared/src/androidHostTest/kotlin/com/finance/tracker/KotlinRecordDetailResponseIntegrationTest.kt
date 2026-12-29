@@ -5,36 +5,40 @@ import com.finance.tracker.domain.StructuredObject
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.*
-import java.nio.file.Files
-import java.nio.file.Path
+import io.ktor.http.content.TextContent
 import kotlin.test.*
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 
 class KotlinRecordDetailResponseIntegrationTest {
     @Test fun actualDetailDecodesFieldsEntriesIssuesRelationsAndSourcePayload() = runTest {
-        val root = Path.of(requireNotNull(System.getenv("FT_KOTLIN_CLIENT_CONTRACT_DIR")))
-        val captures = Json.parseToJsonElement(Files.readString(root.resolve("detail-responses.json"))).jsonObject
-        assertTrue(captures.getValue("backend").jsonPrimitive.content in setOf("sqlite", "postgresql"))
+        for (backend in RustResponseFixtures.databases) verifyDetails(RustResponseFixtures(backend))
+    }
+
+    private suspend fun verifyDetails(fixtures: RustResponseFixtures) {
         var seenDraft = false
         var seenEntry = false
         var seenRelation = false
         var seenProjection = false
         var seenAmbiguousCandidate = false
         var seenSourcePayload = false
-        for (raw in captures.getValue("responses").jsonArray) {
-            val capture = raw.jsonObject
+        for (name in listOf("precise-record", "draft-record", "purchase-record", "refund-record", "ambiguous-record")) {
+            val capture = fixtures.load(name)
+            val workspace = capture.getValue("workspace").jsonPrimitive.content
             val body = capture.getValue("body").jsonPrimitive.content
             val expected = Json.parseToJsonElement(body).jsonObject
             val transaction = expected.getValue("transaction_id").jsonPrimitive.content
             val engine = MockEngine { request ->
-                assertEquals(HttpMethod.Get, request.method)
-                assertEquals("/api/v1/cash-records/$transaction", request.url.encodedPath)
+                assertEquals(HttpMethod.Post, request.method)
+                assertEquals("/api/v1/cash-ledger/record", request.url.encodedPath)
+                assertEquals(workspace, request.headers["x-ft-workspace-id"])
+                val sent = Json.parseToJsonElement((request.body as TextContent).text)
+                assertEquals(buildJsonObject { put("transaction_id", transaction) }, sent)
                 respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
             }
             val client = FinanceApiClient({ "https://api.example.invalid" }, CategoryTokenStore(), engine)
             try {
-                val detail = client.readCurrentCashRecord(transaction)
+                val detail = client.forCapturedWorkspace(workspace).onlineCashRecord(transaction)
                 assertEquals(transaction, detail.transactionId)
                 assertEquals(expected.getValue("state").jsonPrimitive.content, detail.state)
                 assertEquals(expected.getValue("row_revision").jsonPrimitive.long, detail.rowRevision)
@@ -74,6 +78,7 @@ class KotlinRecordDetailResponseIntegrationTest {
                     val candidates = issue["candidates"]?.jsonArray ?: JsonArray(emptyList())
                     assertEquals(candidates.size, actual.candidates.size)
                     if (candidates.isNotEmpty()) {
+                        assertEquals("source_identity_ambiguous", actual.code)
                         seenAmbiguousCandidate = true
                         actual.candidates.forEachIndexed { position, candidate ->
                             val expectedCandidate = candidates[position].jsonObject
@@ -102,8 +107,12 @@ class KotlinRecordDetailResponseIntegrationTest {
                     assertEquals(projection.getValue("projection_id").jsonPrimitive.content, actual.projectionId)
                     assertEquals(projection.getValue("projection_version").jsonPrimitive.long, actual.projectionVersion)
                     assertEquals(projection.getValue("attention_count").jsonPrimitive.long, actual.attentionCount)
-                    // 来源读取链路要求成员详情与证据使用同一投影与版本。
-                    assertEquals(projection.getValue("projection_id").jsonPrimitive.content, "cash:$transaction")
+                    assertEquals(transaction, actual.transactionId)
+                    assertEquals("cash-entry:${assertNotNull(detail.entry).entryId}", actual.projectionId)
+                }
+                if (name == "purchase-record" || name == "refund-record") {
+                    assertEquals("refund_offset", detail.relations.single().kind)
+                    assertEquals(if (name == "purchase-record") "-28" else "28", fields.getValue("amount").jsonPrimitive.content)
                 }
                 val domain = detail.toDomain()
                 assertEquals(detail.transactionId, domain.transactionId)
@@ -128,50 +137,44 @@ class KotlinRecordDetailResponseIntegrationTest {
         assertTrue(seenProjection); assertTrue(seenAmbiguousCandidate); assertTrue(seenSourcePayload)
     }
 
-    @Test fun existingSourcesConsumerCrossChecksEvidenceAndCurrentDetail() = runTest {
-        val root = Path.of(requireNotNull(System.getenv("FT_KOTLIN_CLIENT_CONTRACT_DIR")))
-        val captures = Json.parseToJsonElement(Files.readString(root.resolve("detail-responses.json"))).jsonObject
-        val detail = captures.getValue("responses").jsonArray.map { it.jsonObject }
-            .first { it.getValue("path").jsonPrimitive.content == "/api/v1/cash-records/1001" }
-        val detailBody = detail.getValue("body").jsonPrimitive.content
-        val expected = Json.parseToJsonElement(detailBody).jsonObject
-        val revision = expected.getValue("row_revision").jsonPrimitive.long
-        val evidence = buildJsonObject {
-            put("projection_version", 7)
-            put("projection", buildJsonObject {
-                put("projection_id", "cash:1001"); put("occurred_at", "2026-07-03T09:00:00+00:00")
-                put("amount", "12.5"); put("currency", "CNY"); put("economic_type", "expense")
-                put("record_id", "wechat_1"); put("transaction_id", "1001"); put("member_count", 1)
-                put("visible", true)
-            })
-            put("members", JsonArray(listOf(buildJsonObject {
-                put("id", "1001"); put("row_revision", revision)
-                put("occurred_at", "2026-07-03T09:00:00+00:00"); put("amount", "12.5"); put("currency", "CNY")
-                put("counterparty", "咖啡店"); put("note", "原备注"); put("account_name", "日常账户")
-                put("components", JsonArray(listOf(buildJsonObject {
-                    put("id", "2001"); put("amount", "12.5"); put("currency", "CNY"); put("account_name", "日常账户")
-                })))
-            })))
-        }
-        val engine = MockEngine { request ->
-            when {
-                request.url.encodedPath == "/api/v1/evidence/cash-projections/cash%3A1001" ->
-                    respond(evidence.toString(), headers = headersOf(HttpHeaders.ContentType, "application/json"))
-                request.url.encodedPath == "/api/v1/cash-records/1001" ->
-                    respond(detailBody, headers = headersOf(HttpHeaders.ContentType, "application/json"))
-                else -> error("unexpected ${request.url.encodedPath}")
+    @Test fun sourcesReturnExactOriginalFieldsAndMatchCurrentRecordInOneRequest() = runTest {
+        for (backend in RustResponseFixtures.databases) {
+            val fixtures = RustResponseFixtures(backend)
+            val capture = fixtures.load("precise-sources")
+            val workspace = capture.getValue("workspace").jsonPrimitive.content
+            val body = capture.getValue("body").jsonPrimitive.content
+            val record = fixtures.load("precise-record")
+            assertEquals(workspace, record.getValue("workspace").jsonPrimitive.content)
+            val expected = Json.parseToJsonElement(record.getValue("body").jsonPrimitive.content).jsonObject
+            val projection = expected.getValue("projection_ref").jsonObject
+            val id = projection.getValue("projection_id").jsonPrimitive.content
+            val engine = MockEngine { request ->
+                assertEquals(HttpMethod.Post, request.method)
+                assertEquals("/api/v1/cash-ledger/sources", request.url.encodedPath)
+                assertEquals(workspace, request.headers["x-ft-workspace-id"])
+                val sent = Json.parseToJsonElement((request.body as TextContent).text)
+                assertEquals(buildJsonObject { put("projection_id", id) }, sent)
+                respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
             }
+            val client = FinanceApiClient({ "https://api.example.invalid" }, CategoryTokenStore(), engine)
+            try {
+                val sources = KtorCashMaintenanceRepository(client.forCapturedWorkspace(workspace)).sources(id)
+                assertEquals(1, engine.requestHistory.size)
+                assertEquals(projection.getValue("projection_version").jsonPrimitive.long, sources.projectionVersion)
+                assertEquals(id, sources.projection.projectionId)
+                val source = sources.members.single()
+                assertEquals(expected.getValue("transaction_id").jsonPrimitive.content, source.transactionId)
+                assertEquals("零钱", source.accountName)
+                val component = source.components.single()
+                assertEquals(source.accountName, component.accountName)
+                assertEquals("-28", component.amount)
+                assertEquals("CNY", component.currency)
+                val raw = assertIs<StructuredObject>(source.sourcePayload).toJsonObject()
+                assertEquals("98765432101234567890123456789", raw.getValue("订单").jsonPrimitive.content)
+                assertEquals("0.123456789012345678901", raw.getValue("汇率").jsonPrimitive.content)
+                assertEquals(expected.getValue("relations").jsonArray.size, source.relations.size)
+                assertEquals(expected.getValue("fields").jsonObject, source.fields.toJsonObject())
+            } finally { client.close() }
         }
-        val client = FinanceApiClient({ "https://api.example.invalid" }, CategoryTokenStore(), engine)
-        try {
-            val sources = KtorCashMaintenanceRepository(client).sources("cash:1001")
-            assertEquals(7, sources.projectionVersion)
-            val source = sources.members.single()
-            assertEquals("1001", source.transactionId)
-            assertEquals("日常账户", source.accountName)
-            assertIs<StructuredObject>(source.sourcePayload)
-            assertEquals(expected.getValue("relations").jsonArray.size, source.relations.size)
-            assertEquals(expected.getValue("fields").jsonObject, source.fields.toJsonObject())
-        } finally { client.close() }
     }
 }

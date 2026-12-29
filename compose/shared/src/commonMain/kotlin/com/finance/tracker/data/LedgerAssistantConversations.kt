@@ -1,11 +1,12 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.AssistantDraft
+import com.finance.tracker.domain.AssistantMessage
 import app.cash.sqldelight.SuspendingTransacterImpl
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import com.finance.tracker.client.ClientPendingCommand
 import com.finance.tracker.client.LedgerAssistantDelivery
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.coroutines.CancellationException
@@ -20,7 +21,6 @@ internal data class LedgerAssistantConversation(
     val revision: Long = 0,
     val messages: List<LedgerAssistantMessage> = emptyList(),
     val checkpoint: String? = null,
-    @SerialName("draft") val legacyDraft: LedgerAssistantDraft? = null,
     val activeConfirmationId: String? = null,
     val incompleteReply: String? = null,
     val titleOverride: String? = null,
@@ -31,15 +31,12 @@ internal data class LedgerAssistantConversation(
     val historyTitle: String? get() = titleOverride ?: originalTitle
     val draft: LedgerAssistantDraft? get() = activeConfirmationId?.let { id ->
         messages.lastOrNull { it.confirmation?.localId == id }?.confirmation
-    } ?: legacyDraft
+    }
 
     val hasUnresolvedWrite: Boolean get() = draft?.command?.let { it.receipt == null } == true
 
     override fun toString(): String = "LedgerAssistantConversation(id=$id, revision=$revision)"
 }
-
-internal fun sentAssistantConversationFiles(messages: List<LedgerAssistantMessage>): List<LedgerAssistantFile> =
-    messages.asReversed().mapNotNull { it.attachment?.takeIf(LedgerAssistantFile::attached) }
 
 @Serializable
 private data class StoredAssistantContext(val revision: Long, val projection: LedgerAssistantContextProjection)
@@ -48,7 +45,6 @@ private data class StoredAssistantContext(val revision: Long, val projection: Le
 internal data class LedgerAssistantMessage(
     val delivery: LedgerAssistantDelivery? = null,
     val reply: String? = null,
-    val result: LedgerAssistantToolResult? = null,
     val toolTrace: LedgerAssistantToolTrace? = null,
     val attachment: LedgerAssistantFile? = null,
     val replyStartedAt: String? = null,
@@ -56,12 +52,8 @@ internal data class LedgerAssistantMessage(
     val assistantContext: LedgerAssistantDeviceContext? = null,
     val confirmation: LedgerAssistantDraft? = null,
 ) {
+    val display: AssistantMessage by lazy { toDomain() }
     override fun toString(): String = "LedgerAssistantMessage"
-}
-
-@Serializable
-internal data class LedgerAssistantToolResult(val tool: String, val payload: JsonObject) {
-    override fun toString(): String = "LedgerAssistantToolResult(tool=$tool)"
 }
 
 @Serializable
@@ -76,25 +68,12 @@ internal data class LedgerAssistantDraft(
     val editRevision: Long = 0,
     val timeZoneId: String? = null,
 ) {
+    val display: AssistantDraft by lazy { toDomain() }
     override fun toString(): String = "LedgerAssistantDraft(cancelled=$cancelled)"
 }
 
-internal fun LedgerAssistantConversation.restoreLegacyConfirmation(): LedgerAssistantConversation {
-    val card = legacyDraft ?: return this
-    val trace = messages.indexOfLast { it.toolTrace?.draftId == card.localId }
-    val outcome = when {
-        card.cancelled -> "cancelled_transaction"
-        card.command?.receipt != null -> "saved_transaction"
-        else -> null
-    }
-    val duplicate = if (trace >= 0 && outcome != null) {
-        (trace + 1 until messages.size).firstOrNull { messages[it].result?.tool == outcome }
-    } else null
-    return copy(messages = messages.filterIndexed { index, _ -> index != duplicate }).withConfirmation(card)
-}
-
 internal fun LedgerAssistantConversation.withConfirmation(card: LedgerAssistantDraft?): LedgerAssistantConversation {
-    if (card == null) return copy(legacyDraft = null, activeConfirmationId = null)
+    if (card == null) return copy(activeConfirmationId = null)
     val index = messages.indexOfLast { it.confirmation?.localId == card.localId || it.toolTrace?.draftId == card.localId }
     val updated = messages.mapIndexed { position, message ->
         if (position == index) message.copy(confirmation = card)
@@ -103,7 +82,7 @@ internal fun LedgerAssistantConversation.withConfirmation(card: LedgerAssistantD
         } else message
     }
     return copy(
-        legacyDraft = null, activeConfirmationId = card.localId,
+        activeConfirmationId = card.localId,
         messages = if (index < 0) updated + LedgerAssistantMessage(confirmation = card) else updated,
     )
 }

@@ -64,6 +64,7 @@ test("startup records release and capabilities before loading Wasm", () => {
   assert.equal(boot.sharedArrayBuffer, false);
   assert.equal(boot.opfs, true);
   assert.ok(scripts.includes("/webApp.js"));
+  assert.ok(!scripts.includes("/cash-import-worker/client.mjs"));
 });
 
 test("unsupported Wasm is a handled compatibility outcome, not a console error", () => {

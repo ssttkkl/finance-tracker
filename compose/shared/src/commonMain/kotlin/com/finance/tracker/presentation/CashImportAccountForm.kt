@@ -16,9 +16,6 @@ import com.finance.tracker.core.ControlAccessibilityState
 import com.finance.tracker.core.PlatformControlAccessibility
 import com.finance.tracker.domain.*
 
-internal fun cashImportAccountTypeForName(name: String): String =
-    if (name.contains("花呗") || name.contains("信用卡")) "loan" else "cash"
-
 @Composable
 internal fun CashImportAccountForm(account: ImportAccount?, loading: Boolean, busy: Boolean, sizeClass: WindowSizeClass, canWrite: Boolean,
     errorCode: String?, snackbar: SnackbarHostState, retrySave: Boolean = false, initialName: String = "", initialType: String = "cash", initialCurrencies: List<String> = emptyList(),

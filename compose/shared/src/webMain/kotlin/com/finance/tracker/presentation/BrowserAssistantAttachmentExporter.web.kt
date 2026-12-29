@@ -2,7 +2,7 @@ package com.finance.tracker.presentation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
-import com.finance.tracker.data.LedgerAssistantFileContent
+import com.finance.tracker.domain.AssistantFileContent
 import io.github.vinceglb.filekit.FileKit
 import io.github.vinceglb.filekit.download
 import kotlinx.coroutines.CancellationException
@@ -10,7 +10,7 @@ import kotlinx.coroutines.launch
 import kotlin.time.Clock
 
 @Composable
-internal actual fun rememberAssistantAttachmentExporter(onError: () -> Unit): (LedgerAssistantFileContent) -> Unit {
+internal actual fun rememberAssistantAttachmentExporter(onError: () -> Unit): (AssistantFileContent) -> Unit {
     val scope = rememberCoroutineScope()
     return { file ->
         scope.launch {

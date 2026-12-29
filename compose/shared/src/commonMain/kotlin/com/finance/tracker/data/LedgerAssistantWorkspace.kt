@@ -1,8 +1,8 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.LedgerAssistantToolStatus
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.domain.CashAmount
-import com.finance.tracker.client.CashLedgerSummary
 import com.finance.tracker.client.ClientOperationFailure
 import com.finance.tracker.client.LedgerAssistantDelivery
 import com.finance.tracker.client.LedgerAssistantDeliveryStatus
@@ -28,7 +28,7 @@ import kotlin.uuid.Uuid
 
 internal class LedgerAssistantWorkspace(
     private val operations: CashBusinessOperations,
-    private val reader: LedgerSessionLocal,
+    private val reader: OnlineAssistantReader,
     private val store: LedgerAssistantConversations,
     private val workspaceId: String,
     private val principal: String,
@@ -42,15 +42,15 @@ internal class LedgerAssistantWorkspace(
             val restoredMessages = old.messages.interruptActiveReads().map { message ->
                 message.copy(delivery = message.delivery?.interrupted())
             }
-            val conversation = if (restoredMessages == old.messages && old.legacyDraft == null) old
+            val conversation = if (restoredMessages == old.messages) old
             else update(old, touchesActivity = false) {
-                copy(messages = restoredMessages).restoreLegacyConfirmation()
+                copy(messages = restoredMessages)
             }
             val command = conversation.draft?.command
-            if (command == null || command.receipt != null || reader.offline.value) conversation
+            if (command == null || command.receipt != null) conversation
             else {
                 val receipt = try {
-                    useApi(write = false) { api, _ -> api.readCashMutationReceiptByKey(command.id) }
+                    useApi(write = false) { api -> api.readCashCreationReceiptByKey(command.id) }
                 } catch (_: ApiFailure) {
                     null
                 } catch (_: FinanceTransportFailure) {
@@ -73,11 +73,7 @@ internal class LedgerAssistantWorkspace(
     suspend fun readAttachment(conversationId: String, id: String): LedgerAssistantFileContent? =
         store.readSkillFile(conversationId, id, Clock.System.now().toEpochMilliseconds())?.takeIf { it.metadata.attached }
 
-    suspend fun draftAccounts() = checkNotNull(reader.accounts()).filter { it.active }
-
-    suspend fun draftCategories() = checkNotNull(reader.categories())
-
-    suspend fun draftOptions() = checkNotNull(reader.options())
+    suspend fun draftCatalog() = reader.draftCatalog()
 
     suspend fun create(): LedgerAssistantConversation = mutex.withLock {
         val conversation = LedgerAssistantConversation(newAssistantId(), Clock.System.now().toString())
@@ -155,9 +151,9 @@ internal class LedgerAssistantWorkspace(
         val submitting = mutex.withLock {
             val old = current(id)
             val draft = old.draft ?: return old
-            if (!canWrite || reader.offline.value || draft.cancelled || draft.localId != callId ||
+            if (!canWrite || draft.cancelled || draft.localId != callId ||
                 draft.command != null || editRevision < draft.editRevision || !isCurrent()) return old
-            val accounts = draftAccounts()
+            val accounts = reader.accounts().filter { it.active }
             if (!isCurrent()) return old
             val command = freezeAssistantRecord(fields, accounts, newAssistantId())
             update(old) {
@@ -215,14 +211,13 @@ internal class LedgerAssistantWorkspace(
         try {
             if (command.receipt == null) {
                 try {
-                    useApi(write = true) { api, refresh ->
+                    useApi(write = true) { api ->
                         val saved = api.executeFixedCashCommand(command, lookupFirst)
                         mutex.withLock {
                             val newest = current(id)
                             check(newest.draft?.command?.id == command.id)
                             recordReceipt(newest, saved).also(onUpdate)
                         }
-                        refresh(saved.ledgerSeq)
                     }
                 } catch (failure: ClientOperationFailure) {
                     if (failure.commitState == "not_committed") mutex.withLock {
@@ -276,11 +271,13 @@ internal class LedgerAssistantWorkspace(
     private suspend fun recordReceipt(conversation: LedgerAssistantConversation, receipt: CashMutationReceiptDto): LedgerAssistantConversation {
         val draft = checkNotNull(conversation.draft)
         val command = checkNotNull(draft.command)
-        val frozen = Json.parseToJsonElement(command.body).jsonObject
-        val caption = frozen.filterKeys { it in setOf("amount", "currency", "account_name") }
+        val saved = draft.copy(command = command.copy(storedReceipt = receipt, body = ""))
         return update(conversation) {
+            if (command.body.isBlank()) return@update withConfirmation(saved)
+            val frozen = Json.parseToJsonElement(command.body).jsonObject
+            val caption = frozen.filterKeys { it in setOf("amount", "currency", "account_name") }
             copy(messages = messages.withDraftTrace(draft, LedgerAssistantToolStatus.SAVED, JsonObject(caption)))
-                .withConfirmation(draft.copy(command = command.copy(receipt = receipt, body = "")))
+                .withConfirmation(saved)
         }
     }
 
@@ -340,16 +337,14 @@ internal class LedgerAssistantWorkspace(
         }
 
         return try {
-            val round = useApi(write = false) { api, _ ->
+            val round = useApi(write = false) { api ->
                 val messageId = delivery?.messageId ?: initial.messages.lastOrNull { it.delivery != null }?.delivery?.messageId
-                val skills = messageId?.let {
-                    LedgerAssistantSkills(
-                        reader, store, workspaceId, initial.id, it, api.requireCurrentRequest,
-                        attachments::get, device.timeZoneId, canProposeDraft = canWrite,
-                    )
-                }
+                val skills = LedgerAssistantSkills(
+                    reader, store, workspaceId, initial.id, checkNotNull(messageId), api.requireCurrentRequest,
+                    attachments::get, device.timeZoneId, canProposeDraft = canWrite,
+                )
                 val executor = LedgerAssistantPromptExecutor(
-                    api, checkNotNull(api.boundCredentials), api.requireCurrentRequest, skillsAvailable = skills != null,
+                    api, checkNotNull(api.boundCredentials), api.requireCurrentRequest,
                     context = { device },
                     conversationContext = conversationContext,
                     onRoundToken = { token ->
@@ -370,9 +365,8 @@ internal class LedgerAssistantWorkspace(
                             copy(messages = initial.messages + withAttachmentDeadlines(observed), incompleteReply = null).withRoundProgress()
                         }.also(onUpdate)
                     },
-                    executeSkill = skills?.let { host -> { id, name, fields -> host.execute(id, name, fields, executor.skillCapability) } },
+                    executeSkill = skills::execute,
                     persistSkill = { work, observed ->
-                        work.checkBeforeCommit()
                         markReplyVisible(observed.any { !it.reply.isNullOrBlank() })
                         val committedAt = Clock.System.now()
                         val sent = work.files.map { it.metadata }.filter { it.attached }.associate { file ->
@@ -387,9 +381,10 @@ internal class LedgerAssistantWorkspace(
                             },
                             incompleteReply = null,
                         ).withRoundProgress()
+                        work.checkBeforeCommit()
                         val committed = try {
                             store.commitSkillRun(saved, next, work.removed, work.files, work.receipt,
-                                committedAt.toEpochMilliseconds(), work.requiredSource, work.expectedLedgerVersion, work.renewTemporaryFiles)
+                                committedAt.toEpochMilliseconds(), work.requiredSource, renewTemporaryFiles = work.renewTemporaryFiles)
                         } catch (failure: LedgerAssistantScriptFailure) {
                             throw failure
                         } catch (cancelled: CancellationException) {
@@ -401,7 +396,6 @@ internal class LedgerAssistantWorkspace(
                         attachments.putAll(sent)
                         saved = next.also(onUpdate)
                     },
-                    readTool = { name, fields -> readAssistantTool(name, fields, device.timeZoneId) },
                 )
             }
             markReplyVisible(round.messages.any { !it.reply.isNullOrBlank() })
@@ -415,62 +409,21 @@ internal class LedgerAssistantWorkspace(
         } catch (failure: ApiFailure) {
             if (failure.code == "assistant_round_context_invalid") device = device.copy(roundToken = null)
             finishInterrupted()
-        } catch (_: FinanceTransportFailure) {
+        } catch (failure: FinanceTransportFailure) {
             finishInterrupted()
-        } catch (_: DomainFailure) {
-            finishInterrupted()
+            throw failure
+        } catch (failure: DomainFailure) {
+            val interrupted = finishInterrupted()
+            if (failure.code == "network_unavailable") throw failure
+            interrupted
         }
     }
 
-    private suspend fun readAssistantTool(name: String, fields: JsonObject, defaultTimeZoneId: String?): JsonObject {
-        val filters = assistantCashFilters(fields)
-        val timeZone = fields.text("time_zone_id") ?: defaultTimeZoneId
-        return when (name) {
-            "list_accounts" -> buildJsonObject {
-                put("accounts", Json.encodeToJsonElement(
-                    kotlinx.serialization.builtins.ListSerializer(com.finance.tracker.business.contracts.AccountReferenceDto.serializer()),
-                    checkNotNull(reader.accounts()),
-                ))
-            }
-            "list_categories" -> Json.encodeToJsonElement(
-                com.finance.tracker.business.contracts.CategoryDirectoryDto.serializer(), checkNotNull(reader.categories()),
-            ).jsonObject
-            "list_transactions" -> {
-                val limit = (fields["limit"] as? JsonPrimitive)?.intOrNull ?: 20
-                if (limit !in 1..50) return assistantToolError("invalid_page_limit")
-                val page = checkNotNull(reader.page(filters, timeZone, fields.text("cursor"), limit = limit))
-                buildJsonObject {
-                    put("items", Json.encodeToJsonElement(
-                        kotlinx.serialization.builtins.ListSerializer(com.finance.tracker.business.contracts.CashProjectionDto.serializer()),
-                        page.items,
-                    ))
-                    page.nextCursor?.let { put("next_cursor", it) }
-                }
-            }
-            "summarize_transactions" -> {
-                val page = checkNotNull(reader.page(filters, timeZone, limit = 20))
-                val summary = Json.encodeToJsonElement(CashLedgerSummary.serializer(), CashLedgerSummary(
-                    workspaceId, page.projectionVersion.toString(), page.filters, page.monthlySummaries, page.pendingItemCount,
-                )).jsonObject
-                val category = filters.categoryId?.let { id -> reader.categories()?.items?.singleOrNull { it.id == id }?.name }
-                JsonObject(summary + buildJsonObject {
-                    put("display_items", Json.encodeToJsonElement(page.items))
-                    if (category != null) put("display_category", category)
-                })
-            }
-            "get_transaction" -> {
-                val projectionId = fields.text("projection_id") ?: return assistantToolError("transaction_id_required")
-                readLedgerAssistantTransaction(reader, projectionId)
-            }
-            else -> error("Unknown ledger assistant tool")
-        }
-    }
-
-    private suspend fun <T> useApi(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T =
-        operations.run(write) { api, refresh ->
+    private suspend fun <T> useApi(write: Boolean, action: suspend (FinanceApiClient) -> T): T =
+        operations.run(write) { api ->
             if (api.expectedWorkspace != workspaceId || api.expectedPrincipalEmail != principal)
                 throw CancellationException("ledger_assistant_workspace_changed")
-            action(api, refresh)
+            action(api)
         }
 
     private suspend fun current(id: String): LedgerAssistantConversation = store.list().single { it.id == id }
@@ -532,7 +485,6 @@ private fun receiptResult(receipt: com.finance.tracker.business.contracts.CashMu
     put("receipt", Json.encodeToJsonElement(com.finance.tracker.business.contracts.CashMutationReceiptDto.serializer(), receipt))
 }
 
-private fun assistantToolError(code: String) = buildJsonObject { put("error", code) }
 
 @OptIn(ExperimentalUuidApi::class)
 internal fun newAssistantId(): String = Uuid.random().toString()

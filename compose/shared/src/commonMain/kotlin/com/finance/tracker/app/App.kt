@@ -5,40 +5,10 @@ import com.finance.tracker.domain.*
 import com.finance.tracker.presentation.*
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.PermanentDrawerSheet
-import androidx.compose.material3.PermanentNavigationDrawer
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberDrawerState
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -50,12 +20,7 @@ import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,7 +29,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 fun App(apiOrigin: String = getConfiguredApiOrigin(), demoMode: Boolean = false) {
@@ -83,9 +47,7 @@ internal data class DestinationState(
     val registerImportExit: (((() -> Unit) -> Unit)?) -> Unit,
     val onImportDone: () -> Unit,
     val onImportRecovered: () -> Unit = {},
-    val importCompletionPending: Boolean = false,
-    val onImportCompletionPending: () -> Unit = {},
-    val onReviewImportPending: (List<String>?) -> Unit = {},
+    val onReviewImportPending: (CashFilters) -> Unit = {},
     val importPendingFilters: CashFilters? = null,
     val onImportPendingFiltersApplied: () -> Unit = {},
     val cashMaintenanceRecovery: CashMaintenanceRecoveryStore,
@@ -123,6 +85,8 @@ private fun accessErrorText(code: String): String = when (code) {
     "auth_input_invalid_emailrequired" -> localizedText("copy_a2789a9770")
     "auth_input_invalid_emailinvalid" -> localizedText("copy_dfa5e652bf")
     "auth_input_invalid_passwordrequired" -> localizedText("copy_727bbbf558")
+    "auth_email_unavailable" -> localizedText("auth_email_unavailable")
+    "auth_input_invalid_passwordtoolong" -> localizedText("auth_password_too_long")
     "auth_input_invalid_passwordtooshort" -> localizedText("copy_b806c505de")
     else -> localizedText("copy_4cd657fe7b")
 }
@@ -147,7 +111,7 @@ private class FinanceTrackerViewModelStoreOwner : ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
 }
 
-private class SessionInstance(private val session: Session) {
+internal class SessionInstance(private val session: Session) {
     override fun equals(other: Any?): Boolean = other is SessionInstance && session === other.session
     override fun hashCode(): Int = 0
 }
@@ -173,24 +137,16 @@ private fun FinanceTrackerAppContent(
             initializer { AccessViewModel(graph.sessionRepository, diagnostics = graph.diagnosticLogger) }
         },
     )
+    LaunchedEffect(graph.sessionRepository, accessViewModel) {
+        graph.sessionRepository.rejection.collect { it?.let(accessViewModel::rejectAccess) }
+    }
     val accessState by accessViewModel.state.collectAsStateWithLifecycle()
-    val offline by graph.sessionRepository.offline.collectAsStateWithLifecycle(initialValue = false)
     val ledgerSessionReady by graph.sessionRepository.ledgerSessionReady.collectAsStateWithLifecycle(initialValue = false)
     val accessPhase = accessState.status
     val session = accessState.session
     val accessBusy = accessState.busy
     val accessError = accessState.errorCode?.let { accessErrorText(it) }
     val foreground = rememberPageVisible()
-    val manualRetry = accessState.errorCode != null && accessState.errorCode != "network_unavailable"
-    LaunchedEffect(offline, foreground, manualRetry, session?.activeWorkspaceId) {
-        if (!offline || !foreground || manualRetry) return@LaunchedEffect
-        var wait = 2_000L
-        while (true) {
-            delay(wait)
-            accessViewModel.retrySession(session?.activeWorkspaceId)
-            wait = (wait * 2).coerceAtMost(10_000L)
-        }
-    }
     var invitationSignInRequested by remember(apiClient, demoMode) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     DisposableEffect(apiClient) {
@@ -210,7 +166,6 @@ private fun FinanceTrackerAppContent(
     val currentRoute = navigationState.currentRoute
     val routeHistory = navigationState.backStack
     var importCompletedAwaitingReturn by remember(session?.user?.email, session?.activeWorkspaceId) { mutableStateOf(false) }
-    var importCompletionPending by remember(session?.user?.email, session?.activeWorkspaceId) { mutableStateOf(false) }
     var importPendingFilters by remember(session?.user?.email, session?.activeWorkspaceId) { mutableStateOf<CashFilters?>(null) }
     var cashLedgerReloadRevision by remember { mutableStateOf(0) }
     LaunchedEffect(currentRoute.page) {
@@ -265,7 +220,9 @@ private fun FinanceTrackerAppContent(
         ) return@LaunchedEffect
         restoringAssistantWorkspace = null
         val workspaceId = session?.activeWorkspaceId
-        if (accessPhase == AccessStatus.AUTHENTICATED && workspaceId != null && currentRoute.page != AppPage.INVITATION) {
+        if (accessPhase == AccessStatus.AUTHENTICATED && workspaceId != null &&
+            currentRoute.page != AppPage.INVITATION && currentRoute.page != AppPage.SYSTEM_ADMIN
+        ) {
             val routed = currentRoute.copy(
                 workspaceId = workspaceId,
                 assistantConversationId = currentRoute.assistantConversationId.takeIf { currentRoute.workspaceId == workspaceId },
@@ -281,7 +238,7 @@ private fun FinanceTrackerAppContent(
     // 会话按执行时的最新值读取，避免组合期快照导致判定滞后。
     LaunchedEffect(accessPhase, session?.systemAdmin, currentRoute.page) {
         val current = accessViewModel.state.value.session
-        if (accessPhase != AccessStatus.AUTHENTICATED || current == null) return@LaunchedEffect
+        if ((accessPhase != AccessStatus.AUTHENTICATED && accessPhase != AccessStatus.WORKSPACE) || current == null) return@LaunchedEffect
         val routed = navigationState.currentRoute
         val next = adminPanelRedirectRoute(routed, current.systemAdmin, current.activeWorkspaceId)
             ?: return@LaunchedEffect
@@ -293,7 +250,7 @@ private fun FinanceTrackerAppContent(
     val selectPage: (AppPage) -> Unit = { page ->
         if (page != currentRoute.page) guardNavigation {
             val nextRoute = currentRoute.copy(page = page,
-                workspaceId = session?.activeWorkspaceId ?: currentRoute.workspaceId,
+                workspaceId = if (page == AppPage.SYSTEM_ADMIN) null else session?.activeWorkspaceId ?: currentRoute.workspaceId,
                 invitationToken = null, unmatchedPath = null, assistantConversationId = null)
             navigationState = navigationState.navigate(nextRoute, recordBackStack = getBrowserLocation() == null)
             appPathForRoute(nextRoute)?.let(::pushBrowserPath)
@@ -325,7 +282,7 @@ private fun FinanceTrackerAppContent(
         } else {
             val nextRoute = currentRoute.copy(
                 page = fallbackPage,
-                workspaceId = session?.activeWorkspaceId ?: currentRoute.workspaceId,
+                workspaceId = if (fallbackPage == AppPage.SYSTEM_ADMIN) null else session?.activeWorkspaceId ?: currentRoute.workspaceId,
                 invitationToken = null,
                 unmatchedPath = null,
                 assistantConversationId = null,
@@ -433,10 +390,9 @@ private fun FinanceTrackerAppContent(
 
     FinanceTheme {
         CompositionLocalProvider(LocalSessionConnection provides SessionConnection(
-            offline = offline, checking = accessBusy,
+            checking = accessBusy,
             ready = session?.activeWorkspaceId == null || ledgerSessionReady,
-            error = accessError.takeIf { accessState.errorCode != "network_unavailable" },
-            manualRetry = manualRetry,
+            error = accessError,
             reconnect = { accessViewModel.retrySession(session?.activeWorkspaceId) },
         )) {
         BoxWithConstraints(
@@ -473,7 +429,13 @@ private fun FinanceTrackerAppContent(
                         onCancel = cancelInvitation,
                         onSwitchAccount = switchInvitationAccount,
                         diagnostics = graph.diagnosticLogger,
-                    ) else WorkspaceAccessScreen(
+                    ) else if (currentRoute.page == AppPage.SYSTEM_ADMIN && currentSession.systemAdmin) {
+                        val owner = remember(currentSession) { FinanceTrackerViewModelStoreOwner() }
+                        DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+                        CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                            AdminSystemConfigScreen(graph.systemConfigRepository, WindowSizeClass.fromWidthDp(maxWidth.value.toInt()))
+                        }
+                    } else WorkspaceAccessScreen(
                         session = currentSession,
                         busy = accessBusy,
                         requestError = accessError,
@@ -494,17 +456,10 @@ private fun FinanceTrackerAppContent(
                     val destination = remember(apiClient) {
                         movableContentOf<DestinationState> { state -> DestinationScaffold(state) }
                     }
-                    val maintenanceRecovery = remember(apiOrigin, demoMode, currentSession.user.email, currentSession.activeWorkspaceId) {
-                        if (demoMode || currentSession.activeWorkspaceId.isNullOrBlank()) InMemoryCashMaintenanceRecoveryStore()
-                        else ScopedCashMaintenanceRecoveryStore(ImportRecoveryScope(apiOrigin, currentSession.user.email, currentSession.activeWorkspaceId), createPlatformImportRecoveryStorage())
+                    val recovery = remember(apiOrigin, demoMode, currentSession.user.email, currentSession.activeWorkspaceId) {
+                        createCashRecoveryStores(apiOrigin, currentSession, demoMode)
                     }
-                    val importStores = remember(apiOrigin, demoMode, currentSession.user.email, currentSession.activeWorkspaceId) {
-                        val storage = if (demoMode) InMemoryImportRecoveryStorage() else createPlatformImportRecoveryStorage()
-                        val recoveryScope = ImportRecoveryScope(apiOrigin, currentSession.user.email, currentSession.activeWorkspaceId.orEmpty())
-                        Triple(ScopedImportRecoveryStore(recoveryScope, storage), ScopedImportAccountRecovery(recoveryScope, storage),
-                            ScopedImportAccountRecovery(recoveryScope, storage, forManualBooking = true))
-                    }
-                    val importRepository = remember(graph, importStores, SessionInstance(currentSession)) {
+                    val importRepository = remember(graph, recovery, SessionInstance(currentSession)) {
                         graph.cashImportRepository.forSession(currentSession)
                     }
                     val assistantWorkspaceId = currentSession.activeWorkspaceId
@@ -533,7 +488,11 @@ private fun FinanceTrackerAppContent(
                             ) { open(currentSession) }
                         }
                     }
-                    LaunchedEffect(assistant) { assistant?.load() }
+                    LaunchedEffect(assistant, currentRoute.page) {
+                        if (currentRoute.page == AppPage.LEDGER_ASSISTANT && assistant != null && !assistant.ready) {
+                            assistant.load()
+                        }
+                    }
 
                     val assistantReady = assistant?.ready == true
                     LaunchedEffect(assistant, assistantReady, foreground) {
@@ -562,25 +521,22 @@ private fun FinanceTrackerAppContent(
                         cashMaintenanceRepository = graph.cashMaintenanceRepository,
                         cashCreationRepository = graph.cashCreationRepository,
                         cashImportRepository = importRepository,
-                        importRecovery = importStores.first,
-                        importAccountRecovery = importStores.second,
-                        bookingAccountRecovery = importStores.third,
+                        importRecovery = recovery.imports,
+                        importAccountRecovery = recovery.importAccounts,
+                        bookingAccountRecovery = recovery.bookingAccounts,
                         registerImportExit = registerImportExit,
                         onImportDone = { importCompletedAwaitingReturn = true },
-                        importCompletionPending = importCompletionPending,
-                        onImportCompletionPending = { importCompletionPending = true },
                         onImportRecovered = {
-                            importCompletionPending = false
                             if (currentRoute.page == AppPage.CASH_LEDGER) cashLedgerReloadRevision += 1
                             else importCompletedAwaitingReturn = true
                         },
-                        onReviewImportPending = { importTransactionIds ->
-                            importPendingFilters = CashFilters(confirmationStatus = "pending", hideZeroAmount = false, importTransactionIds = importTransactionIds?.toSet())
+                        onReviewImportPending = { filters ->
+                            importPendingFilters = filters
                             closeSecondaryPage()
                         },
                         importPendingFilters = importPendingFilters,
                         onImportPendingFiltersApplied = { importPendingFilters = null },
-                        cashMaintenanceRecovery = maintenanceRecovery,
+                        cashMaintenanceRecovery = recovery.maintenance,
                         sessionRepository = graph.sessionRepository,
                         systemConfigRepository = graph.systemConfigRepository,
                         diagnosticLogger = graph.diagnosticLogger,

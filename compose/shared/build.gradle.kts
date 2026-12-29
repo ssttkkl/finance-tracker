@@ -168,11 +168,7 @@ kotlin {
             implementation(libs.kotlinx.datetime)
             implementation(libs.sqldelight.native.driver)
         }
-        wasmJsMain.dependencies {
-            implementation(npm("@js-temporal/polyfill", libs.versions.temporalPolyfill.get()))
-        }
         jsMain.dependencies {
-            implementation(npm("@js-temporal/polyfill", libs.versions.temporalPolyfill.get()))
             implementation(libs.wrappers.browser)
         }
     }
@@ -236,11 +232,11 @@ compose.resources {
     )
 }
 
-// Actual Ktor response fixtures belong to the explicit database run.
+// Rust 双库响应变动时，重新执行读取这些文件的主机测试。
+val rustResponses = providers.environmentVariable("FT_PAGE_FIXTURES")
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
-    val snapshotFixture = rootProject.file("backend/src/test/resources/ledger-snapshot-parity.json")
-    inputs.file(snapshotFixture).withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
-    systemProperty("ft.ledgerSnapshotFixture", snapshotFixture.absolutePath)
-    outputs.upToDateWhen { System.getenv("FT_KOTLIN_CLIENT_CONTRACT_DIR") == null }
-    outputs.cacheIf { System.getenv("FT_KOTLIN_CLIENT_CONTRACT_DIR") == null }
+    inputs.dir(rustResponses)
+        .withPropertyName("rustResponses")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+        .optional()
 }

@@ -3,7 +3,6 @@ package com.finance.tracker
 import com.finance.tracker.core.TokenStore
 import com.finance.tracker.data.*
 import com.finance.tracker.domain.ImportFrozenCommand
-import com.finance.tracker.data.mapping.toStructuredObject
 import io.ktor.client.engine.mock.*
 import io.ktor.client.request.HttpRequestData
 import io.ktor.http.*
@@ -12,6 +11,30 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class CashMaintenanceApiTest {
+    @Test fun onlineCategoryWritesUseWorkspaceAndDirectoryRevisionWithoutLedgerRefresh() = runTest {
+        val calls = mutableListOf<JsonObject>()
+        val root = client("""{"id":"a","parent_id":null,"name":"吃饭","description":"","path":["吃饭"],"depth":1,"sort_order":0,"revision":4}""") {
+            assertEquals("ws", it.headers["X-FT-Workspace-ID"])
+            calls += body(it)
+        }
+        val operations = object : CashBusinessOperations {
+            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T {
+                assertTrue(write)
+                val api = root.boundTo(ApiCredentialSnapshot("isolated-token", "https://api.example.test"), "ws")
+                return action(api)
+            }
+        }
+        try {
+            val repo = KtorFinanceRepository(root, operations)
+            assertEquals(4L, repo.createCashCategory("吃饭", null, "", 3).revision)
+            assertEquals("a", repo.updateCashCategory("a", "吃饭", null, "", 3).id)
+            assertEquals(4L, repo.reorderCashCategory("a", "before_target", 3, "b").revision)
+            assertEquals(listOf(3L, 3L, 3L), calls.map { it.getValue("expected_revision").jsonPrimitive.long })
+            assertEquals(JsonNull, calls[1].getValue("parent_id"))
+            assertEquals("b", calls[2].getValue("target_id").jsonPrimitive.content)
+        } finally { root.close() }
+    }
+
     @Test fun relationAdditionNeverSendsRemovedSubtype() = runTest {
         var sent: JsonObject? = null
         val api = client(PLAN) { sent = body(it) }
@@ -44,8 +67,12 @@ class CashMaintenanceApiTest {
     @Test fun currentRecordKeepsNullPermissionsAndStableIdentity() = runTest {
         var call: HttpRequestData? = null
         val api = client(RECORD) { call = it }
-        val record = api.readCurrentCashRecord("9007199254740993")
-        assertEquals("/api/v1/cash-records/9007199254740993", call!!.url.encodedPath)
+        val scoped = api.boundTo(ApiCredentialSnapshot("isolated-token", "https://api.example.test"), "ws")
+        val record = scoped.onlineCashRecord("9007199254740993")
+        assertEquals(HttpMethod.Post, call!!.method)
+        assertEquals("/api/v1/cash-ledger/record", call!!.url.encodedPath)
+        assertEquals("ws", call!!.headers["X-FT-Workspace-ID"])
+        assertEquals(JsonPrimitive("9007199254740993"), body(call!!)["transaction_id"])
         assertEquals("Bearer isolated-token", call!!.headers[HttpHeaders.Authorization])
         assertEquals(JsonNull, record.fields["amount"])
         assertEquals("entry1", record.entry!!.entryId)
@@ -98,6 +125,24 @@ class CashMaintenanceApiTest {
         assertEquals(0, calls)
         api.close()
     }
+    @Test fun draftSaveRejectsContradictoryReceipt() = runTest {
+        val receipt = RECEIPT.dropLast(1) + ""","commit_state":"unknown"}"""
+        val api = client("""{"receipt":$receipt,"current_record_status":"unavailable"}""") {}
+        try {
+            assertFailsWith<ApiFailure> {
+                api.saveCashDraft("11", 3, buildJsonObject { put("note", "coffee") }, "draft-key")
+            }
+        } finally { api.close() }
+    }
+
+    @Test fun recoveryRejectsContradictoryReceipt() = runTest {
+        val receipt = MUTATION_RECEIPT.dropLast(1) + ""","commit_state":"unknown"}"""
+        val api = client("""{"status":"committed","receipt":$receipt}""") {}
+        try {
+            assertFailsWith<ApiFailure> { api.resolveCashMutation("mp_one", "original-key") }
+        } finally { api.close() }
+    }
+
     @Test fun draftSaveReturnsReceiptEvenWhenCurrentReadIsUnavailable() = runTest {
         var call: HttpRequestData? = null
         val api = client("""{"receipt":$RECEIPT,"current_record_status":"unavailable","current_record":null}""") { call = it }
@@ -124,26 +169,24 @@ class CashMaintenanceApiTest {
         assertEquals("pending", call!!.url.parameters["confirmation_status"])
         pages.close()
     }
-    @Test fun commitForwardsTheConfirmedLedgerSequenceAsTheRefreshFloor() = runTest {
+    @Test fun commitReturnsTheConfirmedLedgerSequence() = runTest {
         var call: HttpRequestData? = null
         val receipt = MUTATION_RECEIPT.replace("\"retained_transaction_id\"", "\"ledger_seq\":\"41\",\"retained_transaction_id\"")
         val api = client(receipt) { call = it }
-        val floors = mutableListOf<String?>()
-        KtorCashMaintenanceRepository(api) { { floor -> floors += floor } }.commit(ImportFrozenCommand("mp_one", 9, "key"))
-        assertEquals(listOf<String?>("41"), floors)
+        val result = KtorCashMaintenanceRepository(api).commit(ImportFrozenCommand("mp_one", 9, "key"))
+        assertEquals("41", result.ledgerSeq)
         assertEquals("/api/v1/cash-mutations/plans/mp_one/commit", call!!.url.encodedPath)
         api.close()
     }
 
-    @Test fun onlyACommittedResolutionRefreshesTheCache() = runTest {
+    @Test fun onlyACommittedResolutionReturnsAReceipt() = runTest {
         for (status in listOf("pending", "retry_original", "not_committed", "committed")) {
             val receipt = if (status == "committed") MUTATION_RECEIPT else "null"
             val api = client("""{"status":"$status","receipt":$receipt}""") {}
-            val floors = mutableListOf<String?>()
-            val result = KtorCashMaintenanceRepository(api) { { floor -> floors += floor } }
+            val result = KtorCashMaintenanceRepository(api)
                 .resolve(ImportFrozenCommand("mp_one", 9, "original-key"))
             assertEquals(status, result.status)
-            assertEquals(if (status == "committed") listOf<String?>(null) else emptyList(), floors)
+            assertEquals(status == "committed", result.receipt != null)
             api.close()
         }
     }
@@ -155,46 +198,43 @@ class CashMaintenanceApiTest {
         assertEquals("", choice.commonFields!!["note"]!!.jsonPrimitive.content)
         assertEquals(false, choice.inheritCommonFields)
     }
-    @Test fun localSourceAssemblyUsesTheSameMemberChecksAndExactOriginalPayload() {
-        val snapshot = localCashLedgerOwnerSnapshot()
-        val payload = apiJson.parseToJsonElement("""{"original":9007199254740993123,"decimal":1.2300}""")
-        val current = snapshot.copy(facts = snapshot.facts.copy(cashTransactions = snapshot.facts.cashTransactions.map {
-            if (it.id == "1") it.copy(sourcePayload = payload) else it
-        }))
-        val capture = com.finance.tracker.core.LocalCashLedgerReader(current).sourceRecords("cash-entry:entry:1", true)
-        val source = capture.toDomain().members.single()
-        assertEquals(payload.jsonObject.toStructuredObject(), source.sourcePayload)
-        assertEquals("1", source.transactionId)
-        val wrong = capture.copy(records = capture.records.mapValues { (_, record) -> record.copy(rowRevision = 99) })
-        assertEquals("record_changed", assertFailsWith<ApiFailure> { wrong.toDomain() }.code)
-    }
-
-    @Test fun boundFactoriesReceiveFrozenSelectionsAndMaintenancePatchesAndRefreshOnlyOnce() = runTest {
+    @Test fun boundFactoriesFreezeSelectionsAndPatchesWithoutDownloadingLedger() = runTest {
         val ids = mutableListOf("cash-entry:original")
         val patch = linkedMapOf<String, com.finance.tracker.domain.StructuredValue>("note" to com.finance.tracker.domain.StructuredText("original"))
-        val bodies = mutableListOf<JsonObject>(); val refreshes = mutableListOf<String?>()
+        val bodies = mutableListOf<JsonObject>()
         val api = FinanceApiClient({ "https://api.example.test" }, MaintenanceTokenStore(), MockEngine { request ->
             bodies += body(request)
-            val response = if (request.url.encodedPath.endsWith("categories"))
-                """{"projection_version":9007199254740994,"projection_count":1,"updated_transaction_count":1,"category_id":null}""" else PLAN
+            val response = when (request.url.encodedPath.substringAfterLast('/')) {
+                "categories" -> """{"projection_version":9007199254740994,"projection_count":1,"updated_transaction_count":1,"category_id":null}"""
+                "delete-impact" -> """{"projection_count":1,"transaction_count":2,"relation_group_count":1}"""
+                "cash-projections" -> """{"projection_version":9007199254740995,"projection_count":1,"transaction_count":2,"relation_group_count":1,"deleted":true}"""
+                else -> PLAN
+            }
             respond(response, headers = headersOf(HttpHeaders.ContentType, "application/json"))
         })
         val operations = object : CashBusinessOperations {
-            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T {
+            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T {
                 ids.clear(); patch["note"] = com.finance.tracker.domain.StructuredText("later")
-                return action(api) { refreshes += it }
+                return action(api)
             }
         }
         try {
-            KtorFinanceRepository(api, operations).classifyCashProjections(ids, 9007199254740993L, null)
+            val result = KtorFinanceRepository(api, operations).classifyCashProjections(ids, 9007199254740993L, null)
+            assertEquals(9007199254740994L, result.projectionVersion)
             assertEquals(JsonArray(listOf(JsonPrimitive("cash-entry:original"))), bodies[0]["projection_ids"])
             assertEquals("9007199254740993", bodies[0].getValue("projection_version").jsonPrimitive.content)
-            assertEquals(listOf<String?>("9007199254740994"), refreshes)
             patch["note"] = com.finance.tracker.domain.StructuredText("original")
             KtorCashMaintenanceRepository(api, operations).preview(com.finance.tracker.domain.CashMaintenanceRequest(
                 "edit_entry", "11", 3, com.finance.tracker.domain.StructuredObject(patch), "entry", 1))
             assertEquals("original", bodies[1].getValue("patch").jsonObject.getValue("note").jsonPrimitive.content)
-            assertEquals(listOf<String?>("9007199254740994"), refreshes)
+            val repository = KtorFinanceRepository(api, operations)
+            ids += "cash-entry:original"
+            assertEquals(2, repository.fetchCashProjectionDeleteImpact(ids, result.projectionVersion).transactionCount)
+            ids += "cash-entry:original"
+            assertEquals(9007199254740995L, repository.deleteCashProjections(ids, result.projectionVersion).projectionVersion)
+            assertEquals(bodies[0]["projection_ids"], bodies[2]["projection_ids"])
+            assertEquals(bodies[2] + ("confirmed" to JsonPrimitive(true)), bodies[3].toMap())
+            assertEquals("9007199254740994", bodies[3].getValue("projection_version").jsonPrimitive.content)
         } finally { api.close() }
     }
 
@@ -208,7 +248,7 @@ private class MaintenanceTokenStore : TokenStore {
     override suspend fun set(value: String) = Unit
     override suspend fun clear() = Unit
 }
-private const val RECORD = """{"record_origin":"import","transaction_id":"9007199254740993","state":"draft","row_revision":3,"confirmation_status":"pending","fields":{"amount":null,"note":"账单备注"},"editable_fields":["amount"],"entry":{"entry_id":"entry1","revision":8,"fields":{"note":"共同备注","category_id":null},"manual_fields":["note"],"editable_fields":["note","category_id"],"supports_transfer_edit":false,"original_note":"账单原始备注","original_note_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"issues":[],"relations":[],"projection_ref":null}"""
+private const val RECORD = """{"record_origin":"import","transaction_id":"9007199254740993","state":"draft","row_revision":3,"confirmation_status":"pending","fields":{"amount":null,"note":"账单备注","counterparty":"","counterparty_account":"","source_payload":null,"occurred_at":null,"currency":"CNY"},"editable_fields":["amount"],"entry":{"entry_id":"entry1","revision":8,"fields":{"note":"共同备注","category_id":null,"counterparty":"","counterparty_account":"","counterparty_account_attrs":[]},"manual_fields":["note"],"editable_fields":["note","category_id"],"supports_transfer_edit":false,"original_note":"账单原始备注","original_note_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"issues":[],"relations":[],"component_choices":[],"projection_ref":null}"""
 private const val PLAN = """{"plan_id":"mp_one","edit_context_id":"context","plan_revision":1,"expires_at":"2099-01-01T00:00:00Z","summary":{},"item_counts":{"all":0,"pending":0},"can_commit":true,"items":[],"pages":{"items":null},"invalidated_choices":[]}"""
 private const val RECEIPT = """{"receipt_id":"receipt1","plan_id":"mp_one","operation_kind":"save_draft","committed":true,"created_at":"2026-10-24T00:00:00Z","status":"completed","summary":{"saved_draft":1},"retained_transaction_id":"11"}"""
 

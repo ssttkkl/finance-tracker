@@ -1,7 +1,6 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.business.contracts.CashFiltersDto
-import com.finance.tracker.business.domain.CashProjectionDomainFailure
 import com.finance.tracker.client.CashLedgerSummary
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -15,7 +14,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 internal class LedgerAssistantScriptLedger(
-    private val reader: LedgerLocalReader,
+    private val reader: AssistantLedgerReader,
     private val workspaceId: String,
     private val defaultTimeZoneId: String? = null,
     private val checkScope: suspend () -> Unit,
@@ -32,9 +31,9 @@ internal class LedgerAssistantScriptLedger(
 
     suspend fun read(method: String, args: JsonArray): JsonElement {
         checkScope()
-        val pinned = version ?: reader.ledgerVersion()?.also { version = it }
-            ?: throw LedgerAssistantScriptFailure("ledger_read_unavailable")
-        checkVersion()
+        val pinned = reader.ledgerVersion() ?: throw LedgerAssistantScriptFailure("ledger_read_unavailable")
+        if (version != null && version != pinned) throw LedgerAssistantScriptFailure("ledger_changed")
+        version = pinned
         val result = try {
             when (method) {
                 "ft.accounts.list" -> {
@@ -80,9 +79,15 @@ internal class LedgerAssistantScriptLedger(
                 }
                 else -> throw LedgerAssistantScriptFailure("unknown_method")
             }
-        } catch (_: CashProjectionDomainFailure) {
+        } catch (failure: ApiFailure) {
+            val reason = when {
+                failure.status == 404 && failure.code == "projection_not_found" -> "transaction_not_found"
+                failure.status == 409 && failure.code == "read_snapshot_changed" -> "ledger_changed"
+                failure.status == 400 && failure.code in setOf("invalid_filter", "invalid_cursor") -> "invalid_arguments"
+                else -> throw failure
+            }
             checkVersion()
-            throw LedgerAssistantScriptFailure("invalid_arguments")
+            throw LedgerAssistantScriptFailure(reason)
         }
         checkVersion()
         return result.withScriptIdentifiers()
@@ -103,20 +108,20 @@ internal fun assistantCashFilters(fields: JsonObject): CashFiltersDto = CashFilt
 )
 
 internal suspend fun readLedgerAssistantTransaction(
-    reader: LedgerLocalReader,
+    reader: AssistantLedgerReader,
     projectionId: String,
     pinnedVersion: Long? = null,
 ): JsonObject {
     val group = reader.currentGroup(projectionId) ?: return ledgerDetailError("transaction_not_found")
     val records = reader.sourceRecords(projectionId) ?: return ledgerDetailError("transaction_not_found")
     if (pinnedVersion != null && group.projectionVersion != pinnedVersion) return ledgerDetailError("ledger_changed")
-    if (records.evidence.projectionVersion != group.projectionVersion) {
+    if (records.projectionVersion != group.projectionVersion) {
         return ledgerDetailError(if (pinnedVersion == null) "transaction_changed" else "ledger_changed")
     }
     return buildJsonObject {
         put("group", Json.encodeToJsonElement(group))
-        put("entry", Json.encodeToJsonElement(records.evidence.projection))
-        put("records", JsonArray(records.evidence.members.map { member ->
+        put("entry", Json.encodeToJsonElement(records.projection))
+        put("records", JsonArray(records.members.map { member ->
             Json.encodeToJsonElement(member.copy(counterpartyAccount = null))
         }))
     }

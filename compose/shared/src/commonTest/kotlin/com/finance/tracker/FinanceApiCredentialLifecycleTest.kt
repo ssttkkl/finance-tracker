@@ -197,5 +197,5 @@ class FinanceApiCredentialLifecycleTest {
     }
 
     private val jsonHeaders get() = headersOf(HttpHeaders.ContentType, "application/json")
-    private val newLogin get() = """{"access_token":"new-token","user":{"email":"new@example.test"}}"""
+    private val newLogin get() = """{"token":"new-token","user":{"id":"user-2","email":"new@example.test"},"workspaces":[]}"""
 }

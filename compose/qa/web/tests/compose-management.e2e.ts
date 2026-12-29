@@ -1,7 +1,7 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { activeSession, buildLedgerSnapshot, captureBrowserDiagnostics, clickStableComposeTarget, composeTargetBounds, installComposeApiFixtures, stableComposeBounds, typeIntoComposeInput } from './compose-fixtures';
+import { composeTargetBounds, activeSession, installComposeApiFixtures, typeIntoComposeInput, captureBrowserDiagnostics, clickStableComposeTarget, stableComposeBounds } from './compose-fixtures';
 
 const root = '/w/workspace-1';
 const id = (page: Page, value: string) => page.locator(`[id="${value}"]`).last();
@@ -59,7 +59,11 @@ async function section(page: Page, key: string) {
   }
   await clickStableComposeTarget(page, id(page, `management.directory.item.${key}`));
   if (page.viewportSize()!.width >= 600) await expect(id(page, 'management.directory.dialog')).toHaveCount(0);
-  await expect.poll(async () => (await id(page, `management.section.${key}`).boundingBox())?.y).toBeLessThan(120);
+  const target = id(page, `management.section.${key}`);
+  await expect.poll(async () => {
+    const box = await target.boundingBox();
+    return box && box.width > 0 && box.height > 0 && box.y >= 0 && box.y < 120;
+  }, { message: `管理分组 ${key} 应显示在窗口上方` }).toBe(true);
 }
 
 test('管理共用目录在三类窗口定位分组，手机使用全屏目录', async ({ page }) => {
@@ -187,15 +191,16 @@ for (const role of ['editor', 'viewer'] as const) {
   });
 }
 
-test('管理分类空状态和请求错误不阻断工作区', async ({ page }) => {
-  await installComposeApiFixtures(page, { snapshot: buildLedgerSnapshot('workspace-1', []) });
+test('管理分类空状态不阻断工作区', async ({ page }) => {
+  const { state } = await installComposeApiFixtures(page);
+  state.categoryItems = [];
   await page.setViewportSize({ width: 768, height: 900 });
   await page.goto(`${root}/cash-categories`);
   await expect(id(page, 'cash-categories.screen')).toContainText('还没有分类');
   await expect(id(page, 'cash-category-create')).toBeEnabled();
   await section(page, 'workspace');
   await expect(id(page, 'workspace-management.name')).toBeEnabled();
-  await page.screenshot({ path: path.join(evidence, 'compose-category-error-768.png') });
+  await page.screenshot({ path: path.join(evidence, 'compose-category-empty-768.png') });
 });
 
 test('管理目录随手动滚动高亮，工作区失败不阻断分类', async ({ page }) => {
@@ -241,7 +246,7 @@ test('分类保存失败保留当前任务，保存中阻止退出和重复提�
     await click(page, id(page, 'cash-category.save'));
     expect(saving).toBe(1);
     release();
-    await expect(id(page, 'cash-category.editor')).toContainText('网络连接失败');
+    await expect(id(page, 'cash-category.editor')).toContainText('网络异常');
     await expect(id(page, 'cash-category.name')).toContainText('未保存分类');
     await page.screenshot({ path: path.join(evidence, 'compose-category-save-error-768.png') });
     expect(api.calls.filter(call => call.method === 'PATCH')).toHaveLength(0);
@@ -413,6 +418,7 @@ test('删除分类前临时读取失败在管理任务提示，删除请求尚�
     }
   });
   await page.goto(`${root}/workspace-management`);
+  await expect(id(page, 'workspace-management.name')).toBeVisible();
   await section(page, 'categories');
   const more = page.locator('[id^="cash-category.more."]').last();
   await expect(more).toBeVisible();

@@ -12,16 +12,18 @@ import kotlinx.serialization.Serializable
 
 suspend fun FinanceApiClient.hasStoredSessionToken(): Boolean = readToken() != null
 
+internal suspend fun FinanceApiClient.verifiedSession(credentials: ApiCredentialSnapshot): SessionDto {
+    if (credentials.token == null) throw ApiFailure("authentication_required", 401)
+    return session(credentials, preserveHttpRejectionOnBodyFailure = true)
+}
+
 suspend fun FinanceApiClient.session(): SessionDto = session(captureCredentials())
 
 internal suspend fun FinanceApiClient.session(credentials: ApiCredentialSnapshot,
     preserveHttpRejectionOnBodyFailure: Boolean = false): SessionDto {
-    val previous = pagedReadIdentity.value
-    val (verified, pages) = access(credentials, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure) {
-        sessionCapabilities(credentials.token)
+    return access(credentials, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure) {
+        session(credentials.token)
     }
-    pagedReadIdentity.compareAndSet(previous, credentials.takeIf { pages && it.token != null })
-    return verified
 }
 
 suspend fun FinanceApiClient.restoreSession(attempts: Int = 3, retryDelayMillis: Long = 200): SessionDto {
@@ -167,7 +169,9 @@ private suspend fun FinanceApiClient.authenticate(action: String, email: String,
 
 
 @Serializable
-data class InviteResultDto(val token: String)
+data class InviteResultDto(val token: String) {
+    override fun toString(): String = "InviteResultDto(***)"
+}
 
 @Serializable
 data class OkResultDto(val ok: Boolean)

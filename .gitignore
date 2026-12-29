@@ -43,3 +43,6 @@ compose/.swiftpm-locks/**
 
 # Local TLS root certificate export (public certificate only).
 certs/
+
+# 全量账单语料的映射表含原始值（原名/账号/订单号），只在本机生成、不入库。
+compose/rust/scripts/gate/fixtures-full/map.json

@@ -7,8 +7,6 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.*
 import io.ktor.http.content.TextContent
-import java.nio.file.Files
-import java.nio.file.Path
 import kotlin.test.*
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
@@ -34,59 +32,67 @@ class KotlinCurrentMaintenanceResponseIntegrationTest {
         },
     )
     @Test fun actualCurrentRelationPlansAndReceiptsUseExistingRepositoryAndDomainMapping() = runTest {
-        val root = Path.of(requireNotNull(System.getenv("FT_KOTLIN_CLIENT_CONTRACT_DIR")))
-        val captures = Json.parseToJsonElement(Files.readString(root.resolve("current-maintenance-response.json"))).jsonArray
-        assertEquals(setOf("joint_http", "manual_http"), captures.map { it.jsonObject.getValue("label").jsonPrimitive.content }.toSet())
-        for (value in captures) {
-            val capture = value.jsonObject; val previews = capture.getValue("previews").jsonArray
-            val plan = capture.getValue("plan").jsonObject; val receipt = capture.getValue("receipt").jsonObject
-            var index = 0; var committed = false
-            val engine = MockEngine { call ->
-                val path = call.url.encodedPath
-                val body = when {
-                    path.endsWith("/plans") -> {
-                        assertEquals(HttpMethod.Post, call.method)
-                        val step = previews[index++].jsonObject
-                        val actual = Json.parseToJsonElement((call.body as TextContent).text).jsonObject
-                        for ((key, rawExpected) in step.getValue("request").jsonObject) {
-                            val expected = if (key == "relation_additions") JsonArray(rawExpected.jsonArray.map { item ->
-                                JsonObject(item.jsonObject.filterKeys { it != "subtype" })
-                            }) else rawExpected
-                            if (expected == JsonNull) assertTrue(actual[key] == null || actual[key] == JsonNull, key)
-                            else if (expected == JsonArray(emptyList())) assertEquals(expected, actual[key] ?: JsonArray(emptyList()), key)
-                            else assertEquals(expected, actual[key], key)
-                            if (key == "relation_additions") assertTrue(actual[key]!!.jsonArray.all { "subtype" !in it.jsonObject })
-                        }
-                        step.getValue("body")
-                    }
-                    path.endsWith("/commit") -> {
-                        assertEquals(HttpMethod.Post, call.method); assertEquals(capture.getValue("key").jsonPrimitive.content, call.headers["Idempotency-Key"])
-                        assertEquals(plan.getValue("plan_revision"), Json.parseToJsonElement((call.body as TextContent).text).jsonObject["expected_plan_revision"])
-                        committed = true; receipt
-                    }
-                    path.contains("/items/") -> capture.getValue("items").jsonArray.single { it.jsonObject.getValue("preview_item_id").jsonPrimitive.content == path.substringAfterLast('/') }
-                    else -> { assertEquals(HttpMethod.Get, call.method); plan }
-                }
-                respond(body.toString(), headers = headersOf(HttpHeaders.ContentType, "application/json"))
-            }
-            val client = FinanceApiClient({ "https://api.example.invalid" }, CategoryTokenStore(), engine)
-            try {
-                val repository = KtorCashMaintenanceRepository(client)
-                for (step in previews) {
-                    val result = repository.preview(request(step.jsonObject.getValue("request").jsonObject))
-                    assertEquals(step.jsonObject.getValue("body").jsonObject.getValue("plan_id").jsonPrimitive.content, result.planId)
-                }
-                val current = repository.plan(plan.getValue("plan_id").jsonPrimitive.content)
-                assertTrue(current.canCommit); assertTrue(current.items.isNotEmpty())
-                for (item in capture.getValue("items").jsonArray) {
-                    val details = repository.item(current.planId, item.jsonObject.getValue("preview_item_id").jsonPrimitive.content)
-                    assertEquals(item.jsonObject.getValue("members").jsonArray.size, details.members.size)
-                    assertTrue(details.relationChoices.isNotEmpty())
-                }
-                val result = repository.commit(ImportFrozenCommand(current.planId, current.revision, capture.getValue("key").jsonPrimitive.content))
-                assertTrue(result.committed); assertEquals("mutation", result.operationKind); assertEquals(1, result.summary["relations_confirmed"])
-                assertEquals(receipt.getValue("receipt_id").jsonPrimitive.content, result.receiptId); assertTrue(committed); assertEquals(previews.size, index)
-            } finally { client.close() }
+        for (backend in RustResponseFixtures.databases) {
+            val fixtures = RustResponseFixtures(backend)
+            verifyPlan(fixtures.load("joint-plan"), 3)
+            verifyPlan(fixtures.load("manual-plan"), 1)
         }
+    }
+
+    private suspend fun verifyPlan(capture: JsonObject, confirmed: Long) {
+        val workspace = capture.getValue("workspace").jsonPrimitive.content
+        val previews = capture.getValue("previews").jsonArray
+        val plan = capture.getValue("plan").jsonObject; val receipt = capture.getValue("receipt").jsonObject
+        var index = 0; var committed = false
+        val engine = MockEngine { call ->
+            val path = call.url.encodedPath
+            assertEquals(workspace, call.headers["x-ft-workspace-id"])
+            val base = "/api/v1/cash-mutations/plans"
+            val current = "$base/${plan.getValue("plan_id").jsonPrimitive.content}"
+            val body = when {
+                path == base -> {
+                    assertEquals(HttpMethod.Post, call.method)
+                    val step = previews[index++].jsonObject
+                    val actual = Json.parseToJsonElement((call.body as TextContent).text).jsonObject
+                    for ((key, rawExpected) in step.getValue("request").jsonObject) {
+                        val expected = if (key == "relation_additions") JsonArray(rawExpected.jsonArray.map { item ->
+                            JsonObject(item.jsonObject.filterKeys { it != "subtype" })
+                        }) else rawExpected
+                        if (expected == JsonNull) assertTrue(actual[key] == null || actual[key] == JsonNull, key)
+                        else if (expected == JsonArray(emptyList())) assertEquals(expected, actual[key] ?: JsonArray(emptyList()), key)
+                        else assertEquals(expected, actual[key], key)
+                        if (key == "relation_additions") assertTrue(actual[key]!!.jsonArray.all { "subtype" !in it.jsonObject })
+                    }
+                    step.getValue("body")
+                }
+                path == "$current/commit" -> {
+                    assertEquals(HttpMethod.Post, call.method); assertEquals(capture.getValue("key").jsonPrimitive.content, call.headers["Idempotency-Key"])
+                    assertEquals(plan.getValue("plan_revision"), Json.parseToJsonElement((call.body as TextContent).text).jsonObject["expected_plan_revision"])
+                    committed = true; receipt
+                }
+                path.startsWith("$current/items/") -> capture.getValue("items").jsonArray.single { it.jsonObject.getValue("preview_item_id").jsonPrimitive.content == path.substringAfterLast('/') }
+                path == current -> { assertEquals(HttpMethod.Get, call.method); plan }
+                else -> error("unexpected $path")
+            }
+            respond(body.toString(), headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        val client = FinanceApiClient({ "https://api.example.invalid" }, CategoryTokenStore(), engine)
+        try {
+            val repository = KtorCashMaintenanceRepository(client.forCapturedWorkspace(workspace))
+            for (step in previews) {
+                val result = repository.preview(request(step.jsonObject.getValue("request").jsonObject))
+                assertEquals(step.jsonObject.getValue("body").jsonObject.getValue("plan_id").jsonPrimitive.content, result.planId)
+            }
+            val current = repository.plan(plan.getValue("plan_id").jsonPrimitive.content)
+            assertTrue(current.canCommit); assertTrue(current.items.isNotEmpty())
+            for (item in capture.getValue("items").jsonArray) {
+                val details = repository.item(current.planId, item.jsonObject.getValue("preview_item_id").jsonPrimitive.content)
+                assertEquals(item.jsonObject.getValue("members").jsonArray.size, details.members.size)
+                assertTrue(details.relationChoices.isNotEmpty())
+            }
+            val result = repository.commit(ImportFrozenCommand(current.planId, current.revision, capture.getValue("key").jsonPrimitive.content))
+            assertTrue(result.committed); assertEquals("mutation", result.operationKind); assertEquals(confirmed, result.summary["relations_confirmed"])
+            assertEquals(receipt.getValue("receipt_id").jsonPrimitive.content, result.receiptId); assertTrue(committed); assertEquals(previews.size, index)
+        } finally { client.close() }
     }
 }

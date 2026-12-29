@@ -1,5 +1,11 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.AssistantConversation
+import com.finance.tracker.business.contracts.CashMutationReceiptDto
+import com.finance.tracker.domain.AssistantWriteState
+import com.finance.tracker.client.ClientPendingCommand
+import com.finance.tracker.domain.LedgerAssistantToolStatus
+import com.finance.tracker.domain.validateAssistantCounterpartyAccount
 import com.finance.tracker.business.contracts.AccountReferenceDto
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -11,15 +17,73 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LedgerAssistantConfirmationTest {
+    @Test fun viewExposesPendingWriteWithoutChangingTheStoredConversation() {
+        val card = LedgerAssistantDraft("local", "call", JsonObject(mapOf("note" to JsonPrimitive("private"))))
+        val chat = LedgerAssistantConversation("chat", "now").withConfirmation(card)
+        assertEquals(AssistantWriteState.NOT_SUBMITTED, chat.toDomain().draft?.writeState)
+        val command = ClientPendingCommand("key", "cash_create_manual", "/", "body", listOf("1"))
+        val pending = chat.withConfirmation(card.copy(command = command))
+        val stored = Json.encodeToString(pending)
+        val display = pending.toDomain()
+        assertTrue(display.hasUnresolvedWrite)
+        assertEquals(AssistantWriteState.PENDING, display.messages.single().confirmation?.writeState)
+        assertEquals("private", display.draft?.fields?.get("note"))
+        assertEquals(stored, Json.encodeToString(pending))
+        assertTrue("display" !in stored && "private" !in display.messages.toString())
+        assertTrue(Json.decodeFromString<LedgerAssistantConversation>(stored).toDomain().hasUnresolvedWrite)
+
+        val receipt = CashMutationReceiptDto(
+            receiptId = "receipt", operationKind = command.kind, committed = true,
+            createdAt = "2026-10-10T00:00:00Z", ledgerSeq = "1", status = "success", retainedTransactionId = "2",
+        )
+        fun restored(result: CashMutationReceiptDto): AssistantConversation {
+            val saved = card.copy(command = command.copy(storedReceipt = result))
+            val encoded = Json.encodeToString(pending.withConfirmation(saved))
+            return Json.decodeFromString<LedgerAssistantConversation>(encoded).toDomain()
+        }
+        val success = restored(receipt)
+        assertEquals(AssistantWriteState.SAVED, success.draft?.writeState)
+        assertTrue(!success.hasUnresolvedWrite)
+        val conflict = restored(receipt.copy(committed = false))
+        assertEquals(AssistantWriteState.PENDING, conflict.draft?.writeState)
+        assertTrue(conflict.hasUnresolvedWrite)
+    }
+
+    @Test fun topLevelDraftIsNotAnAuthorizedConversation() {
+        assertFailsWith<kotlinx.serialization.SerializationException> {
+            Json.decodeFromString<LedgerAssistantConversation>(
+                """{"id":"chat","updatedAt":"2026-12-07T00:00:00Z","draft":{"localId":"first","toolCallId":"tool1","fields":{}}}""",
+            )
+        }
+    }
+    @Test fun accountAttributesDescribeOnlyWhatTheUserEntered() {
+        assertTrue(validateAssistantCounterpartyAccount(null, emptyList()))
+        assertTrue(validateAssistantCounterpartyAccount(" 1234 ", listOf("tail")))
+        assertTrue(validateAssistantCounterpartyAccount("尾号＊1234", listOf("masked")))
+        assertTrue(validateAssistantCounterpartyAccount("12345", listOf("full")))
+        assertTrue(!validateAssistantCounterpartyAccount("1234", listOf("full")))
+        assertTrue(!validateAssistantCounterpartyAccount("12345", listOf("masked", "reconstructed")))
+        assertTrue(!validateAssistantCounterpartyAccount("****1234", listOf("full")))
+    }
+
+    @Test
+    fun ordinaryRecordSendsTheSameInstantInUtcAcrossTheDateBoundary() {
+        val accounts = listOf(AccountReferenceDto(1, "Cash", "cash", currencies = listOf("CNY")))
+        val fields = Json.decodeFromString<JsonObject>("""{
+            "record_type":"consumption","account_id":"1","currency":"CNY",
+            "amount":"36.50","occurred_at":"2026-12-05T01:00:00+08:00"
+        }""")
+        val command = freezeAssistantRecord(fields, accounts, "stable-key")
+        val body = Json.decodeFromString<JsonObject>(command.body)
+        assertEquals(JsonPrimitive("2026-12-04T17:00:00Z"), body["occurred_at"])
+        assertEquals(JsonPrimitive("-36.50"), body["amount"])
+    }
+
     @Test
     fun closingTheOriginalToolRetainsTheMessageAndOnlyReplacementExpiresIt() {
         val first = LedgerAssistantDraft("first", "tool1", JsonObject(emptyMap()))
         val second = LedgerAssistantDraft("second", "tool2", JsonObject(emptyMap()))
-        val legacy = Json.decodeFromString<LedgerAssistantConversation>(
-            """{"id":"chat","updatedAt":"2026-12-07T00:00:00Z","draft":{"localId":"first","toolCallId":"tool1","fields":{}}}""",
-        )
-        val restored = legacy.withConfirmation(first)
-        assertNull(restored.legacyDraft)
+        val restored = LedgerAssistantConversation("chat", "2026-12-07T00:00:00Z").withConfirmation(first)
         assertEquals(first, restored.draft)
         val cancelled = restored.withConfirmation(first.copy(cancelled = true, supersededByInput = true)).withConfirmation(null)
         assertNull(cancelled.draft)
@@ -31,22 +95,6 @@ class LedgerAssistantConfirmationTest {
         val reopened = Json.decodeFromString<LedgerAssistantConversation>(Json.encodeToString(installed))
         assertEquals(second, reopened.draft)
         assertTrue(reopened.messages.first().confirmation?.expired == true)
-    }
-
-    @Test
-    fun legacyRestoreReplacesOnlyTheStatusThatBelongsToTheDraft() {
-        val fields = JsonObject(emptyMap())
-        val legacy = Json.decodeFromString<LedgerAssistantConversation>(
-            """{"id":"chat","updatedAt":"2026-12-07T00:00:00Z","draft":{"localId":"current","toolCallId":"tool","fields":{},"cancelled":true}}""",
-        )
-        val prior = LedgerAssistantMessage(result = LedgerAssistantToolResult("cancelled_transaction", fields))
-        val trace = LedgerAssistantMessage(toolTrace = LedgerAssistantToolTrace(
-            "run_script", fields, LedgerAssistantToolStatus.CANCELLED, draftId = "current",
-        ))
-        val restored = legacy.copy(messages = listOf(prior, trace, prior)).restoreLegacyConfirmation()
-        assertEquals(2, restored.messages.size)
-        assertEquals(prior, restored.messages.first())
-        assertTrue(restored.messages.last().confirmation?.cancelled == true)
     }
 
     @Test

@@ -235,16 +235,16 @@ class DemoFinanceRepository : FinanceRepository {
     private var nextCategoryNumber = 1
     private var nextRelationNumber = 1
 
-    override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?, projectionVersion: Long?, limit: Int): CashPage {
-        if (listOfNotNull(filters.amountMin, filters.amountMax).any { !isExactDecimalString(it) }) {
-            throw demoFailure("invalid_filter", 400)
-        }
+    override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?, projectionVersion: Long?, limit: Int, expectedSnapshot: String?): CashPage {
+        if (filters.importReceiptId != null) throw demoFailure("invalid_filter", 400)
+        fun bound(input: String) = filterAmountText(input) ?: throw demoFailure("invalid_filter", 400)
+        val normalized = filters.copy(amountMin = filters.amountMin?.let(::bound), amountMax = filters.amountMax?.let(::bound))
         val filtered = records.filter { transferRoot(it.id) == it.id }.filter { row ->
             val view = projection(row)
             if (filters.importTransactionIds != null && projectionMembers(row.id).none { it in filters.importTransactionIds }) return@filter false
             val displayedAmount = view.amount
             val amountVisible = !filters.hideZeroAmount || displayedAmount == null || compareDemoDecimals(displayedAmount, "0") != 0
-            amountVisible && projectionMembers(row.id).any { recordMatches(effectiveRecord(findRecord(it)), filters) }
+            amountVisible && projectionMembers(row.id).any { recordMatches(effectiveRecord(findRecord(it)), normalized) }
         }.sortedWith(compareByDescending<CashRecord> { it.occurredAt }.thenByDescending { it.id })
         if (projectionVersion != null && projectionVersion != this.projectionVersion) {
             throw demoFailure("read_snapshot_changed", 409)

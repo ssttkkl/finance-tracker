@@ -61,9 +61,6 @@ class ClientCashMaintenanceOperations(
     private val transport: ClientCashWorkspaceTransport,
     private val encodeComponent: (String) -> String,
 ) {
-    constructor(session: ClientSessionOperations) :
-        this(session, session::component)
-
     private suspend inline fun <reified T> request(
         workspace: String?, method: String, path: String, body: JsonObject? = null,
         write: Boolean = false, mutates: Boolean = false,
@@ -78,7 +75,7 @@ class ClientCashMaintenanceOperations(
         request(workspace, "GET", "/api/v1/cash-mutations/plans/${encodeComponent(id)}")
 
     suspend fun resolve(workspace: String?, planId: String, key: String): CashMutationResolveDto {
-        if (!com.finance.tracker.business.domain.isCashWriteSetKey(key) || planId.isBlank()) invalidMaintenanceInput()
+        if (!com.finance.tracker.business.domain.isCashOperationKey(key) || planId.isBlank()) invalidMaintenanceInput()
         val resolved = request<CashMutationResolveDto>(workspace, "POST", "/api/v1/cash-mutations/resolve", buildJsonObject {
             put("plan_id", planId)
             put("idempotency_key", key)

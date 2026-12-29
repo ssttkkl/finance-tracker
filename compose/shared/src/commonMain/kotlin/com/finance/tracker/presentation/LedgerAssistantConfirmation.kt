@@ -1,5 +1,6 @@
 package com.finance.tracker.presentation
 
+import com.finance.tracker.domain.AssistantWriteState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -42,10 +43,10 @@ import com.finance.tracker.core.PlatformControlAccessibility
 import com.finance.tracker.core.WindowSizeClass
 import com.finance.tracker.core.localMinuteForInstant
 import com.finance.tracker.core.getLocalTimeZoneId
-import com.finance.tracker.data.LedgerAssistantDraft
-import com.finance.tracker.data.assistantOrdinaryFields
-import com.finance.tracker.data.assistantTransferFields
-import com.finance.tracker.data.validateAssistantCounterpartyAccount
+import com.finance.tracker.domain.AssistantDraft
+import com.finance.tracker.domain.assistantOrdinaryFields
+import com.finance.tracker.domain.assistantTransferFields
+import com.finance.tracker.domain.validateAssistantCounterpartyAccount
 import com.finance.tracker.domain.Account
 import com.finance.tracker.domain.CashCategory
 import com.finance.tracker.domain.CashOrdinaryInput
@@ -65,7 +66,7 @@ private val recordTypes = listOf(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun AssistantDraftCard(
-    draft: LedgerAssistantDraft,
+    draft: AssistantDraft,
     accounts: List<Account>,
     categories: List<CashCategory>,
     options: LedgerOptions,
@@ -74,17 +75,27 @@ internal fun AssistantDraftCard(
     submitting: Boolean,
     canEdit: Boolean,
     canConfirm: Boolean,
-    onEdit: (JsonObject, () -> Boolean) -> Unit,
-    onConfirm: (JsonObject, () -> Boolean) -> Unit,
+    onEdit: (Map<String, String>, () -> Boolean) -> Unit,
+    onConfirm: (Map<String, String>, () -> Boolean) -> Unit,
     onCancel: (() -> Boolean) -> Unit,
     onRecover: (() -> Unit)?,
 ) {
-    val locked = busy || draft.cancelled || draft.expired || draft.command != null || !canEdit
+    val locked = busy || draft.cancelled || draft.expired || draft.writeState != AssistantWriteState.NOT_SUBMITTED || !canEdit
+    val prefix = if (canEdit) "assistant.draft" else "assistant.draft.${draft.localId}"
+    val confirmEnabled = !locked && canConfirm
+    val confirmTag = "$prefix.confirm"
+    val cancelTag = "$prefix.cancel"
+    PlatformControlAccessibility(confirmTag, ControlAccessibilityState.Button(confirmEnabled))
+    PlatformControlAccessibility(cancelTag, ControlAccessibilityState.Button(!locked))
     LedgerAssistantConfirmationSurface(
-        Modifier.fillMaxWidth().testTag("assistant.draft"),
-        data = remember(draft.localId) { draft.fields },
+        Modifier.fillMaxWidth().testTag(prefix),
+        data = remember(draft.localId) { JsonObject(draft.fields.mapValues { JsonPrimitive(it.value) }) },
         identity = draft.localId,
-        actions = mapOf("edit" to onEdit, "confirm" to onConfirm, "cancel" to { _, mounted -> onCancel(mounted) }),
+        actions = mapOf(
+            "edit" to { data, mounted -> onEdit(data.draftFields(), mounted) },
+            "confirm" to { data, mounted -> onConfirm(data.draftFields(), mounted) },
+            "cancel" to { _, mounted -> onCancel(mounted) },
+        ),
         enabled = !locked,
     ) { card ->
         val zone = draft.timeZoneId ?: getLocalTimeZoneId()
@@ -153,11 +164,11 @@ internal fun AssistantDraftCard(
             }), style = MaterialTheme.typography.titleMedium)
             val focus = remember { List(recordTypes.size) { FocusRequester() } }
             val right = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
-            Row(Modifier.fillMaxWidth().selectableGroup().testTag("assistant.draft.type-group"),
+            Row(Modifier.fillMaxWidth().selectableGroup().testTag("$prefix.type-group"),
                 horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
             ) {
                 recordTypes.forEachIndexed { index, (value, label) ->
-                    val tag = if (canEdit) "assistant.draft.type-$value" else "assistant.draft.type-$value.${draft.localId}"
+                    val tag = "$prefix.type-$value"
                     PlatformControlAccessibility(tag, ControlAccessibilityState.Radio(type == value, enabled = !locked))
                     TonalToggleButton(
                         checked = type == value,
@@ -191,7 +202,7 @@ internal fun AssistantDraftCard(
             }
             if (transfer) {
                 CashTransferCreationFields(transferInput, accounts, sizeClass, locked,
-                    transferError = visibleErrors["transfer"], assistantTimeZone = zone,
+                    transferError = visibleErrors["transfer"], assistantTimeZone = zone, semanticPrefix = prefix,
                 ) {
                     edit(mapOf(
                         "from_account_id" to it.fromAccountId, "to_account_id" to it.toAccountId,
@@ -201,7 +212,7 @@ internal fun AssistantDraftCard(
                 }
             } else {
                 CashRecordFieldInputs(
-                    values, ordinaryFields, accounts, categories, options, sizeClass, locked, "assistant.draft",
+                    values, ordinaryFields, accounts, categories, options, sizeClass, locked, prefix,
                     fieldErrors = visibleErrors, errorRevision = checkAttempt, creationTimeZone = zone,
                 ) { field, selected ->
                     val defaultCurrency = if (field == "account_id" && value("currency").isBlank()) {
@@ -211,27 +222,27 @@ internal fun AssistantDraftCard(
                 }
             }
             val stateText = when {
-                draft.command?.receipt != null -> "assistant_record_written"
+                draft.writeState == AssistantWriteState.SAVED -> "assistant_record_written"
                 submitting -> "assistant_record_submitting"
-                draft.command != null -> "assistant_save_unknown"
+                draft.writeState != AssistantWriteState.NOT_SUBMITTED -> "assistant_save_unknown"
                 !canEdit && !draft.cancelled && !draft.expired -> "assistant_read_only"
                 else -> null
             }
             stateText?.let {
-                Text(localizedText(it), Modifier.testTag("assistant.draft.status").semantics { liveRegion = LiveRegionMode.Polite },
+                Text(localizedText(it), Modifier.testTag("$prefix.status").semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = if (compact) Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End)
                 else Arrangement.spacedBy(8.dp)) {
                 val cancel: @Composable () -> Unit = {
-                    TextButton(onClick = { card.dispatch("cancel") }, enabled = !locked, modifier = Modifier.testTag("assistant.draft.cancel")) {
+                    TextButton(onClick = { card.dispatch("cancel") }, enabled = !locked, modifier = Modifier.testTag(cancelTag)) {
                         Text(localizedText("assistant_cancel"))
                     }
                 }
                 if (compact) cancel()
                 Button(onClick = {
                     if (validate().isEmpty()) card.dispatch("confirm", payload(confirm = true)) else checkAttempt++
-                }, enabled = !locked && canConfirm, modifier = Modifier.testTag("assistant.draft.confirm")) {
+                }, enabled = confirmEnabled, modifier = Modifier.testTag(confirmTag)) {
                     Text(localizedText(when {
                         draft.expired -> "assistant_record_expired"
                         draft.cancelled -> "assistant_cancelled"
@@ -245,4 +256,9 @@ internal fun AssistantDraftCard(
             }
         }
     }
+}
+
+private fun JsonObject.draftFields() = mapValues { (_, value) ->
+    require(value is JsonPrimitive && value.isString)
+    value.content
 }
