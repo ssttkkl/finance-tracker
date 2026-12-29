@@ -448,6 +448,16 @@ with tempfile.TemporaryDirectory() as temp:
         return dict(intent="maintain_relations",transaction_id=str(i),expected_revision=1,patch={},
                     relation_choices=[] if not choice else [dict(suggestion_id=choice, action=action, **extra)])
 
+    def relation_decision(relation, decision):
+        conn=http.client.HTTPConnection(server.hostname,server.port,timeout=10)
+        conn.request("POST",f"/api/v1/cash-relations/{relation}/decision",
+                     json.dumps({"decision":decision}),{"Authorization":"Bearer "+token,
+                     "Content-Type":"application/json","x-ft-workspace-id":workspace})
+        res=conn.getresponse()
+        result=json.loads(res.read())
+        conn.close()
+        return res.status,result
+
     def suggestions(i):
         view = preview(decide(i))
         assert not view["can_commit"]
@@ -924,18 +934,12 @@ with tempfile.TemporaryDirectory() as temp:
         if start in (1720,1750):
             relation=sql(f"SELECT id FROM transaction_relations WHERE secondary_transaction_id={start}")
             sql(f"UPDATE cash_relation_candidates SET validity='stale' WHERE candidate_transaction_id={last}")
-            conn=http.client.HTTPConnection(server.hostname,server.port,timeout=10)
-            conn.request("POST",f"/api/v1/cash-relations/{relation}/decision",
-                         json.dumps({"decision":"adopt" if start==1720 else "reject"}),{"Authorization":"Bearer "+token,
-                         "Content-Type":"application/json","x-ft-workspace-id":workspace})
-            res=conn.getresponse()
-            result=json.loads(res.read())
-            conn.close()
+            status,result=relation_decision(relation,"adopt" if start==1720 else "reject")
             if start==1750:
-                assert res.status==200 and result["state"]=="ignored",res.status
+                assert status==200 and result["state"]=="ignored",status
                 assert not suggestions(start)
                 continue
-            assert res.status==409 and "relation_candidate_stale" in str(result),res.status
+            assert status==409 and "relation_candidate_stale" in str(result),status
             sql("UPDATE cash_relation_candidates SET validity='valid' WHERE candidate_transaction_id=1722")
         preview(decide(start,key),409)
         preview(decide(start+1,key,candidate_id=values[start+2]),409)
@@ -1460,6 +1464,74 @@ with tempfile.TemporaryDirectory() as temp:
     save(preview(decide(right,undo["suggestion_id"],"remove")),"undo-bank-side")
     mirror("04", False, "平台收单", "confirmed", proof="mo-04-0")
     mirror("05", True, "茶馆05", "draft", count=2)
+
+    def mirror_options(party, bank_anchor):
+        row = sql(f"""SELECT CAST(r.primary_transaction_id AS TEXT) || ',' || CAST(r.secondary_transaction_id AS TEXT)
+            FROM transaction_relations r JOIN cash_transactions t ON t.id=r.primary_transaction_id
+            WHERE r.workspace_id='{workspace}' AND t.counterparty='{party}'
+                AND r.kind='payment_mirror' AND r.active AND r.state='draft'""")
+        platform,bank=row.split(",")
+        anchor,other=(bank,platform) if bank_anchor else (platform,bank)
+        choice,=suggestions(anchor)
+        candidates=choice["candidates"]
+        assert len(candidates)==2, (party, len(candidates))
+        def target(c):
+            return next(m["transaction_id"] for m in c["member_refs"] if m["transaction_id"]!=anchor)
+        assert target(candidates[0])==other and target(candidates[1])!=other
+        key=choice["suggestion_id"]
+        preview(decide(anchor,key),409)
+        preview(decide(other,key,candidate_id=candidates[0]["candidate_id"]),409)
+        extra=target(candidates[1])
+        def component(i):
+            return sql(f"SELECT id FROM cash_transaction_components WHERE workspace_id='{workspace}' AND cash_transaction_id={i}")
+        for a,b in ((anchor,extra),(extra,anchor)):
+            preview(proposal(int(a),int(b),"payment_mirror",anchor_component_id=component(a),target_component_id=component(b)),422)
+            assert b not in ids(search(a,kind="payment_mirror"))
+        return anchor,key,candidates[1]["candidate_id"],extra
+
+    anchor,key,candidate,chosen=mirror_options("茶馆05",True)
+    result=preview(decide(anchor,key,candidate_id=candidate))
+    saved=save(result,"mirror-replace")
+    assert save(result,"mirror-replace")==saved
+    assert sql(f"SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id IN ({anchor},{chosen})")=="1"
+    dates=("--timezone","Asia/Shanghai","--date-from","2026-09-05","--date-to","2026-09-05","--json")
+    page=cli("cash","list","--start-index","0",*dates)["page"]
+    assert sorted(i["amount"] for i in page["items"])==["-28","-28"]
+
+    import_rows("single-platform", [
+        "2026-09-22 10:00:00,商户消费,茶馆22,茶水,支出,28,建设银行储蓄卡(5678),已支付,tea22,order22,"
+    ],account)
+    cards=Path(temp)/"two-banks.csv"
+    cards.write_text("卡号：6222020012345678\n"+bank_header.rstrip()+",交易流水号\n"+
+        "".join(f"{i},消费,人民币,钞,20260922,-28,{200-i*28},消费,茶馆22,bank22-{i}\n" for i in (1,2)))
+    assert cli("import","run",str(cards),"--account-id",account)["confirm"]["inserted"]==2
+    anchor,key,_,_=mirror_options("茶馆22",False)
+    relation=sql(f"SELECT id FROM transaction_relations WHERE workspace_id='{workspace}' AND primary_transaction_id={anchor}")
+    assert relation_decision(relation,"adopt")[0]==409
+    status,result=relation_decision(relation,"reject")
+    assert status==200 and result["state"]=="ignored",status
+    assert not suggestions(anchor)
+    assert sql(f"""SELECT count(DISTINCT entry_id) FROM cash_entry_members m JOIN cash_transactions t
+        ON t.workspace_id=m.workspace_id AND t.id=m.transaction_id
+        WHERE t.workspace_id='{workspace}' AND t.counterparty='茶馆22'""")=="3"
+
+    for day,action,state in (("23","accept","confirmed"),("24","ignore","ignored")):
+        import_rows("payment-"+day,[
+            f"2026-09-{day} 11:00:0{i},商户消费,茶馆{day},茶水,支出,28,建设银行储蓄卡(5678),已支付,explicit-{day}-{i},exp-{day}-{i},"
+            for i in range(2)],account)
+        bank=Path(temp)/f"explicit-{day}.csv"
+        bank.write_text("卡号：6222020012345678\n"+bank_header+
+            f"1,消费,人民币,钞,202609{day},-28,200,消费,茶馆{day}\n")
+        plan=cli("import","preview",str(bank),"--account-id",account)
+        link,=plan["items"][0]["relations"]
+        assert link["action"]=="defer"
+        selected=cli("import","preview","--batch-id",plan["batch_id"],"--decide",link["suggestion_id"]+"="+action)
+        cli("import","confirm",selected["batch_id"])
+        assert sql(f"""SELECT count(*) FROM transaction_relations r
+            JOIN cash_transactions t ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id
+            JOIN cash_relation_candidates c ON c.workspace_id=r.workspace_id AND c.relation_id=r.id
+            WHERE r.workspace_id='{workspace}' AND t.counterparty='茶馆{day}' AND r.state='{state}'
+                AND r.kind='payment_mirror' AND c.validity='stale'""")=="2"
 
     def mirrored_return(day, label, amount, expected, *, defer=False):
         path = Path(temp) / f"return-{day}-{label}.csv"

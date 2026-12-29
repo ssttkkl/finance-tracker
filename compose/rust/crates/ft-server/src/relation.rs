@@ -626,6 +626,12 @@ enum RefundEvent {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+enum Fixed {
+    Primary,
+    Secondary,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(crate) struct Proposal {
     pub event: i64,
     refund_event: Option<RefundEvent>,
@@ -635,6 +641,8 @@ pub(crate) struct Proposal {
     pub secondary: Endpoint,
     roles: (String, String),
     proof: Option<Proof>,
+    fixed: Fixed,
+    alternatives: Vec<Endpoint>,
 }
 
 impl Proposal {
@@ -709,6 +717,8 @@ impl Proposal {
             secondary: secondary.into(),
             roles,
             proof: None,
+            fixed: Fixed::Primary,
+            alternatives: Vec::new(),
         }
     }
 }
@@ -936,7 +946,10 @@ pub(crate) async fn commit(
     let mut created = Vec::with_capacity(actual.pairs.len() + 2 * active_joints.len());
     let mut targets = Vec::with_capacity(decisions.len());
     let bind = |mut proposal: Proposal| -> FtResult<Proposal> {
-        for end in [&mut proposal.primary, &mut proposal.secondary] {
+        for end in [&mut proposal.primary, &mut proposal.secondary]
+            .into_iter()
+            .chain(&mut proposal.alternatives)
+        {
             if end.transaction < 0 {
                 (end.transaction, end.component) = *bindings
                     .get(&end.transaction)
@@ -946,8 +959,17 @@ pub(crate) async fn commit(
         Ok(proposal)
     };
     for (index, proposal) in actual.pairs.into_iter().enumerate() {
-        let proposal = bind(proposal)?;
+        let mut proposal = bind(proposal)?;
         let decision = decisions.get(&index).copied();
+        // 导入时的明确决定只涉及预览列出的两端。只有延后处理才需要保存备选。
+        if matches!(
+            decision,
+            Some(Decision::Explicit(
+                ImportRelationAction::Accept | ImportRelationAction::Ignore
+            ))
+        ) {
+            proposal.alternatives.clear();
+        }
         if matches!(decision, Some(Decision::Automatic)) && !proposal.verified() {
             return Err(FtError::conflict("plan_changed"));
         }
@@ -1066,8 +1088,14 @@ async fn persist_relation(
         secondary,
         roles: (primary_role, secondary_role),
         proof,
+        fixed,
+        alternatives,
         ..
     } = proposal;
+    let anchor = match fixed {
+        Fixed::Primary => &primary,
+        Fixed::Secondary => &secondary,
+    };
     let amount = if kind == "refund_offset" {
         secondary.amount.clone()
     } else {
@@ -1083,7 +1111,7 @@ async fn persist_relation(
     let now = LedgerTime::now();
     let relation_id = match tx {
         WorkspaceTx::Sqlite(conn) => sqlx::query_scalar::<_, i64>(
-            "INSERT INTO transaction_relations (workspace_id, kind, primary_transaction_id, secondary_transaction_id, anchor_transaction_id, primary_component_id, secondary_component_id, anchor_component_id, primary_role, secondary_role, applied_amount, created_by, created_at, state, active, evidence, row_revision, decision_source) VALUES (?1, ?2, ?3, ?4, ?3, ?5, ?6, ?5, ?7, ?8, ?9, 'matcher', ?10, 'draft', 1, ?11, 1, 'rule') RETURNING id",
+            "INSERT INTO transaction_relations (workspace_id, kind, primary_transaction_id, secondary_transaction_id, anchor_transaction_id, primary_component_id, secondary_component_id, anchor_component_id, primary_role, secondary_role, applied_amount, created_by, created_at, state, active, evidence, row_revision, decision_source) VALUES (?1, ?2, ?3, ?4, ?12, ?5, ?6, ?13, ?7, ?8, ?9, 'matcher', ?10, 'draft', 1, ?11, 1, 'rule') RETURNING id",
         )
         .bind(workspace)
         .bind(kind)
@@ -1096,11 +1124,13 @@ async fn persist_relation(
         .bind(&amount)
         .bind(now.sqlite_text())
         .bind(&evidence)
+        .bind(anchor.transaction)
+        .bind(anchor.component)
         .fetch_one(&mut **conn)
         .await
         .map_err(storage)?,
         WorkspaceTx::Postgres(conn) => sqlx::query_scalar::<_, i64>(
-            "INSERT INTO transaction_relations (workspace_id, kind, primary_transaction_id, secondary_transaction_id, anchor_transaction_id, primary_component_id, secondary_component_id, anchor_component_id, primary_role, secondary_role, applied_amount, created_by, created_at, state, active, evidence, row_revision, decision_source) VALUES ($1, $2, $3, $4, $3, $5, $6, $5, $7, $8, $9::numeric, 'matcher', $10::timestamptz, 'draft', true, $11::json, 1, 'rule') RETURNING id::bigint",
+            "INSERT INTO transaction_relations (workspace_id, kind, primary_transaction_id, secondary_transaction_id, anchor_transaction_id, primary_component_id, secondary_component_id, anchor_component_id, primary_role, secondary_role, applied_amount, created_by, created_at, state, active, evidence, row_revision, decision_source) VALUES ($1, $2, $3, $4, $12, $5, $6, $13, $7, $8, $9::numeric, 'matcher', $10::timestamptz, 'draft', true, $11::json, 1, 'rule') RETURNING id::bigint",
         )
         .bind(workspace)
         .bind(kind)
@@ -1113,11 +1143,13 @@ async fn persist_relation(
         .bind(&amount)
         .bind(now.sqlite_text())
         .bind(&evidence)
+        .bind(anchor.transaction)
+        .bind(anchor.component)
         .fetch_one(&mut **conn)
         .await
         .map_err(storage)?,
     };
-    for side in [primary, secondary] {
+    for side in [primary, secondary].into_iter().chain(alternatives) {
         match tx {
             WorkspaceTx::Sqlite(conn) => {
                 sqlx::query("INSERT INTO cash_relation_candidates (workspace_id, relation_id, candidate_transaction_id, candidate_component_id, expected_row_revision, evidence, validity) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'valid')")

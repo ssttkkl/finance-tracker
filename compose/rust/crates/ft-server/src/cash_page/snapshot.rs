@@ -56,7 +56,7 @@ pub(super) struct Snapshot {
     pub components: Map<i64, Component>,
     pub edges: Map<i128, Edge>,
     pub pending: Map<i64, (i64, Option<i64>)>,
-    pub grouped: Set<(Kind, i64, i64)>,
+    pub grouped: Set<(Kind, i64, i64, i64)>,
     pub funding: Map<i64, Funding>,
 }
 
@@ -377,21 +377,30 @@ impl Snapshot {
             Option<String>,
             Option<String>,
             String,
+            Id,
+            Id,
         );
-        for (grouped,id,kind,state,primary,secondary,from,to,a,b,value) in rows!(tx,w,Relation,
-            "SELECT (decision_group_id IS NOT NULL OR (state='draft' AND EXISTS (
-                 SELECT 1 FROM cash_relation_candidates c WHERE c.workspace_id=r.workspace_id AND c.relation_id=r.id
-                 AND NOT COALESCE((c.candidate_transaction_id=r.primary_transaction_id AND c.candidate_component_id=r.primary_component_id)
-                           OR (c.candidate_transaction_id=r.secondary_transaction_id AND c.candidate_component_id=r.secondary_component_id),false)
-             ))),CAST(id AS BIGINT),kind,state,CAST(primary_transaction_id AS BIGINT),CAST(secondary_transaction_id AS BIGINT),
-             CAST(primary_component_id AS BIGINT),CAST(secondary_component_id AS BIGINT),primary_role,secondary_role,CAST(applied_amount AS TEXT)
-             FROM transaction_relations r WHERE workspace_id=$1 AND active AND state IN ('confirmed','draft')
-             AND (CAST($2 AS TEXT) IS NULL OR primary_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2)
-              OR secondary_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2))",entry){
+        for (grouped,id,kind,state,primary,secondary,from,to,a,b,value,anchor,extra) in rows!(tx,w,Relation,
+            "SELECT (r.decision_group_id IS NOT NULL OR c.id IS NOT NULL),CAST(r.id AS BIGINT),r.kind,r.state,
+             CAST(r.primary_transaction_id AS BIGINT),CAST(r.secondary_transaction_id AS BIGINT),
+             CAST(r.primary_component_id AS BIGINT),CAST(r.secondary_component_id AS BIGINT),r.primary_role,r.secondary_role,
+             CAST(r.applied_amount AS TEXT),CAST(r.anchor_component_id AS BIGINT),
+             CASE WHEN c.validity='valid' THEN CAST(c.candidate_component_id AS BIGINT) END
+             FROM transaction_relations r LEFT JOIN cash_relation_candidates c
+               ON r.state='draft' AND r.secondary_transaction_id IS NOT NULL
+               AND c.workspace_id=r.workspace_id AND c.relation_id=r.id
+               AND NOT COALESCE((c.candidate_transaction_id=r.primary_transaction_id AND c.candidate_component_id=r.primary_component_id)
+                   OR (c.candidate_transaction_id=r.secondary_transaction_id AND c.candidate_component_id=r.secondary_component_id),false)
+             WHERE r.workspace_id=$1 AND r.active AND r.state IN ('confirmed','draft')
+             AND (CAST($2 AS TEXT) IS NULL OR r.primary_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2)
+              OR r.secondary_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2))",entry){
             if state=="draft"{
                 self.pending.insert(id,(primary,secondary));
-                if let (true,Some(x),Some(y))=(grouped,from,to) {
-                    self.grouped.insert((kind.parse()?, x.min(y), x.max(y)));
+                if grouped {
+                    // 原推荐和额外备选都受所在建议保护。确认时只解除本次选中的建议。
+                    for (x,y) in [from.zip(to), anchor.zip(extra)].into_iter().flatten() {
+                        self.grouped.insert((kind.parse()?, x.min(y), x.max(y), id));
+                    }
                 }
                 self.mark(primary,"relation_pending".into());
                 if let Some(other)=secondary{self.mark(other,"relation_pending".into());}
@@ -418,7 +427,11 @@ impl Snapshot {
         Ok(())
     }
     pub(super) fn requires_group(&self, kind: Kind, from: i64, to: i64) -> bool {
-        self.grouped.contains(&(kind, from.min(to), from.max(to)))
+        let key = |relation| (kind, from.min(to), from.max(to), relation);
+        self.grouped
+            .range(key(i64::MIN)..=key(i64::MAX))
+            .next()
+            .is_some()
     }
 
     fn mark(&mut self, id: i64, code: String) {

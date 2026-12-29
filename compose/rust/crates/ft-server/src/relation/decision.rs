@@ -85,7 +85,8 @@ pub(super) async fn apply(
              WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",
             &[w, &relation.to_string()],
         ).await?;
-        if changed != 2 {
+        // 确认只允许已选中的两端。拒绝会结束整组建议，包括其他有效备选。
+        if changed < 2 || (target == "confirmed" && changed != 2) {
             return Err(stale());
         }
     }

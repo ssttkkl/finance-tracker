@@ -1,5 +1,5 @@
 //! 银行与支付平台记录同一笔消费。先检查同日候选是否唯一，再比较商户和交易编号。
-use super::{graph, Index, Key, Kind, Proof, Proposal, Side};
+use super::{graph, Fixed, Index, Key, Kind, Proof, Proposal, Side};
 use ft_core::FtResult;
 use ft_import::identity::valid_provider_id;
 use std::collections::BTreeMap;
@@ -83,7 +83,7 @@ pub(super) fn suggest(
                 // 只用稳定来源标识排列建议，不能用它确定自动合并。
                 rows.sort_unstable_by_key(|row| (!touched(row), row.occurred, &row.record_id));
             }
-            for (platform, bank) in platforms.into_iter().zip(banks) {
+            for (&platform, &bank) in platforms.iter().zip(&banks) {
                 if !touched(platform) && !touched(bank) {
                     continue;
                 }
@@ -92,8 +92,16 @@ pub(super) fn suggest(
                     continue;
                 };
                 let mut pair = Proposal::new("payment_mirror", platform, bank, edge.roles);
-                if refunds.unique(platform) && refunds.unique(bank) {
-                    pair.proof = proof(platform, bank);
+                match (platforms.as_slice(), banks.as_slice()) {
+                    ([_], [_]) if refunds.unique(platform) && refunds.unique(bank) => {
+                        pair.proof = proof(platform, bank);
+                    }
+                    ([_], [_, rest @ ..]) => pair.alternatives = alternatives(platform, rest),
+                    ([_, rest @ ..], [_]) => {
+                        pair.fixed = Fixed::Secondary;
+                        pair.alternatives = alternatives(bank, rest);
+                    }
+                    _ => {}
                 }
                 if pair.verified() {
                     pair.projection()?;
@@ -109,4 +117,13 @@ pub(super) fn suggest(
         }
     }
     Ok(result)
+}
+
+fn alternatives(fixed: &Side, others: &[&Side]) -> Vec<super::Endpoint> {
+    others
+        .iter()
+        .copied()
+        .filter(|other| graph::propose(Kind::PaymentMirror, &fixed.part, &other.part).is_ok())
+        .map(Into::into)
+        .collect()
 }
