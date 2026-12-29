@@ -20,9 +20,9 @@ Rust 创建普通账户时要求提供币种列表，按原顺序保存。[Rust 
 | F-08 投资持仓 | 按投资账户筛选持仓 |
 | F-09 投资流水 | 按投资账户筛选事件 |
 
-[账户列表](../../compose/rust/crates/ft-server/src/cash_page/catalog.rs)按用途返回当前工作区的账户。收支和导入使用现金、贷款和借出账户，保留币种。投资使用证券和加密资产账户。两类列表都按账户 ID 排序并保留停用账户供历史查询。
+[账户列表](../../rust/crates/ft-server/src/cash_page/catalog.rs)按用途返回当前工作区的账户。收支和导入使用现金、贷款和借出账户，保留币种。投资使用证券和加密资产账户。两类列表都按账户 ID 排序并保留停用账户供历史查询。
 
-未指定用途时，[账户模块](../../compose/rust/crates/ft-server/src/account.rs)为列表和单项返回相同的账户字段。列表按 ID 升序取前 1000 个账户，指定 `active=true` 时在这些账户中筛选启用项。币种可以为空，存储结构错误时返回读取错误。
+未指定用途时，[账户模块](../../rust/crates/ft-server/src/account.rs)为列表和单项返回相同的账户字段。列表按 ID 升序取前 1000 个账户，指定 `active=true` 时在这些账户中筛选启用项。币种可以为空，存储结构错误时返回读取错误。
 
 账户新建、币种补齐与取消恢复的具体路径和验证缺口见 [导入模块](../import/feature-map.md)。账户别名、生命周期、多币种和分币种余额以 [账户规格](../../openspec/specs/accounts/multi-currency-accounts/spec.md) 为准，不据后端能力认定存在独立客户端管理入口。
 

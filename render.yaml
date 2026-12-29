@@ -2,8 +2,8 @@ services:
   - type: web
     name: finance-tracker-api
     runtime: docker
-    dockerfilePath: ./compose/rust/Dockerfile
-    dockerContext: ./compose/rust
+    dockerfilePath: ./rust/Dockerfile
+    dockerContext: ./rust
     healthCheckPath: /healthz
     envVars:
       - key: PORT
@@ -37,9 +37,8 @@ services:
   - type: web
     name: finance-tracker-web
     runtime: static
-    rootDir: compose
-    buildCommand: ./build-wasm-web.sh
-    staticPublishPath: webApp/build/dist/wasmJs/productionExecutable
+    buildCommand: ./compose/build-wasm-web.sh
+    staticPublishPath: compose/webApp/build/dist/wasmJs/productionExecutable
     headers:
       - path: /*
         name: Cross-Origin-Opener-Policy

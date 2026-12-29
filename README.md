@@ -2,11 +2,23 @@
 
 多账户、多币种个人财务工具：把消费、储蓄与投资放进同一套可审计账本，并提供投资组合估值与周期表现。
 
-Rust 服务端 `ft-server` 和命令行工具 `ft-cli` 位于 [compose/rust](compose/rust/)。Compose Multiplatform 为 Web、Android 和 iOS 提供界面。服务端保存账本，负责权限、来源、金额、关系、审计与收支汇总。各端接入范围见[功能地图](docs/feature-map.md)。
+Rust 服务端 `ft-server` 和命令行工具 `ft-cli` 位于 [rust](rust/)。Compose Multiplatform 为 Web、Android 和 iOS 提供界面。服务端保存账本，负责权限、来源、金额、关系、审计与收支汇总。各端接入范围见[功能地图](docs/feature-map.md)。
+
+## 仓库目录
+
+| 任务 | 入口 |
+|---|---|
+| 构建服务端与 CLI，查看数据库结构 | [Rust 工作区](rust/)、[数据库脚本](rust/schema/) |
+| 开发 Web、Android 和 iOS | [Compose 工程](compose/)、[工程测试](compose/tests/) |
+| 运行浏览器测试，查看历史验收材料 | [Web QA](qa/web/)、[演示截图](qa/evidence/) |
+| 部署 API 与 Web | [Rust 镜像](rust/Dockerfile)、[Web 镜像与代理](deploy/)、[本地服务](compose.yaml)、[Render](render.yaml) |
+| 维护仓库级脚本和设计稿 | [脚本](scripts/)、[设计工具](scripts/pen/) |
+
+Gradle 编译前会用 [合同生成器](rust/scripts/gen-identity.py) 检查客户端代码。请在同一份检出目录中保留 `rust/` 和 `compose/`。
 
 ## 运行边界
 
-服务端从 `FT_DATABASE_URL` 读取唯一的数据库地址。SQLite 使用文件和 WAL，PostgreSQL 连接使用 UTC 会话。空库初始化为版本 8。已有库按 [Rust 启动规则](compose/rust/crates/ft-store/src/migrate.rs)校验。仅 Render 的 PostgreSQL 可从 Rust 版本 7 自动升级。首次从 Kotlin 切换时使用独立空库，保留原库。
+服务端从 `FT_DATABASE_URL` 读取唯一的数据库地址。SQLite 使用文件和 WAL，PostgreSQL 连接使用 UTC 会话。空库初始化为版本 8。已有库按 [Rust 启动规则](rust/crates/ft-store/src/migrate.rs)校验。仅 Render 的 PostgreSQL 可从 Rust 版本 7 自动升级。首次从 Kotlin 切换时使用独立空库，保留原库。
 
 ## 环境准备
 
@@ -17,7 +29,7 @@ Rust 服务端 `ft-server` 和命令行工具 `ft-cli` 位于 [compose/rust](com
 从仓库根目录执行以下命令，使用仓库外的临时 SQLite 库。首次安装 PDFium 需要联网。要保留测试数据，请记下输出的目录。
 
 ```bash
-cd compose/rust
+cd rust
 cargo build --locked -p ft-server -p ft-cli
 scripts/install-pdfium.sh target/debug
 data_dir="$(mktemp -d)"
@@ -33,18 +45,18 @@ FT_BIND=127.0.0.1:18240 ./target/debug/ft-server
 curl -fsS http://127.0.0.1:18240/healthz
 curl -fsS http://127.0.0.1:18240/readyz
 export FT_SERVER_URL=http://127.0.0.1:18240
-./compose/rust/target/debug/ft-cli --help
+./rust/target/debug/ft-cli --help
 ```
 
 改用 PostgreSQL 时，将上面的 `FT_DATABASE_URL` 换成专用空库连接串，例如 `postgresql://localhost/finance_tracker`。不要把凭据写入仓库。
 
 ### 部署限制
 
-[Render 配置](render.yaml)引用 [Rust 镜像](compose/rust/Dockerfile)。已有服务的构建目录、启动参数、数据库和切换检查见 [Render 部署](compose/README.md#render-部署)。[导入暂存](compose/README.md#导入账单)可显式选择本地内存或 R2。内存模式重启后需重新上传。Rust 的 R2 读写和重启恢复已用本地模拟服务验证，真实存储桶和生产环境尚未联调。
+[Render 配置](render.yaml)引用 [Rust 镜像](rust/Dockerfile)。已有服务的构建目录、启动参数、数据库和切换检查见 [Render 部署](compose/README.md#render-部署)。[导入暂存](compose/README.md#导入账单)可显式选择本地内存或 R2。内存模式重启后需重新上传。Rust 的 R2 读写和重启恢复已用本地模拟服务验证，真实存储桶和生产环境尚未联调。
 
 本机 Docker + PostgreSQL 部署使用根目录 `compose.yaml`，通过 Caddy 内部 CA 从固定局域网 HTTPS 地址访问，数据和凭据留在仓库外；根证书安装、备份和回滚见[本地 Docker + PostgreSQL](docs/deployment/local-docker-postgres.md)。该部署不适用于公网。
 
-数据库连接由 [ft-store](compose/rust/crates/ft-store/src/lib.rs) 创建。PostgreSQL 支持 TLS。部署前用目标连接串验证证书与连接策略，不能沿用旧后端的验证结果。
+数据库连接由 [ft-store](rust/crates/ft-store/src/lib.rs) 创建。PostgreSQL 支持 TLS。部署前用目标连接串验证证书与连接策略，不能沿用旧后端的验证结果。
 
 ### 构建与预览客户端
 
@@ -56,11 +68,11 @@ python3 scripts/generate_ui_tokens.py
 (cd compose && ./gradlew :webApp:wasmJsBrowserDistribution --no-configuration-cache)
 (cd compose && ./gradlew :androidApp:assembleDebug --no-configuration-cache)
 (cd compose && ./gradlew :shared:iosSimulatorArm64Test :shared:linkDebugFrameworkIosSimulatorArm64 --no-configuration-cache)
-node compose/qa/web/scripts/start-compose-demo.mjs
-node compose/qa/web/scripts/start-compose-offline-demo.mjs
+node qa/web/scripts/start-compose-demo.mjs
+node qa/web/scripts/start-compose-offline-demo.mjs
 ```
 
-Compose Web 后端连接预览使用 `node compose/qa/web/scripts/start-compose-demo.mjs`；无 API 后端演示使用 `node compose/qa/web/scripts/start-compose-offline-demo.mjs`。Compose Web QA 工具位于 `compose/qa/web/`。Android/iOS 演示方式见 [`compose/README.md`](compose/README.md)，历史 UI 设计资料见 [`design/README.md`](design/README.md)。
+Compose Web 后端连接预览使用 `node qa/web/scripts/start-compose-demo.mjs`；无 API 后端演示使用 `node qa/web/scripts/start-compose-offline-demo.mjs`。Compose Web QA 工具位于 `qa/web/`。Android/iOS 演示方式见 [`compose/README.md`](compose/README.md)，历史 UI 设计资料见 [`design/README.md`](design/README.md)。
 
 本地 Compose 调试通过 `FT_API_PROXY_ORIGIN` 配置 API 代理；生产目标只接受 HTTPS。具体 target 和运行参数见 [`compose/README.md`](compose/README.md)。
 
@@ -68,7 +80,7 @@ Rust 命令行程序名为 `ft-cli`。构建、会话、在线查询、现金导
 
 ## API 能力
 
-登录后使用 `Authorization: Bearer <session-token>`。工作区请求使用当前会话及对应工作区标识，服务端验证权限。下表列出常用路径，前缀为 `/api/v1`，具体路由见 [ft-server](compose/rust/crates/ft-server/src/main.rs)。
+登录后使用 `Authorization: Bearer <session-token>`。工作区请求使用当前会话及对应工作区标识，服务端验证权限。下表列出常用路径，前缀为 `/api/v1`，具体路由见 [ft-server](rust/crates/ft-server/src/main.rs)。
 
 | 操作 | 入口 |
 |---|---|
@@ -106,8 +118,8 @@ Rust 命令行程序名为 `ft-cli`。构建、会话、在线查询、现金导
 python3 scripts/generate_ui_tokens.py
 (cd compose && ./gradlew :shared:wasmJsTest --no-configuration-cache)
 (cd compose && ./gradlew :webApp:wasmJsBrowserDistribution --no-configuration-cache)
-(cd compose/rust && cargo test --workspace --locked)
-(cd compose/rust && scripts/verify/run-all.sh)
+(cd rust && cargo test --workspace --locked)
+(cd rust && scripts/verify/run-all.sh)
 git diff --check
 ```
 
@@ -117,9 +129,9 @@ Compose Android：
 (cd compose && ./gradlew :androidApp:assembleDebug --no-configuration-cache)
 ```
 
-Compose Web、Android、iOS 使用 `compose/` 下的 Compose Multiplatform 工程；浏览器自动化入口位于 `compose/qa/web/`。仓库没有根级 npm workspace。
+Compose Web、Android、iOS 使用 `compose/` 下的 Compose Multiplatform 工程；浏览器自动化入口位于 `qa/web/`。仓库没有根级 npm workspace。
 
-`run-all.sh` 默认只验证 SQLite。按 [Rust 验证说明](compose/rust/scripts/verify/README.md) 准备本机专用 PostgreSQL 控制库，设置 `FT_TEST_POSTGRES_URL` 后运行 `scripts/verify/run-all.sh --pg`，每组使用独立临时库。另跑 `cash-page.py` 等单项脚本时，将服务端 `FT_DATABASE_URL` 和测试进程 `FT_TEST_POSTGRES_URL` 指向同一个专用空库，库名以 `_test` 结尾。
+`run-all.sh` 默认只验证 SQLite。按 [Rust 验证说明](rust/scripts/verify/README.md) 准备本机专用 PostgreSQL 控制库，设置 `FT_TEST_POSTGRES_URL` 后运行 `scripts/verify/run-all.sh --pg`，每组使用独立临时库。另跑 `cash-page.py` 等单项脚本时，将服务端 `FT_DATABASE_URL` 和测试进程 `FT_TEST_POSTGRES_URL` 指向同一个专用空库，库名以 `_test` 结尾。
 
 不要把测试指向业务库或非 `_test` 库名。项目规则、变更记录和当前行为事实源见 [`AGENTS.md`](AGENTS.md)、[`openspec/project-context.md`](openspec/project-context.md) 和 [业务能力规格导航](openspec/specs/README.md)。
 

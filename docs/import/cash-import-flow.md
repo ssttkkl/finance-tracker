@@ -34,7 +34,7 @@ flowchart TD
 
 ## 2. 端与服务的分工
 
-[Compose 在线任务](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/OnlineImportWorkflow.kt)负责选文件、收集选择、分页展示和查询未确定的提交。[Rust 导入服务](../../compose/rust/crates/ft-server/src/import.rs)负责解析、来源识别、账户建议、去重、预览、确认和逐行结果。CLI 可按相同的动作分步操作，也可以用 `import run` 直接导入。
+[Compose 在线任务](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/OnlineImportWorkflow.kt)负责选文件、收集选择、分页展示和查询未确定的提交。[Rust 导入服务](../../rust/crates/ft-server/src/import.rs)负责解析、来源识别、账户建议、去重、预览、确认和逐行结果。CLI 可按相同的动作分步操作，也可以用 `import run` 直接导入。
 
 服务用隔离进程读取 PDF 和工作簿，PDFium 随包分发。默认暂存 30 分钟，支持内存和 R2。会话只暂存解析结果、逐行原文、摘要以及继续操作所需的选择和版本。上传文件和密码不落入暂存。部署限制见[运行配置](../../compose/README.md)。
 
@@ -56,7 +56,7 @@ CLI 只在有可靠建议时预选账户。多来源分别用 `--map` 指定，�
 
 ### 确认时的关联与一致性
 
-服务在工作区写事务内检查预览与账本版本，保存流水和支付组成，针对涉及的流水执行[关联匹配](../../compose/rust/crates/ft-server/src/relation.rs)。同笔支付、退款和转账分别校验来源、类型、方向、账户、金额及时间。普通收入不能作为转账的另一端，转账退回不能当作普通消费退款。相关写入、版本和收据一起提交，失败时不能只保留一部分。
+服务在工作区写事务内检查预览与账本版本，保存流水和支付组成，针对涉及的流水执行[关联匹配](../../rust/crates/ft-server/src/relation.rs)。同笔支付、退款和转账分别校验来源、类型、方向、账户、金额及时间。普通收入不能作为转账的另一端，转账退回不能当作普通消费退款。相关写入、版本和收据一起提交，失败时不能只保留一部分。
 
 <a id="api"></a>
 <a id="7-接口与数据如何衔接"></a>
@@ -94,7 +94,7 @@ CLI 向 `batches/{id}/files` 上传时，`filename` 使用带扩展名的固定�
 
 ### 6.1 存储边界与类型约定
 
-以下 14 张表覆盖导入直接维护的来源、流水、关系、公共属性、待处理项和结果。表中类型是业务与存储记法；准确 DDL、空值、默认值和约束分别以 [PostgreSQL 基线](../../compose/rust/schema/postgresql.sql)、[SQLite 基线](../../compose/rust/schema/sqlite.sql)及生成结构为准。
+以下 14 张表覆盖导入直接维护的来源、流水、关系、公共属性、待处理项和结果。表中类型是业务与存储记法；准确 DDL、空值、默认值和约束分别以 [PostgreSQL 基线](../../rust/schema/postgresql.sql)、[SQLite 基线](../../rust/schema/sqlite.sql)及生成结构为准。
 
 | 本章类型记法 | PostgreSQL／SQLite 实际表达 |
 |---|---|

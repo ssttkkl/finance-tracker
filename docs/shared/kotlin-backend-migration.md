@@ -1,7 +1,7 @@
 # Kotlin 后端迁移证据
 
 > **历史记录**：Kotlin 后端与 CLI 已在 `rust-server-migration` 变更中删除（`compose/backend/`、`compose/cli/`）。
-> 现在的服务端与命令行是 `compose/rust` 的 `ft-server` / `ft-cli`，运行与部署见 [compose/README.md](../../compose/README.md)。
+> 现在的服务端与命令行是 `rust` 的 `ft-server` / `ft-cli`，运行与部署见 [compose/README.md](../../compose/README.md)。
 > 本文只保留迁移期的证据与数量，不代表现行实现；文中指向已删路径的链接就是这段历史的原文。
 
 [返回产品总览](../feature-map.md) · [现行服务端运行与测试](../../compose/README.md) · [当前行为规格](../../openspec/specs/README.md)

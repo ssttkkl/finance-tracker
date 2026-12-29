@@ -20,15 +20,15 @@ Compose Web、Android、iOS 共用 `compose/shared/src/commonMain`，工程入�
 - [Android](../../compose/androidApp/src/main/kotlin/com/finance/tracker/MainActivity.kt)
 - [iOS](../../compose/iosApp/iosApp/ContentView.swift)
 
-页面路由和主要导航由 [路由解析](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/core/AppRouting.kt)、[主导航](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/AppNavigation.kt) 与 [页面分派](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/AppShell.kt) 决定。页面代码入口见各模块的实现证据，Web QA 位于 [浏览器测试目录](../../compose/qa/web/tests)。
+页面路由和主要导航由 [路由解析](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/core/AppRouting.kt)、[主导航](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/AppNavigation.kt) 与 [页面分派](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/AppShell.kt) 决定。页面代码入口见各模块的实现证据，Web QA 位于 [浏览器测试目录](../../qa/web/tests)。
 
 Web 初始 HTML 在应用脚本与 Wasm 加载期间显示居中应用 Logo 的呼吸动画，跟随浅深主题；系统启用减少动态效果时静止显示。Compose 首帧绘制后撤下启动层，交给现有字体、会话及业务加载态，不显示进度条或百分比。随包中文字体加载完成后，当前页面直接更新字体，保留已有输入和焦点。生僻字按需加载本站的回退字体。
 
 Wasm 启动前检测实际运行能力，缺少 WebAssembly、GC 或当前需要的异常处理时，显示升级提示、四种主流浏览器的最低版本及 iPhone/iPad 系统说明，不继续请求应用包；不按品牌或 User-Agent 拦截，也不把普通网络失败说成浏览器过旧。版本参考见 [官方兼容说明](https://kotlinlang.org/docs/wasm-configuration.html#browser-versions)。
 
-实现见 [初始页面](../../compose/webApp/src/webMain/resources/index.html)、[启动样式](../../compose/webApp/src/webMain/resources/styles.css)、[Wasm 能力检测](../../compose/webApp/src/wasmJsMain/resources/startup.js) 和 [Web 共用入口](../../compose/webApp/src/webMain/kotlin/com/finance/tracker/WebApp.kt)；[JS 开发目标](../../compose/webApp/src/jsMain/resources/startup.js)不额外要求 GC。Android、iOS 不经过此 HTML 层，保持原生启动路径。浏览器回归见 [初始加载及缺失特性](../../compose/qa/web/tests/compose-startup.node-test.mjs) 与 [实际分发启动](../../compose/qa/web/tests/compose-startup.e2e.ts)。
+实现见 [初始页面](../../compose/webApp/src/webMain/resources/index.html)、[启动样式](../../compose/webApp/src/webMain/resources/styles.css)、[Wasm 能力检测](../../compose/webApp/src/wasmJsMain/resources/startup.js) 和 [Web 共用入口](../../compose/webApp/src/webMain/kotlin/com/finance/tracker/WebApp.kt)；[JS 开发目标](../../compose/webApp/src/jsMain/resources/startup.js)不额外要求 GC。Android、iOS 不经过此 HTML 层，保持原生启动路径。浏览器回归见 [初始加载及缺失特性](../../qa/web/tests/compose-startup.node-test.mjs) 与 [实际分发启动](../../qa/web/tests/compose-startup.e2e.ts)。
 
-Wasm Web 启动与认证请求具备本地部署诊断，[Rust 服务端](../../compose/rust/crates/ft-server/src/diagnostics.rs)返回请求 ID，用同一编号关联访问日志和响应前的异常。配置后，API 与 Wasm Web 可将脱敏错误上报给 Sentry。页面覆盖见[功能地图总览](../feature-map.md)，排查步骤见 [Compose 部署说明](../../compose/README.md#部署后排查)。
+Wasm Web 启动与认证请求具备本地部署诊断，[Rust 服务端](../../rust/crates/ft-server/src/diagnostics.rs)返回请求 ID，用同一编号关联访问日志和响应前的异常。配置后，API 与 Wasm Web 可将脱敏错误上报给 Sentry。页面覆盖见[功能地图总览](../feature-map.md)，排查步骤见 [Compose 部署说明](../../compose/README.md#部署后排查)。
 
 ## 跨页面呈现
 
@@ -58,10 +58,10 @@ Web、Android 和 iOS 共用行为、文案、状态、语义和业务结果。�
 
 当前 Compose Web `1.12.1` 关闭详情弹层后无障碍树不恢复，关联 [CMP-10623](https://youtrack.jetbrains.com/issue/CMP-10623)。草稿保存按钮、公共备注空值决策的单选项与确认按钮，通过有限平台适配导出实际禁用和选中状态；适配复用 Material 控件状态，不改变原生控件或业务提交。其余控件未做全面语义修复，Web 返回与整体无障碍 QA 仍保留未通过状态，Native 设备体验另行验证。账本搜索框移到筛选控件时，Web 焦点桥在临时输入框销毁后保留 Canvas 接收后续键盘事件；不改变 Compose 当前逻辑焦点。当前修复与验证范围见 [浏览器回归任务](../../openspec/changes/archive/2026-11-05-fix-web-regression-gates/tasks.md)。
 
-浏览器用例见[登录与访问](../../compose/qa/web/tests/compose-access.e2e.ts)、[核心流程](../../compose/qa/web/tests/compose-core-ui-workflows.e2e.ts)、[在线环境](../../compose/qa/web/tests/compose-live-demo.e2e.ts)和[语言设置](../../compose/qa/web/tests/compose-locale.e2e.ts)。
+浏览器用例见[登录与访问](../../qa/web/tests/compose-access.e2e.ts)、[核心流程](../../qa/web/tests/compose-core-ui-workflows.e2e.ts)、[在线环境](../../qa/web/tests/compose-live-demo.e2e.ts)和[语言设置](../../qa/web/tests/compose-locale.e2e.ts)。
 
 历史浏览器结果不能替代各模块当前记录的待验收范围，也不能据此认定代码已部署。
 
-当前服务端使用 Rust。连接池由 [ft-store](../../compose/rust/crates/ft-store/src/lib.rs) 创建。旧版 [Kotlin 后端迁移证据](kotlin-backend-migration.md) 不代表 Rust 已验证 PostgreSQL 的全部连接参数。
+当前服务端使用 Rust。连接池由 [ft-store](../../rust/crates/ft-store/src/lib.rs) 创建。旧版 [Kotlin 后端迁移证据](kotlin-backend-migration.md) 不代表 Rust 已验证 PostgreSQL 的全部连接参数。
 
-Rust 启动时初始化空库并检查已有库版本。[启动迁移](../../compose/rust/crates/ft-store/src/migrate.rs)仅在 Render 的 PostgreSQL 上升级已登记的 Rust 版本。[双库启动测试](../../compose/rust/scripts/gate/test_startup.py)覆盖并发启动、失败回滚与版本拒绝。首次切换使用独立空库，线上切换和真实 R2 联调仍待执行，见 [Render 部署](../../compose/README.md#render-部署)。
+Rust 启动时初始化空库并检查已有库版本。[启动迁移](../../rust/crates/ft-store/src/migrate.rs)仅在 Render 的 PostgreSQL 上升级已登记的 Rust 版本。[双库启动测试](../../rust/scripts/gate/test_startup.py)覆盖并发启动、失败回滚与版本拒绝。首次切换使用独立空库，线上切换和真实 R2 联调仍待执行，见 [Render 部署](../../compose/README.md#render-部署)。

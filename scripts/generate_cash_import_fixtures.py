@@ -3,7 +3,7 @@
 This tool never reads original personal bills. PDF、CSV 与 XLSX 由纯 Python 生成
 （XLSX 用 zipfile + inlineStr 直接拼最小工作簿，不依赖 openpyxl 或已下线的 POI）。
 XLS（BIFF8 二进制）不在这里生成：Rust 侧 `ft-import` 的 xls 分支只读不写，
-需要 xls 回归时用 `compose/rust/crates/ft-import/tests/xlsx_fixture.rs` 的同一套表头
+需要 xls 回归时用 `rust/crates/ft-import/tests/xlsx_fixture.rs` 的同一套表头
 在 Rust 单测里构造，或由真实导出文件另行脱敏。
 """
 
@@ -198,7 +198,7 @@ def main():
             else:
                 raise SystemExit(
                     "xls（BIFF8）不在本脚本生成：Rust 侧 `ft-import` 只读 xls。"
-                    "需要 xls 回归时在 `compose/rust/crates/ft-import/tests/` 下按同一表头构造，"
+                    "需要 xls 回归时在 `rust/crates/ft-import/tests/` 下按同一表头构造，"
                     "或提供已脱敏的真实导出；xlsx 可直接用本脚本（--format xlsx）。"
                 )
         entries.append({"file": filename, "source": document["source"], "rows": len(document["rows"]), "sha256": hashlib.sha256(target.read_bytes()).hexdigest()})

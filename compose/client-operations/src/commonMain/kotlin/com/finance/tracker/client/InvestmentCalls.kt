@@ -1,4 +1,4 @@
-// 由 compose/rust/scripts/gen-identity.py 生成，请修改 ft-contracts/investment.json。
+// 由 rust/scripts/gen-identity.py 生成，请修改 ft-contracts/investment.json。
 package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.InvestmentEvidenceDto

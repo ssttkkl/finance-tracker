@@ -67,12 +67,12 @@ InvestmentImportService (application)   # post-015: no import_batches / raw_* ta
 
 | Layer | Location |
 |---|---|
-| Parser + map | `compose/rust/crates/ft-import/src/` （`csv_source` / `xlsx_source` / `tabular`） |
+| Parser + map | `rust/crates/ft-import/src/` （`csv_source` / `xlsx_source` / `tabular`） |
 | PDF helpers | 未移植：`POST /api/v1/cash-import/pdf/parse` 返回 422 `import_pdf_parser_unavailable` |
-| Import orchestration | `compose/rust/crates/ft-server/src/legacy_write.rs` 的 `investment_import` |
-| Projection | `compose/rust/crates/ft-server/src/finance.rs` 的 `investment_portfolio` |
-| Snapshot validation | `compose/rust/crates/ft-server/src/ledger.rs` |
-| HTTP wire | `compose/rust/crates/ft-server/src/main.rs`（`/api/v1/investment-import`、`/api/v1/investment-portfolio/*`） |
+| Import orchestration | `rust/crates/ft-server/src/legacy_write.rs` 的 `investment_import` |
+| Projection | `rust/crates/ft-server/src/finance.rs` 的 `investment_portfolio` |
+| Snapshot validation | `rust/crates/ft-server/src/ledger.rs` |
+| HTTP wire | `rust/crates/ft-server/src/main.rs`（`/api/v1/investment-import`、`/api/v1/investment-portfolio/*`） |
 | Spec | `openspec/changes/<name>` |
 
 **Event actions (009 baseline):** `swap` | `deposit` | `withdraw` | `dividend` | `checkin`  

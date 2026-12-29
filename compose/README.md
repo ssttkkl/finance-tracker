@@ -23,8 +23,8 @@ flowchart LR
 |---|---|
 | 分支与运行环境 | 确认 `main` 已包含目标提交，选择 Docker |
 | Root Directory | 留空，使用仓库根目录 |
-| Dockerfile Path | `./compose/rust/Dockerfile` |
-| Docker Build Context | `./compose/rust` |
+| Dockerfile Path | `./rust/Dockerfile` |
+| Docker Build Context | `./rust` |
 | Docker Command | 留空，由镜像入口执行 `ft-server`。清除旧的 Kotlin 启动命令及迁移命令 |
 | Health Check Path | `/healthz` |
 | 监听地址 | `FT_BIND=0.0.0.0:8080` 和 [`PORT=8080`](https://render.com/docs/web-services#port-binding) |
@@ -61,7 +61,7 @@ curl -fsS "${FT_API_ORIGIN}/readyz"
 
 ## Render Compose Web 部署
 
-在 Render 创建 Static Site 时，将 **Root Directory** 设为 `compose`，**Build Command** 设为 `./build-wasm-web.sh`，**Publish Directory** 设为 `webApp/build/dist/wasmJs/productionExecutable`。构建脚本会下载并校验 Azul Zulu JDK 21 GA 版本，再执行 Compose Web 的 Wasm 浏览器分发任务；下载的 JDK 缓存到 Render 提供的 `$XDG_CACHE_HOME`。
+Gradle 编译前会读取 `rust/` 中的合同和生成器。Render Static Site 的 **Root Directory** 留空，**Build Command** 设为 `./compose/build-wasm-web.sh`，**Publish Directory** 设为 `compose/webApp/build/dist/wasmJs/productionExecutable`。构建脚本会下载并校验 Azul Zulu JDK 21 GA 版本，再执行 Compose Web 的 Wasm 浏览器分发任务；下载的 JDK 缓存到 Render 提供的 `$XDG_CACHE_HOME`。
 
 在 Static Site 的 **Environment** 中设置 `FT_API_ORIGIN`，填写后端公开的 HTTPS 地址，例如 `https://finance-api.onrender.com`。共享模块通过 BuildKonfig 把它编译进客户端。不要填写 API 密钥或其他凭据。Web 部署脚本在变量未设置或留空时使用 `http://127.0.0.1:8000`，访问者的浏览器会请求自己设备上的服务。线上部署务必显式配置。
 
@@ -98,20 +98,20 @@ Wasm 通过 Rust 服务上传账单、生成预览和确认导入。客户端不
 在仓库根目录运行：
 
 ```sh
-node compose/qa/web/scripts/start-compose-demo.mjs
+node qa/web/scripts/start-compose-demo.mjs
 ```
 
 命令会构建 Wasm production distribution，并启动本地 SPA 预览，默认地址为 <http://127.0.0.1:5186/>；按 `Ctrl+C` 停止。预览服务器把同源 `/api/*` 请求转发到 Rust 后端，默认目标为 `http://127.0.0.1:18240`，因此需要 API 流程时请另行启动后端。可用 `FT_API_PROXY_ORIGIN=http://127.0.0.1:<端口>` 指向本机其他 API 端口，或用 `FT_COMPOSE_PREVIEW_PORT=<端口>` 更改 demo 端口。构建依赖需要镜像时，可通过 `FT_GRADLE_INIT_SCRIPT=/本机路径/gradle-mirror.init.gradle` 提供仓库外 Gradle init script。
 
-需要无需 API 服务器的 Compose 演示时，在仓库根目录运行 `node compose/qa/web/scripts/start-compose-offline-demo.mjs`。它通过构建环境变量 `FT_COMPOSE_DEMO_MODE=true` 和空的 `FT_API_ORIGIN` 生成共享模块的 `ComposeBuildConfig`，并启动不提供 API 代理的静态服务，默认地址为 <http://127.0.0.1:5186/>；正式 API 预览仍使用上面的 `node compose/qa/web/scripts/start-compose-demo.mjs` 命令。演示初始进入固定合成用户和工作区，收支、分类、投资、邀请和工作区数据均由进程内仓库提供，改动在进程结束后重置；导入流程提供内置合成账单。演示模式不会读取真实登录凭据或请求 API 服务器；字体等静态资源仍可从配置的 CDN 加载。Compose Web Playwright 与预览服务位于 `compose/qa/web/`，可在该目录运行 `npm ci`，再执行 `npx playwright install chromium` 安装浏览器，随后运行 `npm run test:node` 和 `npm run test:e2e`。Node 工具集合包含真实 DOM 的平台语义生命周期回归，也需要 Chromium；PR 检查执行该完整集合。已有 Chrome 时也可设置 `PLAYWRIGHT_CHROME_PATH` 指向浏览器可执行文件。注册、收支详情和月度汇总等在线用例会注册合成用户并写入账本。运行前请通过 `FT_API_PROXY_ORIGIN` 指向使用临时测试库的本机 Rust 服务。
+需要无需 API 服务器的 Compose 演示时，在仓库根目录运行 `node qa/web/scripts/start-compose-offline-demo.mjs`。它通过构建环境变量 `FT_COMPOSE_DEMO_MODE=true` 和空的 `FT_API_ORIGIN` 生成共享模块的 `ComposeBuildConfig`，并启动不提供 API 代理的静态服务，默认地址为 <http://127.0.0.1:5186/>；正式 API 预览仍使用上面的 `node qa/web/scripts/start-compose-demo.mjs` 命令。演示初始进入固定合成用户和工作区，收支、分类、投资、邀请和工作区数据均由进程内仓库提供，改动在进程结束后重置；导入流程提供内置合成账单。演示模式不会读取真实登录凭据或请求 API 服务器；字体等静态资源仍可从配置的 CDN 加载。Compose Web Playwright 与预览服务位于 `qa/web/`，可在该目录运行 `npm ci`，再执行 `npx playwright install chromium` 安装浏览器，随后运行 `npm run test:node` 和 `npm run test:e2e`。Node 工具集合包含真实 DOM 的平台语义生命周期回归，也需要 Chromium；PR 检查执行该完整集合。已有 Chrome 时也可设置 `PLAYWRIGHT_CHROME_PATH` 指向浏览器可执行文件。注册、收支详情和月度汇总等在线用例会注册合成用户并写入账本。运行前请通过 `FT_API_PROXY_ORIGIN` 指向使用临时测试库的本机 Rust 服务。
 
-PR 的 `Compose Web E2E` check 运行完整浏览器套件，使用临时 SQLite 数据库和本机 Rust 后端，包含同源代理注册流程；沿用单 worker 和零自动重试。浏览器统一使用 `zh-CN` 和 `Asia/Shanghai`，使现有 `+08:00` 夹具及日历断言不依赖宿主时区；此套件不代表多时区或夏令时端到端验收。CI 先构建后端，并用 `node compose/qa/web/scripts/start-compose-demo.mjs --build-only` 构建、校验 Web 产物并记录源码指纹，不启动预览服务；随后由 Playwright 再次校验指纹并管理自己的预览服务。本地也可使用 `--build-only` 预先完成冷构建。报告、失败 trace/截图及构建、后端和浏览器日志作为 `compose-web-e2e` artifact 保留 7 天，临时数据库不上传。完整 E2E 的首次 CI 耗时以实际运行结果为准。
+PR 的 `Compose Web E2E` check 运行完整浏览器套件，使用临时 SQLite 数据库和本机 Rust 后端，包含同源代理注册流程；沿用单 worker 和零自动重试。浏览器统一使用 `zh-CN` 和 `Asia/Shanghai`，使现有 `+08:00` 夹具及日历断言不依赖宿主时区；此套件不代表多时区或夏令时端到端验收。CI 先构建后端，并用 `node qa/web/scripts/start-compose-demo.mjs --build-only` 构建、校验 Web 产物并记录源码指纹，不启动预览服务；随后由 Playwright 再次校验指纹并管理自己的预览服务。本地也可使用 `--build-only` 预先完成冷构建。报告、失败 trace/截图及构建、后端和浏览器日志作为 `compose-web-e2e` artifact 保留 7 天，临时数据库不上传。完整 E2E 的首次 CI 耗时以实际运行结果为准。
 
 本地 demo 启动器会对 Compose 源码、构建配置、相关环境值和实际服务产物计算指纹；输入或产物与上次构建不一致时会强制重新执行 Gradle 任务，并在启动服务前确认构建期间输入未变化。Playwright 每次通过独立端口启动预览服务，不复用已运行的 demo；设置 `FT_COMPOSE_PREVIEW_PORT` 时若端口被占用会显式失败，避免测试静默连到旧包。
 
 Android、iOS 和 Web 都从共享模块的 BuildKonfig 读取 `FT_COMPOSE_DEMO_MODE` 与 `FT_API_ORIGIN`。演示模式默认关闭；API 地址默认为空。Android 可在仓库根目录运行 `cd compose && FT_COMPOSE_DEMO_MODE=true ./gradlew :androidApp:installDebug` 安装演示包。iOS Debug 构建也使用同一环境变量，Swift 入口仅在 `#if DEBUG` 下读取演示模式开关。可通过 `cd compose && FT_COMPOSE_DEMO_MODE=true xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Debug -destination 'generic/platform=iOS Simulator' build` 构建 iOS 演示包。Android、iOS Release 和仓库生产 Web 构建都会强制使用正式数据图。构建需连接 API 的原生包时，通过构建环境变量设置地址，例如 `FT_API_ORIGIN=http://localhost:18240 ./gradlew :androidApp:installDebug` 或 `FT_API_ORIGIN=http://localhost:18240 xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Debug -destination 'generic/platform=iOS Simulator' build`。Compose Web 本地预览在变量为空时使用预览站点 origin，再由本地代理转发 `/api/*` 请求。
 
-UI 页面结构和样式以共享 Compose 实现为准；业务行为与验收位于 `openspec/specs/`，token 位于 `openspec/specs/shared/design-system/tokens/`。Compose Web 及其 QA 工具位于 `compose/webApp` 和 `compose/qa/web/`。
+UI 页面结构和样式以共享 Compose 实现为准；业务行为与验收位于 `openspec/specs/`，token 位于 `openspec/specs/shared/design-system/tokens/`。Compose Web 及其 QA 工具位于 `compose/webApp` 和 `qa/web/`。
 
 iOS 的 SQLCipher 4.20.0 由 Kotlin SwiftPM 导入及 Xcode 的本地 `KotlinMultiplatformLinkedPackage` 链接；首次构建需下载官方 XCFramework。版本固定在 Gradle catalog、生成包和 `compose/.swiftpm-locks/`，不需要 CocoaPods。修改 Swift 包依赖后，在 `compose/` 执行 `XCODEPROJ_PATH="$PWD/iosApp/iosApp.xcodeproj" ./gradlew :shared:integrateLinkagePackage`，核对生成包、Xcode 工程及锁文件一并提交。当前 Kotlin 2.4.20 的 SwiftPM 集成仍为 Alpha，升级时须重跑真实驱动测试和最终 Xcode 构建。该依赖用于内部加密驱动。三端接入情况与构建验证见[在线客户端任务](../openspec/changes/archive/2026-12-29-compose-online-client/tasks.md)。
 Compose Web 在应用脚本与 Wasm 加载期间先显示居中 Logo 呼吸动画，首个 Compose 内容帧绘制后自动撤下；减少动态效果时显示静止 Logo。Wasm 启动前按实际能力检查运行要求，不支持时显示浏览器升级提示、四种主流浏览器的最低版本和 iPhone/iPad 系统要求，不继续下载应用包；版本依据见 [Kotlin 官方兼容说明](https://kotlinlang.org/docs/wasm-configuration.html#browser-versions)。JS 开发目标不要求 WasmGC。启动层不提供下载百分比，也不改变应用内字体和会话恢复加载态。
@@ -138,9 +138,9 @@ Use the run configurations provided by the run widget in your IDE's toolbar. You
 
 ### 共享接口
 
-注册、登录、读取会话和退出使用 [Rust 身份合同](rust/crates/ft-contracts/identity.json)。Cargo 构建时生成 Rust 类型、服务端路由和 CLI 操作。修改合同后在 `compose/` 执行 `python3 rust/scripts/gen-identity.py`，同时提交生成的 Kotlin 类型与调用文件。Gradle 会在编译前执行 `--check`，缺少或过期的文件会阻止编译。
+注册、登录、读取会话和退出使用 [Rust 身份合同](../rust/crates/ft-contracts/identity.json)。Cargo 构建时生成 Rust 类型、服务端路由和 CLI 操作。修改合同后在仓库根目录执行 `python3 rust/scripts/gen-identity.py`，同时提交生成的 Kotlin 类型与调用文件。Gradle 会在编译前执行 `--check`，缺少或过期的文件会阻止编译。
 
-登录与注册返回 `token`、用户和工作区列表。会话读取不返回令牌。Web、Android 和 iOS 共用同一套身份请求。[收支分页合同](rust/crates/ft-contracts/cash-ledger.json) 使用同一生成命令。Rust 的 `POST /api/v1/cash-ledger/page` 按 `x-ft-workspace-id` 读取当前工作区。首次按序号定位返回 `snapshot`，后续定位用 `expected_snapshot` 传回。账本版本变化时重新请求首屏。同一工作区的 `GET /api/v1/cash-ledger/catalog` 返回收支账户、分类目录和交易及关联选项。正式 Compose 收支页使用这两个接口。`POST /api/v1/cash-ledger/members` 按 `projection_id` 返回当前条目的流水、行版本与确认状态。`POST /api/v1/cash-ledger/sources` 用相同参数读取这些流水已保存的来源字段、组成项和关联。`POST /api/v1/cash-ledger/record` 用 `transaction_id` 读取单笔流水、公共条目、问题和编辑权限。详情页通过这三个请求显示当前流水和账单原文。条目有变化时，点击重试会重新获取整笔详情。前台通过 `GET /api/v1/ledger/version` 读取整数版本，变更时刷新列表和目录。
+登录与注册返回 `token`、用户和工作区列表。会话读取不返回令牌。Web、Android 和 iOS 共用同一套身份请求。[收支分页合同](../rust/crates/ft-contracts/cash-ledger.json) 使用同一生成命令。Rust 的 `POST /api/v1/cash-ledger/page` 按 `x-ft-workspace-id` 读取当前工作区。首次按序号定位返回 `snapshot`，后续定位用 `expected_snapshot` 传回。账本版本变化时重新请求首屏。同一工作区的 `GET /api/v1/cash-ledger/catalog` 返回收支账户、分类目录和交易及关联选项。正式 Compose 收支页使用这两个接口。`POST /api/v1/cash-ledger/members` 按 `projection_id` 返回当前条目的流水、行版本与确认状态。`POST /api/v1/cash-ledger/sources` 用相同参数读取这些流水已保存的来源字段、组成项和关联。`POST /api/v1/cash-ledger/record` 用 `transaction_id` 读取单笔流水、公共条目、问题和编辑权限。详情页通过这三个请求显示当前流水和账单原文。条目有变化时，点击重试会重新获取整笔详情。前台通过 `GET /api/v1/ledger/version` 读取整数版本，变更时刷新列表和目录。
 
 记账时可先新建账户。Compose 使用 `POST /api/v1/accounts`，携带 `x-ft-workspace-id`、`Idempotency-Key` 和正文 `{"name":"零钱","type":"cash","currencies":["CNY"]}`。按原键重试只返回创建时的结果，当前账户从 `GET /api/v1/accounts/by-id/{id}?view=cash` 读取。重名时可改名后重新提交。
 
@@ -158,7 +158,7 @@ Use the run configurations provided by the run widget in your IDE's toolbar. You
 
 Use the run button in your IDE's editor gutter, or run tests using Gradle tasks:
 
-- Android 主机测试用 `./gradlew :shared:testAndroidHostTest`。先[准备 Rust 双库响应](rust/scripts/verify/README.md#android-主机测试)，全量测试另需投资响应和服务。
+- Android 主机测试用 `./gradlew :shared:testAndroidHostTest`。先[准备 Rust 双库响应](../rust/scripts/verify/README.md#android-主机测试)，全量测试另需投资响应和服务。
 - Web tests:
   - Wasm target: `./gradlew :shared:wasmJsTest`
   - JS target: `./gradlew :shared:jsTest`
@@ -224,10 +224,10 @@ The Kotlin business modules (`business-contracts`, `business-domain`) run ktlint
 
 ## 账本 CLI
 
-CLI 是 `compose/rust` 里的 `ft-cli`（与 `ft-server` 同一构建产物）：
+CLI 是 `rust` 里的 `ft-cli`（与 `ft-server` 同一构建产物）：
 
 ```bash
-cd compose/rust
+cd rust
 cargo build --release -p ft-cli
 ./target/release/ft-cli --help
 ```
@@ -411,13 +411,13 @@ Compose 通过 `:client-operations` 读取在线收支目录、列表和详情�
 
 ### 运行 Rust 账单解析服务
 
-Docker 镜像已包含 PDFium。直接运行二进制时，在 `compose/rust` 执行 `scripts/install-pdfium.sh target/debug`，发布构建改用 `target/release`。分发时将动态库与 `pdfium-notices` 一起放在 `ft-server` 旁。脚本校验固定版本的 SHA-256，支持 Linux 和 macOS 的 ARM64、x86-64。也可通过 `FT_PDFIUM_LIBRARY_PATH` 指定可信动态库的绝对路径。启动前和访问 `/readyz` 时都会检查能否加载该库。
+Docker 镜像已包含 PDFium。直接运行二进制时，在 `rust` 执行 `scripts/install-pdfium.sh target/debug`，发布构建改用 `target/release`。分发时将动态库与 `pdfium-notices` 一起放在 `ft-server` 旁。脚本校验固定版本的 SHA-256，支持 Linux 和 macOS 的 ARM64、x86-64。也可通过 `FT_PDFIUM_LIBRARY_PATH` 指定可信动态库的绝对路径。启动前和访问 `/readyz` 时都会检查能否加载该库。
 
 服务先通过表格开头或工行 PDF 首页识别渠道。没有匹配或同时匹配多个渠道时返回 `import_channel_unrecognized`，请重新选择银行或支付平台导出的原始账单。表头探测最多查看前 128 行，CSV 和工作表的表头预算为 256 KiB。旧 XLS 的目录与表头引用的共享字符串也有 256 KiB 读取上限，非标准导出可能无法识别。PDF 只在首页前 65,536 个字符内识别，确定渠道后继续解析所有页面。
 
 PDF、XLS、XLSX 在独立进程解析，`FT_PARSE_TIMEOUT_MS` 默认 60000，范围为 1 至 60000 毫秒。超时返回 `worker_timeout`。在线文件的密码随正文传递。CLI 自动从工行文件名提取“密码”后的数字，上传时用 `X-FT-PDF-Password` 传递，不转发原文件名或跟随上传重定向。反向代理应隐藏该请求头，禁止记录上传正文。
 
-服务端与命令行位于 `compose/rust/`。Rust CLI 使用本机状态文件保存令牌和工作区信息。Kotlin 侧保留 Compose 客户端和尚在迁移的业务计算。
+服务端与命令行位于 `rust/`。Rust CLI 使用本机状态文件保存令牌和工作区信息。Kotlin 侧保留 Compose 客户端和尚在迁移的业务计算。
 
 ---
 
@@ -435,7 +435,7 @@ If you face any issues, please report them on [YouTrack](https://youtrack.jetbra
 从仓库根目录运行：
 
 ```bash
-cd compose/rust && cargo build --release -p ft-server -p ft-cli
+cd rust && cargo build --release -p ft-server -p ft-cli
 scripts/install-pdfium.sh target/release
 FT_IMPORT_STAGING_BACKEND=memory FT_IMPORT_STAGING_ALLOW_MEMORY=1 \
 FT_DATABASE_URL="sqlite:///tmp/ft-perf/db.sqlite" FT_BIND=127.0.0.1:18193 \

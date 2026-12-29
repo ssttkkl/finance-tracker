@@ -17,4 +17,4 @@ Rust 服务在隔离进程中使用随包分发的 PDFium 提取文字，按工�
 
 格式或表头错误与行内缺失字段分开处理。可定位的行结构、金额、时间、币种或必需的方向无效时，跳过该行并在处理明细说明原因。草稿、业务跳过和最终可保存性以[来源行处理](statement-row-handling.md)及[导入流程](../docs/import/cash-import-flow.md)为准，不能把字段缺失统称为整份文件解析失败。
 
-实现见[隔离进程](../compose/rust/crates/ft-server/src/worker.rs)、[工行 PDF 解析](../compose/rust/crates/ft-import/src/pdf_source.rs)和[表格解析](../compose/rust/crates/ft-import/src/tabular.rs)。[密码及进程验证](../compose/rust/scripts/verify/parse-worker.py)与[入账回归](../compose/rust/scripts/verify/cash-page.py)使用合成账单。密码、完整卡号、真实文件名及交易明细不进入仓库或日志。
+实现见[隔离进程](../rust/crates/ft-server/src/worker.rs)、[工行 PDF 解析](../rust/crates/ft-import/src/pdf_source.rs)和[表格解析](../rust/crates/ft-import/src/tabular.rs)。[密码及进程验证](../rust/scripts/verify/parse-worker.py)与[入账回归](../rust/scripts/verify/cash-page.py)使用合成账单。密码、完整卡号、真实文件名及交易明细不进入仓库或日志。

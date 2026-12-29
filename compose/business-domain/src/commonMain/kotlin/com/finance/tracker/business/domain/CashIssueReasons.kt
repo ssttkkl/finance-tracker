@@ -1,4 +1,4 @@
-// 由 compose/rust/scripts/gen-identity.py 生成，请修改 ft-contracts/cash-ledger.json。
+// 由 rust/scripts/gen-identity.py 生成，请修改 ft-contracts/cash-ledger.json。
 package com.finance.tracker.business.domain
 
 internal val cashIssueReasons = mapOf(

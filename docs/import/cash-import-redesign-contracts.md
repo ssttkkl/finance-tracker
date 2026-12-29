@@ -10,7 +10,7 @@ Web、Android、iOS 和 CLI 都由 Rust 服务解析文件、计算预览并确�
 |---|---|
 | 选择文件、指定账户、确认和恢复 | [导入流程](cash-import-flow.md) |
 | 查看正式流水、补齐草稿和处理关联 | [收支账本](../cash-ledger/feature-map.md) |
-| 检查表结构 | [SQLite](../../compose/rust/schema/sqlite.sql) 和 [PostgreSQL](../../compose/rust/schema/postgresql.sql) |
+| 检查表结构 | [SQLite](../../rust/schema/sqlite.sql) 和 [PostgreSQL](../../rust/schema/postgresql.sql) |
 
 ## 2. 用户业务流程
 
@@ -234,7 +234,7 @@ Web、Android、iOS 和 CLI 都由 Rust 服务解析文件、计算预览并确�
 
 ### 4.1 通用类型、关系与权威数据
 
-下文概括持久化的业务约束，不复制完整 DDL。准确结构以 Rust 服务端的 [PostgreSQL](../../compose/rust/schema/postgresql.sql)／[SQLite](../../compose/rust/schema/sqlite.sql) 基线、`ft-store` 的 schema 版本校验为准。已有数据库版本不匹配时拒绝启动，参见[部署限制](../../README.md#部署限制)。旧关系状态和原文件会话不作为当前导入合同，历史事实不能通过默认值伪造成已核验内容。
+下文概括持久化的业务约束，不复制完整 DDL。准确结构以 Rust 服务端的 [PostgreSQL](../../rust/schema/postgresql.sql)／[SQLite](../../rust/schema/sqlite.sql) 基线、`ft-store` 的 schema 版本校验为准。已有数据库版本不匹配时拒绝启动，参见[部署限制](../../README.md#部署限制)。旧关系状态和原文件会话不作为当前导入合同，历史事实不能通过默认值伪造成已核验内容。
 
 所有业务表带 `workspace_id`；内部主键继续使用现有代理键，新独立标识可用 UUID。被引用实体提供 `(workspace_id,id)` 唯一键，关联表用复合外键防跨工作区。前端字符串标识在适配层转换。金额沿用精确十进制适配器：PostgreSQL `NUMERIC(38,18)`、SQLite 无损十进制文本；两端写入前统一拒绝超过 20 位整数或 18 位小数的值，不允许数据库静默舍入。时间按 UTC 保存并保留明确解析时区语义。
 
