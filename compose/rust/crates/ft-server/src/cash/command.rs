@@ -4,6 +4,7 @@ use axum::http::HeaderMap;
 use chrono::{Datelike, Timelike};
 use ft_contracts::cash_ledger::{CashCreationOutcome, CashCreationReceipt, ManualCashCommand};
 use ft_core::{cash::Amount, json::canonical_digest, FtError, FtResult, LedgerTime};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 mod transfer;
@@ -20,6 +21,7 @@ pub async fn command(
     key: &str,
     body: Value,
 ) -> FtResult<Value> {
+    let input = ManualCashCommand::deserialize(&body).map_err(|_| invalid("invalid_record"))?;
     let [id] = accounts(headers)?;
     let digest = canonical_digest(&json!({"account_id":id,"body":body}));
     let manual = [
@@ -33,8 +35,6 @@ pub async fn command(
     .filter(|field| body.get(*field).is_some())
     .collect::<Vec<_>>();
     let manual = json!(manual).to_string();
-    let input: ManualCashCommand =
-        serde_json::from_value(body).map_err(|_| invalid("invalid_record"))?;
     let w = &access.workspace;
     let user = &access.user_id;
     let mut tx = access.begin_write(state).await?;

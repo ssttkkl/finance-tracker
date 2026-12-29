@@ -1,4 +1,3 @@
-mod input;
 mod preview;
 use crate::{
     cash::{
@@ -92,11 +91,10 @@ fn read_input(path: &PathBuf) -> Option<Input> {
     }
     let mut data = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut data).ok()?;
-    if data.len() as u64 > LIMIT || data.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+    if data.len() as u64 > LIMIT {
         return None;
     }
-    serde_json::from_slice::<input::Checked>(&data).ok()?;
-    serde_json::from_slice(&data).ok()
+    serde_json::from_value(ft_contracts::cash_ledger::command_object(&data)?).ok()
 }
 
 fn valid_plan(id: &str) -> bool {

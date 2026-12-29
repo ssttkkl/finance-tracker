@@ -107,6 +107,41 @@ def duplicate_headers():
     check("重复请求头不改变账本",call("GET", "/api/v1/ledger/version")[1] == version,True)
 
 
+def repeated_cash_fields(account, target, transaction):
+    version = call("GET", "/api/v1/ledger/version")[1]
+    manual = '{"account_name":"零钱","currency":"CNY","occurred_at":"2023-07-02T08:00:00Z","record_type":"income",'
+    transfer = '{"from_account":"零钱","to_account":"储蓄","from_currency":"CNY","to_currency":"CNY","date":"2023-07-02","time":"08:00",'
+    cases = [
+        ("POST", "cash-records/commands", manual + r'"amount":"1","am\u006funt":"5"}', 400, "invalid_record"),
+        ("POST", "cash-records/commands", manual + '"amount":"5","amount":"5"}', 400, "invalid_record"),
+        ("POST", "cash-records/commands", manual + '"amount":"5","commands":[]}', 400, "invalid_record"),
+        ("POST", "cash-records/commands", manual + '"amount":1.25}', 400, "invalid_record"),
+        ("POST", "cashflow/transfer/commands", transfer + '"amount":"10","amount":"15"}', 400, "invalid_record"),
+        ("PATCH", f"cash-records/{transaction}/draft",
+         '{"expected_revision":1,"patch":{"note":"a","note":"b"}}', 422, "record_input_invalid"),
+        ("POST", "cash-mutations/plans",
+         '{"intent":"save_draft","expected_revision":1,"transaction_id":"%d","patch":{"amount":"1","amount":"2"}}' % transaction,
+         400, "plan_input_invalid"),
+        ("POST", "cash-mutations/plans/unavailable/commit",
+         '{"expected_plan_revision":1,"expected_plan_revision":2}', 400, "plan_input_invalid"),
+        ("POST", "cash-mutations/resolve",
+         '{"plan_id":"missing","idempotency_key":"first","idempotency_key":"second"}', 400, "plan_input_invalid"),
+    ]
+    for i, (method, path, data, expected, code) in enumerate(cases):
+        key = f"ambiguous-cash-{i}"
+        headers = {"content-type":"application/json", "idempotency-key":key, "x-ft-workspace-id":WORKSPACE}
+        if path == "cash-records/commands":
+            headers["x-ft-account-ids"] = str(account)
+        elif path == "cashflow/transfer/commands":
+            headers["x-ft-account-ids"] = f"{account},{target}"
+        status, payload, _ = call(method, "/api/v1/"+path, data.encode(), headers)
+        check("拒绝非法输入 " + path, (status, error_code(payload)), (expected, code))
+        if code == "invalid_record":
+            check("明确未提交 " + path, payload.get("commit_state"), "not_committed")
+        check("非法输入无收据 " + path, call("GET", "/api/v1/cash-mutations/receipts/by-key?key="+key)[0], 404)
+    check("重复字段不改变账本", call("GET", "/api/v1/ledger/version")[1] == version, True)
+
+
 def create_cash_account(name, key):
     data = {"name":name, "type":"cash", "currencies":["CNY"]}
     status, account, _ = account_command(key, data)
@@ -361,10 +396,11 @@ def batch_two(account_id):
     check("正式流水不能直接改成草稿", (status,error_code(payload)), (409,"draft_required"))
     status, payload, _ = json_call("POST", "/api/v1/cash-records/commands",
         {"commands":[{"type":"patch","transaction_id":draft_id,"state":"draft"}]}, dict(headers, **{"idempotency-key":"legacy-array"}))
-    check("拒绝临时命令数组", status, 400)
+    check("拒绝临时命令数组", (status,error_code(payload)), (400,"invalid_record"))
     status, payload, _ = current_record(draft_id)
     check("正式流水保持不变", (status,payload.get("state")), (200,"posted"))
     target_id = create_cash_account("储蓄", "savings")
+    repeated_cash_fields(account_id, target_id, draft_id)
     transfer = {"from_account_id": 1, "to_account_id": target_id, "amount": "100.00",
                 "currency": "CNY", "occurred_at": "2023-07-02T08:00:00Z"}
     status, before, _ = call("GET", "/api/v1/ledger/version")

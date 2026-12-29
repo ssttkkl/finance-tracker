@@ -18,6 +18,7 @@ pub async fn transfer(
     key: &str,
     body: Value,
 ) -> FtResult<Value> {
+    let input = ManualTransferCommand::deserialize(&body).map_err(|_| invalid("invalid_record"))?;
     let [from, to] = accounts(headers)?;
     let digest = canonical_digest(&json!({"from":from,"to":to,"body":body}));
     let manual = if body.get("note").is_some() {
@@ -25,8 +26,6 @@ pub async fn transfer(
     } else {
         "[]"
     };
-    let input: ManualTransferCommand =
-        serde_json::from_value(body).map_err(|_| invalid("invalid_record"))?;
     let w = &access.workspace;
     let mut tx = access.begin_write(state).await?;
     if let Some(receipt) = replay(

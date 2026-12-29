@@ -10,8 +10,10 @@ pub struct PreviewJob {
 
 pub mod auth;
 pub mod cash_evidence;
+mod cash_input;
 pub mod cash_ledger {
     use crate::auth::Operation;
+    pub use crate::cash_input::command_object;
     include!(concat!(env!("OUT_DIR"), "/cash_ledger.rs"));
 }
 pub mod investment {

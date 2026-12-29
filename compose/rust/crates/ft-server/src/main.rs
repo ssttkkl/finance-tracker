@@ -1126,15 +1126,23 @@ async fn legacy_reorder_category(
     ))
 }
 
+fn cash_command_input(raw: &serde_json::value::RawValue) -> FtResult<Value> {
+    ft_contracts::cash_ledger::command_object(raw.get().as_bytes()).ok_or_else(|| {
+        FtError::bad_request("invalid_record").with_details(json!({"commit_state":"not_committed"}))
+    })
+}
+
 async fn save_cash_draft(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
     Path(transaction_id): Path<String>,
-    Json(body): Json<Value>,
+    Json(raw): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<cash_page::draft::Saved> {
     cash_page::draft::scope(&headers)?;
     let key = idempotency_key(&headers)?;
+    let body = ft_contracts::cash_ledger::command_object(raw.get().as_bytes())
+        .ok_or_else(|| FtError::new(422, "record_input_invalid"))?;
     Ok(Json(
         cash_page::draft::direct(&state, &access, transaction_id, body, &key).await?,
     ))
@@ -1144,11 +1152,9 @@ async fn manual_cash_command(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    Json(raw): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<Value> {
-    if !body.is_object() || body.get("commands").is_some() {
-        return Err(ApiError(FtError::bad_request("invalid_record")));
-    }
+    let body = cash_command_input(&raw)?;
     let key = idempotency_key(&headers)?;
     Ok(Json(
         cash::command(&state, &access, &headers, &key, body).await?,
@@ -1159,24 +1165,28 @@ async fn transfer_command(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    Json(raw): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<Value> {
-    if !body.is_object() {
-        return Err(ApiError(FtError::bad_request("invalid_record")));
-    }
+    let body = cash_command_input(&raw)?;
     let key = idempotency_key(&headers)?;
     Ok(Json(
         cash::transfer(&state, &access, &headers, &key, body).await?,
     ))
 }
 
+fn cash_plan_input(raw: &serde_json::value::RawValue) -> FtResult<Value> {
+    ft_contracts::cash_ledger::command_object(raw.get().as_bytes())
+        .ok_or_else(|| FtError::bad_request("plan_input_invalid"))
+}
+
 async fn cash_create_plan(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    Json(raw): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<Value> {
     cash_page::draft::scope(&headers)?;
+    let body = cash_plan_input(&raw)?;
     Ok(Json(
         cash_page::draft::preview(&state, &access, body).await?,
     ))
@@ -1187,10 +1197,11 @@ async fn cash_commit_plan(
     access: WorkspaceAccess,
     headers: HeaderMap,
     Path(plan_id): Path<String>,
-    Json(body): Json<Value>,
+    Json(raw): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
     cash_page::draft::scope(&headers)?;
+    let body = cash_plan_input(&raw)?;
     Ok(Json(
         cash_page::draft::commit(&state, &access, &plan_id, &body, &key).await?,
     ))
@@ -1200,9 +1211,10 @@ async fn cash_resolve(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    Json(raw): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<Value> {
     cash_page::draft::scope(&headers)?;
+    let body = cash_plan_input(&raw)?;
     Ok(Json(
         cash_page::draft::resolve(&state, &access, &body).await?,
     ))
