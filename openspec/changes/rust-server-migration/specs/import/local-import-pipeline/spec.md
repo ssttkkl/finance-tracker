@@ -125,6 +125,12 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 
 服务端 MUST 在事务内重新验证当前用户、工作区、写入权限和账本版本。确认请求不能改变已预览的文件或账户选择。
 
+#### Scenario: 按批次确认时提交空数组或覆盖字段
+
+- **WHEN** 终端调用 `POST /api/v1/cash-import/batches/{batch_id}/confirm`，请求体为 `[]` 或包含账户、版本等字段的对象
+- **THEN** 服务端 MUST 返回 400 和 `import_confirm_invalid`，不得入账、推进版本或写入收据
+- **AND** 有效预览仍可使用原操作键和空对象 `{}` 确认。Compose 按会话与计划确认的请求格式保持不变
+
 #### Scenario: 服务端产出的写集被应用
 
 - **WHEN** 服务端确认一份包含实际新增流水及已确认关系的有效计划

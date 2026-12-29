@@ -105,27 +105,31 @@ async fn principal(state: &AppState, headers: &HeaderMap) -> FtResult<(String, P
     Ok((token, principal))
 }
 
-type CredentialInput = Result<Json<Credentials>, axum::extract::rejection::JsonRejection>;
+type RequestJson =
+    Result<Json<Box<serde_json::value::RawValue>>, axum::extract::rejection::JsonRejection>;
 
-fn credentials(input: CredentialInput) -> FtResult<Credentials> {
-    input.map(|Json(value)| value).map_err(|error| {
-        if error.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
-            FtError::new(413, "payload_too_large")
-        } else {
-            FtError::bad_request("invalid_credentials")
+// 具名请求必须是对象。直接按结构体解码时，Serde 也会按字段顺序接受数组。
+fn request_object<T: serde::de::DeserializeOwned>(
+    body: RequestJson,
+    code: &'static str,
+) -> FtResult<T> {
+    match body {
+        Ok(Json(raw)) => object_input(&raw).ok_or_else(|| FtError::bad_request(code)),
+        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(FtError::new(413, "payload_too_large"))
         }
-    })
+        Err(_) => Err(FtError::bad_request(code)),
+    }
 }
 
-async fn register(
-    State(state): State<AppState>,
-    body: CredentialInput,
-) -> ApiResult<SessionResponse> {
-    Ok(Json(auth::register(&state, credentials(body)?).await?))
+async fn register(State(state): State<AppState>, body: RequestJson) -> ApiResult<SessionResponse> {
+    let credentials: Credentials = request_object(body, "invalid_credentials")?;
+    Ok(Json(auth::register(&state, credentials).await?))
 }
 
-async fn login(State(state): State<AppState>, body: CredentialInput) -> ApiResult<SessionResponse> {
-    Ok(Json(auth::login(&state, credentials(body)?).await?))
+async fn login(State(state): State<AppState>, body: RequestJson) -> ApiResult<SessionResponse> {
+    let credentials: Credentials = request_object(body, "invalid_credentials")?;
+    Ok(Json(auth::login(&state, credentials).await?))
 }
 
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Acknowledgement> {
@@ -144,8 +148,9 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult
 async fn create_workspace(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<CreateWorkspaceRequest>,
+    body: RequestJson,
 ) -> ApiResult<CreatedWorkspace> {
+    let body: CreateWorkspaceRequest = request_object(body, "payload_invalid")?;
     let (token, principal) = principal(&state, &headers).await?;
     Ok(Json(
         auth::create_workspace(&state, &token, &principal, &body.name).await?,
@@ -452,10 +457,10 @@ async fn import_confirm(
     access: WorkspaceAccess,
     headers: HeaderMap,
     Path(batch_id): Path<String>,
-    body: Result<Json<ft_contracts::ImportConfirm>, axum::extract::rejection::JsonRejection>,
+    body: RequestJson,
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
-    let Json(_) = body.map_err(|_| ApiError(FtError::bad_request("import_confirm_invalid")))?;
+    request_object::<ft_contracts::ImportConfirm>(body, "import_confirm_invalid")?;
     Ok(Json(
         import::confirm(&state, &access, &batch_id, &key).await?,
     ))

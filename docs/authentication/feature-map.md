@@ -2,7 +2,7 @@
 
 [注册](../../compose/rust/crates/ft-server/src/auth.rs)成功后直接登录，重复邮箱返回冲突，注册页在提交按钮上方提示“该邮箱已注册，请直接登录。”注册密码允许 12 至 256 个 Unicode 标量值，登录按原文验证。注册不授予已有工作区权限。未知邮箱和密码错误返回同一登录错误。需要会话的请求只能携带一个 `Authorization` 请求头，即使两个值相同也会被拒绝。
 
-`ft-cli auth` 与 Compose 的注册、登录、读取会话和退出共用 [Rust 身份合同](../../compose/rust/crates/ft-contracts/identity.json)。登录响应缺少用户 ID 或工作区列表时，客户端拒绝替换令牌。终端安装和密码输入见[账本 CLI](../../compose/README.md#账本-cli)。
+`ft-cli auth` 与 Compose 的注册、登录、读取会话和退出共用 [Rust 身份合同](../../compose/rust/crates/ft-contracts/identity.json)。注册和登录按字段名提交邮箱和密码。服务端拒绝按位置排列的数组，不创建用户或会话。登录响应缺少用户 ID 或工作区列表时，客户端拒绝替换令牌。终端安装和密码输入见[账本 CLI](../../compose/README.md#账本-cli)。
 
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)

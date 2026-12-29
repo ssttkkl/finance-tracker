@@ -192,6 +192,15 @@ def check_ledger_read(credentials, wid):
                 raise AssertionError("已登出的会话仍可读取账本页")
 
 
+def reject_positional(action, values, token=None):
+    try:
+        call(None, "POST", action, token, values)
+    except urllib.error.HTTPError as error:
+        assert error.code == 400
+    else:
+        raise AssertionError(action)
+
+
 def count(table, column, wid):
     return int(sql(f"SELECT count(*) FROM {table} WHERE {column}='{wid}'"))
 
@@ -201,10 +210,18 @@ if pg and not sql("SELECT current_database()").endswith("_test"):
 assert sql("SELECT count(*) FROM users") == "0", "仅使用专用空库"
 sql("INSERT INTO workspaces(id,name,created_at) VALUES ('default','existing',CURRENT_TIMESTAMP)")
 signup = {"email": "Admin@ssttkkl.fun", "password": "password-123456"}
+credentials = [signup["email"], signup["password"]]
+reject_positional("register", credentials)
+assert sql("SELECT count(*) FROM users") == "0"
+assert sql("SELECT count(*) FROM user_sessions") == "0"
 registered = call(None, "POST", "register", body=signup)
 assert registered["workspaces"] == [] and registered.get("active_workspace_id") is None
 assert call(None, "GET", "session", registered["token"])["workspaces"] == []
 assert count("workspace_memberships", "workspace_id", "default") == 0
+reject_positional("login", credentials)
+reject_positional("workspaces", ["Positional"], registered["token"])
+assert sql("SELECT count(*) FROM workspaces") == "1"
+assert sql("SELECT count(*) FROM user_sessions") == "1"
 for action, email, status, code in [
     ("register", signup["email"].lower(), 409, "auth_email_unavailable"),
     ("login", signup["email"], 401, "invalid_credentials"),

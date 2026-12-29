@@ -57,9 +57,9 @@ def check(name, actual, expected):
 
 
 def main():
+    oversized = b" " * (2 * 1024 * 1024) + b"{}"
     for action in ("login", "register"):
         path = "/api/v1/auth/" + action
-        oversized = b" " * (2 * 1024 * 1024) + b"{}"
         status, payload = call("POST", path, oversized, {"content-type": "application/json"})
         check(action + " 限制 JSON 大小", (status, code(payload)), (413, "payload_too_large"))
         for field in ("email", "password"):
@@ -80,6 +80,15 @@ def main():
     token = payload["token"]
     auth = {"authorization": "Bearer " + token}
     json_auth = dict(auth, **{"content-type": "application/json"})
+    for action, address in [("login", email), ("register", "array@example.invalid")]:
+        status, error = call("POST", "/api/v1/auth/" + action,
+                             json.dumps([address, "password-123456"]).encode(), {"content-type": "application/json"})
+        check(action + " 拒绝位置数组", (status, code(error), "token" in error), (400, "invalid_credentials", False))
+    status, error = call("POST", "/api/v1/auth/workspaces", oversized, json_auth)
+    check("创建工作区限制请求大小", (status, code(error)), (413, "payload_too_large"))
+    status, error = call("POST", "/api/v1/auth/workspaces", b'["Positional"]', json_auth)
+    check("创建工作区拒绝位置数组", (status, code(error)), (400, "payload_invalid"))
+    check("无效请求不切换工作区", call("GET", "/api/v1/auth/session", None, auth)[1]["active_workspace_id"], None)
     status, workspace = call("POST", "/api/v1/auth/workspaces", json.dumps({"name": "Fault"}).encode(), json_auth)
     assert status == 200, workspace
     check("创建返回当前会话", workspace.get("active_workspace_id"), workspace["id"])
@@ -257,6 +266,15 @@ def main():
     status, page = preview(batch)
     assert status == 200, page
     baseline = version["ledger_seq"]
+    confirm_path = "/api/v1/cash-import/batches/%s/confirm" % page["batch_id"]
+    confirm_headers = dict(json_auth, **{"idempotency-key": "fault-concurrent"})
+    status, error = call("POST", confirm_path, oversized, confirm_headers)
+    check("确认导入限制请求大小", (status, code(error)), (413, "payload_too_large"))
+    for invalid in (b"[]", b'{"account_id":1}', b'{"ledger_seq":0}'):
+        status, error = call("POST", confirm_path, invalid, confirm_headers)
+        check("确认只接受空对象 " + invalid.decode(), (status, code(error)), (400, "import_confirm_invalid"))
+    _, after = call("GET", "/api/v1/ledger/version", None, auth)
+    check("无效确认不入账", after["ledger_seq"], baseline)
     barrier = Barrier(6)
 
     def submit(_):

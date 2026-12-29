@@ -11,13 +11,10 @@ fn storage(_: sqlx::Error) -> FtError {
     FtError::internal("storage_unavailable")
 }
 
-// 只允许具名字段。直接反序列化结构体也会接受按字段顺序排列的数组。
 fn requested_name(raw: &RawValue) -> FtResult<String> {
-    let invalid = || FtError::bad_request("payload_invalid").with_details(json!({"field":"name"}));
-    if !raw.get().trim_start().starts_with('{') {
-        return Err(invalid());
-    }
-    let input: WorkspaceName = serde_json::from_str(raw.get()).map_err(|_| invalid())?;
+    let input: WorkspaceName = crate::object_input(raw).ok_or_else(|| {
+        FtError::bad_request("payload_invalid").with_details(json!({"field":"name"}))
+    })?;
     Ok(input.name)
 }
 
