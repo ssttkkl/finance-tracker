@@ -1438,6 +1438,26 @@ with tempfile.TemporaryDirectory() as temp:
     mirror("01", True, "茶馆01", "confirmed")
     mirror("02", False, "茶馆02", "confirmed")
     mirror("03", True, "平台收单", "draft")
+    def mirror_choice(party):
+        row = sql(f"""SELECT CAST(r.primary_transaction_id AS TEXT) || ',' || CAST(r.secondary_transaction_id AS TEXT)
+            FROM transaction_relations r JOIN cash_transactions t ON t.id=r.primary_transaction_id
+            WHERE r.workspace_id='{workspace}' AND t.counterparty='{party}'
+                AND r.kind='payment_mirror' AND r.active AND r.state='draft'""")
+        left,right=row.split(",")
+        source,=suggestions(left)
+        other,=suggestions(right)
+        assert source["allowed_actions"] == other["allowed_actions"] == ["accept","ignore"], (source,other)
+        assert source["suggestion_id"]==other["suggestion_id"]
+        return left,right,source["suggestion_id"]
+
+    left,right,choice=mirror_choice("茶馆03")
+    for anchor in (left,right):
+        result=preview(decide(anchor,choice))
+        assert result["can_commit"] and result["items"][0]["display"]["amount"]=="-28"
+    saved=save(result,"accept-bank-side")
+    assert save(result,"accept-bank-side")==saved
+    undo,=removals(right)
+    save(preview(decide(right,undo["suggestion_id"],"remove")),"undo-bank-side")
     mirror("04", False, "平台收单", "confirmed", proof="mo-04-0")
     mirror("05", True, "茶馆05", "draft", count=2)
 
@@ -1503,6 +1523,11 @@ with tempfile.TemporaryDirectory() as temp:
     mirror("06", False, "茶馆06", "", other_account=card)
     mirror("07", False, "茶馆07", "", other_day="2026-09-08")
     mirror("09", True, "茶馆09", "draft", proof="different")
+    left,right,choice=mirror_choice("茶馆09")
+    ignored=preview(decide(right,choice,"ignore"))
+    assert len(ignored["items"])==2
+    save(ignored,"ignore-bank-side")
+    assert not suggestions(left) and not suggestions(right)
     mirror("10", True, "茶馆10", "draft", proof="mo-10-0", alias="conflict")
     mirror("11", False, "茶馆11", "draft", method="零钱")
     mirror("12", True, "茶馆12", "draft", method="建设银行储蓄卡(7777)")

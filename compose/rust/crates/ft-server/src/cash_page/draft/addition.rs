@@ -297,7 +297,7 @@ impl Addition {
         let first = endpoint(tx, w, anchor, command.expected_revision).await?;
         let second = endpoint(tx, w, target, self.expected_target_revision).await?;
         let mut data = load(tx, w, &first, &second).await?;
-        let ids = [
+        let mut ids = [
             (anchor, id(&self.anchor_component_id)?),
             (target, id(&self.target_component_id)?),
         ];
@@ -309,6 +309,12 @@ impl Addition {
         )
         .await?;
         if let Some((prior, _)) = dependencies.prior {
+            // 接受已有建议时按原关系的两端顺序试算。用户打开哪条流水只决定详情入口。
+            if command.relation_additions.is_empty()
+                && data.pending.get(&prior) == Some(&(target, Some(anchor)))
+            {
+                ids.swap(0, 1);
+            }
             clear_pending(&mut data, prior);
         }
         if let Some(relation) = binding {
