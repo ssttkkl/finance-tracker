@@ -1,6 +1,6 @@
 # 流水详情重新设计：需求与约束交接
 
-本文汇总本次对话确定的设计范围、业务含义和交互约束，作为实现验收依据。共享实现及走查证据见[归档任务记录](../../openspec/changes/archive/2026-10-28-cash-record-detail-relations-redesign/tasks.md)，其中保留了未完成的最终验收边界。用户已确认最新 `compose/qa/local-evidence/prototypes/cash-record-detail.html` 作为开发原型；实现保留其流程、结构与样式的业务含义，并遵守本文约束。
+本文汇总本次对话确定的设计范围、业务含义和交互约束，作为实现验收依据。共享实现及走查证据见[归档任务记录](../../openspec/changes/archive/2026-10-28-cash-record-detail-relations-redesign/tasks.md)，其中保留了未完成的最终验收边界。用户已确认最新 `qa/local-evidence/prototypes/cash-record-detail.html` 作为开发原型；实现保留其流程、结构与样式的业务含义，并遵守本文约束。
 
 ## 1. 目标与范围
 
@@ -205,7 +205,7 @@
 
 流水详情共享 Compose 实现及后端关联搜索、预览和提交的验收证据集中维护于 [归档任务记录](../../openspec/changes/archive/2026-10-28-cash-record-detail-relations-redesign/tasks.md)。该 change 已于 2026-10-28 归档；其中的验证状态和未完成边界仍按原记录保留，不据此宣称整个功能已完成最终验收。
 
-本机确认原型为 `compose/qa/local-evidence/prototypes/cash-record-detail.html`；同目录其他文件不作为实施依据。用户后续明确的正文无折叠和弹窗复用流水表格约束优先于原型残留旧标记。原型浏览器操作和静态语法检查不能替代正式产品验证。
+本机确认原型为 `qa/local-evidence/prototypes/cash-record-detail.html`；同目录其他文件不作为实施依据。用户后续明确的正文无折叠和弹窗复用流水表格约束优先于原型残留旧标记。原型浏览器操作和静态语法检查不能替代正式产品验证。
 
 ## 13. 本次设计之外仍需保留的会话约束
 

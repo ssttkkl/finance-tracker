@@ -16,7 +16,7 @@
 
 ### 实现与验证证据
 
-Rust 已有[持仓估值计算](../../compose/rust/crates/ft-core/src/investment/valuation.rs)、[加密资产美元报价](../../compose/rust/crates/ft-market/src/crypto.rs)和[汇率查询](../../compose/rust/crates/ft-market/src/fx.rs)。这些模块尚未接入持仓查询和刷新接口。
+Rust 已有[持仓估值计算](../../rust/crates/ft-core/src/investment/valuation.rs)、[加密资产美元报价](../../rust/crates/ft-market/src/crypto.rs)和[汇率查询](../../rust/crates/ft-market/src/fx.rs)。这些模块尚未接入持仓查询和刷新接口。
 
 Compose Wasm 在计算 Worker 生成持仓分组、排序和汇总。持仓行按可见范围组合与计算，行情刷新中保留当前显示。
 
@@ -35,7 +35,7 @@ Compose Wasm 在计算 Worker 生成持仓分组、排序和汇总。持仓行�
 
 ### 实现与验证证据
 
-[Rust 投资流水详情](../../compose/rust/crates/ft-server/src/invest/read.rs)仅展示允许的来源字段。只有已确认且仍生效的银证转账才会显示，现金流水已删除的关系不显示。Rust 已按投资用途返回证券和加密资产账户，包括停用账户。Compose 读取账户、列表和详情时绑定原工作区。切换会话或工作区后丢弃旧请求的结果，迟到的登录失效响应不会清除当前令牌。详情字段由[投资契约](../../compose/rust/crates/ft-contracts/investment.json)定义。浏览器通过测试列表打开实际服务返回的交易，列表筛选与翻页仍待接入。以下为原客户端的验证范围。证据详情与估值详情共用各窗口限宽基础对话框的呈现规则，正文与关闭操作分区，关闭入口在左。既有 Web E2E、Android 详情／分页 QA 通过；iPad 11 已验详情与加载更多。
+[Rust 投资流水详情](../../rust/crates/ft-server/src/invest/read.rs)仅展示允许的来源字段。只有已确认且仍生效的银证转账才会显示，现金流水已删除的关系不显示。Rust 已按投资用途返回证券和加密资产账户，包括停用账户。Compose 读取账户、列表和详情时绑定原工作区。切换会话或工作区后丢弃旧请求的结果，迟到的登录失效响应不会清除当前令牌。详情字段由[投资契约](../../rust/crates/ft-contracts/investment.json)定义。浏览器通过测试列表打开实际服务返回的交易，列表筛选与翻页仍待接入。以下为原客户端的验证范围。证据详情与估值详情共用各窗口限宽基础对话框的呈现规则，正文与关闭操作分区，关闭入口在左。既有 Web E2E、Android 详情／分页 QA 通过；iPad 11 已验详情与加载更多。
 
 - [`InvestmentScreens.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/InvestmentScreens.kt)
 - [`InvestmentDisplayLogic.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/InvestmentDisplayLogic.kt)

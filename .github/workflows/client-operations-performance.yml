@@ -49,17 +49,17 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            compose/rust/target
-          key: rust-perf-${{ runner.os }}-${{ hashFiles('compose/rust/Cargo.lock') }}
+            rust/target
+          key: rust-perf-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
 
       - name: Build the binaries under test
-        working-directory: compose/rust
+        working-directory: rust
         run: |
           scripts/install-pdfium.sh target/release
           cargo build --release --locked -p ft-server -p ft-cli
 
       - name: Run the cold-process CLI scenarios
-        working-directory: compose/rust
+        working-directory: rust
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/ft-perf"

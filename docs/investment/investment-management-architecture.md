@@ -393,7 +393,7 @@ Compose 需要以下列表筛选和分页行为。Rust 已实现筛选和游标�
 
 ### 8.3 证据与隐私边界
 
-[投资详情契约](../../compose/rust/crates/ft-contracts/investment.json)用于 Rust 和 Compose。请求 `GET /api/v1/evidence/investment-events/{event_id}` 时，客户端把整个事件 ID 编码为一个路径段，并指定当前工作区。服务端只在该工作区查找。记录不存在或属于其他工作区时返回 `404 not_found`。
+[投资详情契约](../../rust/crates/ft-contracts/investment.json)用于 Rust 和 Compose。请求 `GET /api/v1/evidence/investment-events/{event_id}` 时，客户端把整个事件 ID 编码为一个路径段，并指定当前工作区。服务端只在该工作区查找。记录不存在或属于其他工作区时返回 `404 not_found`。
 
 有来源的流水以来源和原记录编号组合成事件 ID。服务端只在第一个冒号处分开。例如 `fixture:order:01/02` 中的原编号是 `order:01/02`。没有来源的流水用 `ledger:<事件主键>` 打开详情，`record_id` 仍保留原值，可为空。
 

@@ -233,7 +233,7 @@
 | 规范术语 | 定义 |
 |----------|------|
 | **Material 3 控件** | Compose 页面直接使用的 Material 3 按钮、输入框及其他交互控件；颜色与字形由 `FinanceTheme` 提供，业务状态和语义由调用位置明确传入。 |
-| **Compose Web** | 位于 `compose/webApp`、由共享 Compose 页面构成的活跃 Web target；其启动器、预览服务和浏览器 QA 工具位于 `compose/qa/web/`。 |
+| **Compose Web** | 位于 `compose/webApp`、由共享 Compose 页面构成的活跃 Web target；其启动器、预览服务和浏览器 QA 工具位于 `qa/web/`。 |
 
 | 规范术语 | 定义 |
 |----------|------|

@@ -1,4 +1,4 @@
-// 由 compose/rust/scripts/gen-identity.py 生成，请修改 ft-contracts/identity.json。
+// 由 rust/scripts/gen-identity.py 生成，请修改 ft-contracts/identity.json。
 package com.finance.tracker.business.contracts
 
 import kotlinx.serialization.Required

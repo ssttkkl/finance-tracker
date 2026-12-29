@@ -22,7 +22,7 @@ services:
 
   api:
     build:
-      context: ./compose/rust
+      context: ./rust
       dockerfile: Dockerfile
     environment:
       FT_BIND: 0.0.0.0:8080
@@ -46,7 +46,7 @@ services:
   web:
     build:
       context: .
-      dockerfile: web.Dockerfile
+      dockerfile: deploy/web.Dockerfile
       args:
         FT_API_ORIGIN: *web-origin
     depends_on:
@@ -67,7 +67,7 @@ services:
       FT_WEB_HOST: ${FT_WEB_HOST:?set FT_WEB_HOST in .env}
       FT_WEB_PORT: ${FT_WEB_PORT:-8443}
     volumes:
-      - ./compose/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     ports:

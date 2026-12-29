@@ -13,7 +13,7 @@
 
 ## F-02 工作区选择与创建
 
-Compose 和 CLI 按同一份 [Rust 合同](../../compose/rust/crates/ft-contracts/identity.json)创建和切换工作区。创建后，返回的新工作区与会话中的活动工作区一致时，客户端才进入新账本。
+Compose 和 CLI 按同一份 [Rust 合同](../../rust/crates/ft-contracts/identity.json)创建和切换工作区。创建后，返回的新工作区与会话中的活动工作区一致时，客户端才进入新账本。
 
 **入口：** 认证后的工作区入口，不是独立路由。
 
@@ -43,7 +43,7 @@ Compose 和 CLI 按同一份 [Rust 合同](../../compose/rust/crates/ft-contract
 
 ### 实现与验证证据
 
-邀请预览和接受共用 [Rust 合同](../../compose/rust/crates/ft-contracts/identity.json)。预览只发送邀请令牌，接受时使用当前登录身份。返回的会话包含活动工作区后才进入账本。支持取消及内部 URI 路由。未登录邀请沿用认证入口卡片，已登录邀请保留 Scaffold 标题与接受流程。Web／Native 既有 QA 见 [入口呈现任务](../../openspec/changes/archive/2026-10-12-app-shell-entry-presentation/tasks.md)。HTTPS Universal Links 仍需部署域名与签名配置。
+邀请预览和接受共用 [Rust 合同](../../rust/crates/ft-contracts/identity.json)。预览只发送邀请令牌，接受时使用当前登录身份。返回的会话包含活动工作区后才进入账本。支持取消及内部 URI 路由。未登录邀请沿用认证入口卡片，已登录邀请保留 Scaffold 标题与接受流程。Web／Native 既有 QA 见 [入口呈现任务](../../openspec/changes/archive/2026-10-12-app-shell-entry-presentation/tasks.md)。HTTPS Universal Links 仍需部署域名与签名配置。
 
 - [`WorkspaceScreens.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/WorkspaceScreens.kt)
 - [`AppRouting.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/core/AppRouting.kt)

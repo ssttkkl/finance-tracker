@@ -52,7 +52,7 @@ flowchart LR
 | 语料 | 位置 | 规模 | 用途 |
 |---|---|---|---|
 | 代表性月度切片 | `compose/client-operations/src/jvmTest/resources/cash-import-slice/` | 11 份 / 759 行 | Rust 文件格式、映射和导入回归 |
-| **全量真实账单** | `compose/rust/scripts/gate/fixtures-full/` | **14 份 / 解析 8,690 行 / 去重 7,897 行** | Rust 侧全量导入门禁与脱敏等价验收 |
+| **全量真实账单** | `rust/scripts/gate/fixtures-full/` | **14 份 / 解析 8,690 行 / 去重 7,897 行** | Rust 侧全量导入门禁与脱敏等价验收 |
 
 全量语料按来源：微信 6 份 xlsx（解析 3,974 / 去重 3,549）、支付宝 6 份 csv（3,763 / 3,395）、
 建行 2 份 xls（953 / 953）。支付宝同一订单发生时间冲突时整组跳过。两份建行文件各自按行计数，文件内重复出现的相同金额保留实际笔数。排除冲突后共保存 7,897 笔流水、
@@ -63,16 +63,16 @@ flowchart LR
 
 `source.json` 是已脱敏单元及格式元数据；`manifest.json` 绑定实际提交文件的 SHA-256、来源和行数。`expected.json` 另绑定 source 的 SHA-256，保存独立核定的日期、带符号精确金额、币种、来源与状态多重集。期望由匿名单元、Decimal、上海时区和既有冻结合同独立推导并复核，没有调用被测解析、归一、规划或导入结果生成。实际结果在首次确认、原键重放及再次导入后分别与同一份期望比较，不能用再次导入纠正首批错误。
 
-重新生成 Rust 切片使用 [make-fixtures-real.py](../../compose/rust/scripts/gate/make-fixtures-real.py) 和已脱敏的输入。不得从服务实测结果回填期望，改变匿名化范围需先与用户对齐。
+重新生成 Rust 切片使用 [make-fixtures-real.py](../../rust/scripts/gate/make-fixtures-real.py) 和已脱敏的输入。不得从服务实测结果回填期望，改变匿名化范围需先与用户对齐。
 
 ## 运行回归
 
-[门禁说明](../../compose/rust/scripts/gate/README.md)列出语料准备与服务端运行方式。双库验证需要单独的 PostgreSQL 测试库。Web 在本机测试服务上运行 [在线导入主流程](../../compose/qa/web/tests/compose-core-ui-workflows.e2e.ts) 和 [Worker 与账户处理](../../compose/qa/web/tests/compose-local-import.e2e.ts)。确认后中断响应，检查客户端能按原操作恢复已保存的收据。
+[门禁说明](../../rust/scripts/gate/README.md)列出语料准备与服务端运行方式。双库验证需要单独的 PostgreSQL 测试库。Web 在本机测试服务上运行 [在线导入主流程](../../qa/web/tests/compose-core-ui-workflows.e2e.ts) 和 [Worker 与账户处理](../../qa/web/tests/compose-local-import.e2e.ts)。确认后中断响应，检查客户端能按原操作恢复已保存的收据。
 
 ## Rust 侧全量门禁与脱敏等价验收
 
-除切片外，Rust 服务端还有一套全量脱敏账单门禁（`compose/rust/scripts/gate/`，
-说明见[门禁 README](../../compose/rust/scripts/gate/README.md)）：
+除切片外，Rust 服务端还有一套全量脱敏账单门禁（`rust/scripts/gate/`，
+说明见[门禁 README](../../rust/scripts/gate/README.md)）：
 
 - `audit-corpus.py`：语料口径守门人（城市是地板 + 逐格双射），0 命中才算过；
   `audit-selftest.py` 用脏版/干净版/医疗正例证明审计会失败也会放行；

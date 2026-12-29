@@ -10,9 +10,9 @@ description: 使用 Finance Tracker 的 ft CLI 操作个人账本、运维后端
 先运行 `ft --version`。若尚未安装，在仓库根目录构建 Rust CLI，将可执行文件安装为 `ft`。以下示例假定 `~/.local/bin` 已加入 PATH。
 
 ```sh
-(cd compose/rust && cargo build --locked --release -p ft-cli)
+(cd rust && cargo build --locked --release -p ft-cli)
 mkdir -p "$HOME/.local/bin"
-install -m 755 compose/rust/target/release/ft-cli "$HOME/.local/bin/ft"
+install -m 755 rust/target/release/ft-cli "$HOME/.local/bin/ft"
 ft --help
 ```
 
@@ -34,7 +34,7 @@ ft workspace member list --workspace "$WORKSPACE_ID" --json
 优先通过实际 CLI 复现业务问题。以下命令在独立 SQLite 库中验证真实请求，使用合成数据，端口须空闲。
 
 ```sh
-cd compose/rust
+cd rust
 cargo build --locked
 work=$(mktemp -d)
 scripts/verify/cli-e2e.sh "$work/qa" "sqlite://$work/cli.db?mode=rwc" 29871

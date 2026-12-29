@@ -16,9 +16,9 @@ Implement tasks from an OpenSpec change.
 
 验证 Render PostgreSQL 启动迁移时，通过实际安装包以平台注入的 `RENDER=true` 运行专用测试库，检查版本和 `/healthz`。覆盖普通启动、两个已登记旧版本、并发重试和整链回滚。新增迁移时把前后版本、SQL 和校验追加到统一登记，由已有库及空库的启动入口共同执行。迁移事务通过不表示真实 Render 流量已切换，生产发布另按项目授权执行。
 
-账本 CLI 的生产入口是 `compose/rust` 的 `ft-cli`（Kotlin `compose/cli` 已删除），有类型的共享操作与宿主接口位于 `compose/client-operations`。改动收支查询或现金导入核对、恢复时，验证 Rust CLI 与 Compose 侧调用方，以及实际安装后的 `ft`；命令、夹具和验证结果见对应 OpenSpec 任务。后端账本增量查询使用真实 PostgreSQL，安装包的离线状态使用本机加密 SQLite。
+账本 CLI 的生产入口是 `rust` 的 `ft-cli`（Kotlin `compose/cli` 已删除），有类型的共享操作与宿主接口位于 `compose/client-operations`。改动收支查询或现金导入核对、恢复时，验证 Rust CLI 与 Compose 侧调用方，以及实际安装后的 `ft`；命令、夹具和验证结果见对应 OpenSpec 任务。后端账本增量查询使用真实 PostgreSQL，安装包的离线状态使用本机加密 SQLite。
 
-日常正式性能从 GitHub `client-operations-performance.yml` 的 `rust-cli` 作业执行 `compose/rust/scripts/perf/cli-bench.py`（场景在 `cli-scenarios.json`，预算写回 `compose/client-operations/perf/budgets.json`）。按已登记场景预热 5 次、采样 30 次，保留命令从启动到退出的墙钟 p95、绝对峰值 RSS、实际业务断言和原始样本。原 Kotlin 侧的 `run-gate.mjs` 采集器随 `compose/client-operations/perf` 的 Node 工具一并删除，历史数值留在 `budgets.json` 的 `history`。保留同一产品提交和各自观测窗口，证据回写对应 change。生产异步取消、恢复及收据须以实际提交服务端和安装包验证。
+日常正式性能从 GitHub `client-operations-performance.yml` 的 `rust-cli` 作业执行 `rust/scripts/perf/cli-bench.py`（场景在 `cli-scenarios.json`，预算写回 `compose/client-operations/perf/budgets.json`）。按已登记场景预热 5 次、采样 30 次，保留命令从启动到退出的墙钟 p95、绝对峰值 RSS、实际业务断言和原始样本。原 Kotlin 侧的 `run-gate.mjs` 采集器随 `compose/client-operations/perf` 的 Node 工具一并删除，历史数值留在 `budgets.json` 的 `history`。保留同一产品提交和各自观测窗口，证据回写对应 change。生产异步取消、恢复及收据须以实际提交服务端和安装包验证。
 
 
 现金导入的 PostgreSQL 首次支付镜像批写要核实际适用分布、原端点顺序、成员、数据库返回 ID 和修订、触发器、批后故障回滚及旧版本回退。同一源码依赖和事实初态才用于配对归因；整程服务进程峰值与正式单请求窗口各自记录。原键恢复若仍等待真实后台，须保留该时间。
@@ -754,7 +754,7 @@ Multipart 迁移必须累计实际原始请求流，不能只加文件正文或�
 
 ### 在线账本验证
 
-从 compose/rust 运行 scripts/verify/run-all.sh 做 SQLite 回归。通过 scripts/verify/cash-page.py、cash-atomic.py 及实际 CLI 覆盖现金业务，使用显式指定的 PostgreSQL 专用测试库验证相同操作。导入回归保留真实格式脱敏语料和来源对照。账单原件只允许按授权在本机读取。
+从 rust 运行 scripts/verify/run-all.sh 做 SQLite 回归。通过 scripts/verify/cash-page.py、cash-atomic.py 及实际 CLI 覆盖现金业务，使用显式指定的 PostgreSQL 专用测试库验证相同操作。导入回归保留真实格式脱敏语料和来源对照。账单原件只允许按授权在本机读取。
 
 解析边界按来源、行与文件分别验证。检查银行实际入账金额与币种、日期、交易方向、重复交易编号、无编号流水的重叠范围、组合付款、退款、转账和重复文件。验证预览、确认及重试使用同一份计划。PDFium 在隔离进程内读取加密 PDF，验证密码重试、预算和失败清理。R2 只暂存解析结果、原文、摘要和必要的批次信息。
 
@@ -780,7 +780,7 @@ Apple Keychain 的真实系统测试须使用测试二进制授权声明、已�
 
 现金导入的身份脱敏月度切片、独立期望、实际格式生成器及双后端／真实浏览器入口见 [导入回归夹具](../../../docs/import/cash-import-fixtures.md)。该文档明确本批保留真实日期和金额的用户授权边界，不是原始个人账单的通用入库许可。
 
-`compose/qa/web` 的 `npm run test:node` 收集全部 `*.node-test.mjs`，包含通过真实 Chromium 执行的 Web 控件语义生命周期回归；先执行 `npm ci` 和 `npx playwright install chromium`，或设置 `PLAYWRIGHT_CHROME_PATH`。Python 构建工具测试的直接入口为 `python3 compose/tests/test_build_wasm_web.py`，discovery 入口为 `python3 -m unittest discover -s compose/tests -p 'test_build_wasm_web.py'`；两入口均收集所有 11 项测试。完整 E2E 的本地注册案例仍需要专用 Kotlin 后端，`FT_API_PROXY_ORIGIN` 指向该本机服务。 PR 的 `Compose Web E2E` 使用临时 SQLite 与本机后端运行完整套件；可先用 `node compose/qa/web/scripts/start-compose-demo.mjs --build-only` 完成冷构建及产物指纹校验，再运行现有 E2E 入口。
+`qa/web` 的 `npm run test:node` 收集全部 `*.node-test.mjs`，包含通过真实 Chromium 执行的 Web 控件语义生命周期回归；先执行 `npm ci` 和 `npx playwright install chromium`，或设置 `PLAYWRIGHT_CHROME_PATH`。Python 构建工具测试的直接入口为 `python3 compose/tests/test_build_wasm_web.py`，discovery 入口为 `python3 -m unittest discover -s compose/tests -p 'test_build_wasm_web.py'`；两入口均收集所有 11 项测试。完整 E2E 的本地注册案例仍需要专用 Kotlin 后端，`FT_API_PROXY_ORIGIN` 指向该本机服务。 PR 的 `Compose Web E2E` 使用临时 SQLite 与本机后端运行完整套件；可先用 `node qa/web/scripts/start-compose-demo.mjs --build-only` 完成冷构建及产物指纹校验，再运行现有 E2E 入口。
 
 Apple 文件租约的锁 inode 必须位于可删除事实目录之外，持有到数据库真实关闭及文件／密钥清理完成；不要在释放前 unlink 锁文件。完整范围摘要须消除拼接歧义并拒绝孤立 UTF-16 代理项。close 报错后不可重复关闭可能被系统复用的 FD；实际故障回归可以先破坏自有合成描述符得到 EBADF，再复用编号验证重复释放不误关其他文件。此原语不等于缓存工厂、跨进程崩溃恢复或应用登出组合已经完成。
 

@@ -18,9 +18,12 @@ compose/.gradle
 compose/build
 compose/**/build
 compose/kotlin-js-store
-compose/qa/web/node_modules
-compose/qa/web/test-results
-compose/qa/web/playwright-report
-compose/qa/local-evidence
+**/qa/
+compose/rust/
+rust/
+**/scripts/gate/fixtures-full/map.json
+!rust/scripts/gen-identity.py
+!rust/crates/ft-contracts/*.json
+compose/local.properties
 **/__pycache__
 **/*.pyc

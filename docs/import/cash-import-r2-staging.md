@@ -24,4 +24,4 @@
 
 `FT_IMPORT_STAGING_TTL_SECONDS` 默认为 1800 秒，允许 1 到 1800 秒。追加文件或重新预览不延长保留期。到期即禁止读取，物理删除时间取决于服务运行和网络状况。
 
-[后台清理](../../compose/rust/crates/ft-server/src/import/staging.rs)按 `FT_IMPORT_STAGING_SWEEP_SECONDS` 指定的间隔运行，默认 30 秒。每页数量由 `FT_IMPORT_STAGING_SWEEP_PAGE_SIZE` 设置，默认 100。两项均需为正整数。R2 清理失败会记录“导入暂存清理未完成”，下一轮继续尝试。部署时需观察清理告警并配置私有存储生命周期作为兜底。体积上限与运行说明见 [Compose 与服务端配置](../../compose/README.md)。
+[后台清理](../../rust/crates/ft-server/src/import/staging.rs)按 `FT_IMPORT_STAGING_SWEEP_SECONDS` 指定的间隔运行，默认 30 秒。每页数量由 `FT_IMPORT_STAGING_SWEEP_PAGE_SIZE` 设置，默认 100。两项均需为正整数。R2 清理失败会记录“导入暂存清理未完成”，下一轮继续尝试。部署时需观察清理告警并配置私有存储生命周期作为兜底。体积上限与运行说明见 [Compose 与服务端配置](../../compose/README.md)。
