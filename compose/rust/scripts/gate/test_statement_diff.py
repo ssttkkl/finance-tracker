@@ -99,13 +99,13 @@ class StatementDiffTest(unittest.TestCase):
         self.assertEqual(gate["local_postgres"]("postgresql://127.0.0.1:3344/diff_test").port, 3344)
 
     def test_different_receipt_with_same_counts(self):
-        first = dict(receipt_id="r", batch_id="b", inserted=1, drafts=0, ledger_seq=3)
-        replay = dict(replayed=True, receipt_id="r", result_summary=dict(first, entries=1))
-        self.assertTrue(gate["same_receipt"](first, replay))
-        self.assertFalse(gate["same_receipt"](first, dict(replay, receipt_id="other")))
-        for key in ("batch_id", "inserted", "drafts", "ledger_seq"):
-            changed = dict(replay, result_summary=dict(replay["result_summary"], **{key: "other"}))
-            self.assertFalse(gate["same_receipt"](first, changed))
+        first = dict(receipt_id="r", batch_id="b", inserted=1, updated=2, drafts=0, ledger_seq=3)
+        self.assertTrue(gate["same_receipt"](first, dict(first)))
+        for key in first:
+            self.assertFalse(gate["same_receipt"](first, dict(first, **{key: "other"})))
+        self.assertFalse(gate["same_receipt"](first, dict(first, replayed=True)))
+        self.assertFalse(gate["same_receipt"](first, dict(first, drafts=False)))
+        self.assertFalse(gate["same_receipt"]({}, {}))
 
     def test_cleanup_after_failure(self):
         env = {"FT_TEST_POSTGRES_URL": "postgresql://localhost/ft_test"}

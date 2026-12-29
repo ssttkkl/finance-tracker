@@ -122,6 +122,12 @@ CLI MUST 在发送可恢复写入前固定原身份、工作区、操作身份�
 - **THEN** CLI MUST 只查询一次原操作的收据。原收据必须与写入种类及对应计划一致，仍不明确时非零退出并返回 result_unknown 和原 operation_id
 - **AND** 成功的收支命令只输出对应的业务结果，不合成旧账户汇总或账户修改字段
 
+#### Scenario: 同一批次确认返回相同结果
+
+- **WHEN** 按批次确认已成功，用户用同一操作键再次确认，或终端在响应丢失后查回原收据
+- **THEN** 服务端和终端 MUST 返回与首次确认完全相同的 `receipt_id`、`batch_id`、`inserted`、`updated`、`drafts` 和 `ledger_seq`，不嵌套内部摘要或追加重放标记
+- **AND** 暂存已过期也可查回原收据。重复请求不得再次改变账本版本、流水、关联或映射
+
 #### Scenario: 确认导入没有收到有效收据
 
 - **WHEN** import run 或 import confirm 发出确认后连接中断、提交状态未知或没有收到完整收据

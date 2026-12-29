@@ -330,6 +330,8 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 返回改账户时用 `ft-cli import preview --batch-id "$BATCH_ID" --map s2=56`。只改指定来源，其余选择不变，无需重新上传。改选成功后使用新的 `batch_id`。服务端拒绝改选时原预览仍保留。预览结果与 `--account-id` 或任一 `--map` 不一致时，CLI 返回 `import_preview_invalid`，请重新准备文件。准备 ID 和预览 ID 不能混用。
 
+`import confirm` 成功后直接返回 `receipt_id`、`batch_id`、`inserted`、`updated`、`drafts` 和 `ledger_seq`。`import run` 在 `confirm` 中返回同一结构。原操作重试或查回时，字段、笔数和版本与首次确认完全相同。暂存过期后仍可找回已提交的收据。
+
 确认时不能换账户或传入账本版本。文件、账本变化或预览过期时，重新准备并预览。确认响应中断或收据不完整时，CLI 会按原操作键查询一次。仍无法确定时，错误结果中会列出 `batch_id` 和 `operation_id`。使用 `ft-cli import confirm "$BATCH_ID" --idempotency-key "$OPERATION_ID"` 继续。未指定操作键时，同一批次默认使用同一个键。若返回 `mutation_idempotency_conflict`，说明这个键已用于其他操作或批次，本次确认被拒绝。请先检查原操作和批次，不要直接换键重发。
 
 `ft-cli import run ~/账单/微信.xlsx --account-id 1` 会直接确认入账。也可以用 `ft-cli import run --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` 直接导入准备好的文件。命令会在确认前检查预览对应的准备 ID、账户选择和批次状态。检查失败时停止，不能把返回的批次直接用于确认。

@@ -153,14 +153,39 @@ with tempfile.TemporaryDirectory() as temp:
     cli("import", "confirm", batch, "--idempotency-key", "expired", fail="import_batch_expired")
     other_batch = str(uuid.uuid4())
     session = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())
-    conn = http.client.HTTPConnection("127.0.0.1", urllib.parse.urlsplit(base).port, timeout=10)
-    conn.request("POST", f"/api/v1/cash-import/batches/{other_batch}/confirm", b"{}",
-                 {"Content-Type":"application/json", "Authorization":"Bearer "+session["token"],
-                  "x-ft-workspace-id":session["active_workspace_id"], "Idempotency-Key":"refund"})
-    response = conn.getresponse()
-    rejected = json.loads(response.read())
-    conn.close()
-    assert response.status == 409 and rejected["error"]["code"] == "mutation_idempotency_conflict"
+    # 暂存已过期，三种入口都必须依赖已提交的完整收据。
+    headers = {"Content-Type":"application/json", "Authorization":"Bearer "+session["token"],
+               "x-ft-workspace-id":session["active_workspace_id"], "Idempotency-Key":"refund"}
+    def read_receipt(method, path):
+        conn = http.client.HTTPConnection("127.0.0.1", urllib.parse.urlsplit(base).port, timeout=10)
+        conn.request(method, "/api/v1/"+path, b"{}" if method == "POST" else None, headers)
+        response = conn.getresponse()
+        data = json.loads(response.read())
+        conn.close()
+        return response.status, data
+
+    paths = [("POST", f"cash-import/batches/{batch}/confirm"),
+             ("GET", "cash-mutations/receipts/by-key?key=refund"),
+             ("GET", "cash-mutations/receipts/"+replay["receipt_id"])]
+    condition = "WHERE idempotency_key='refund'"
+    summary = json.loads(sql("SELECT CAST(result_summary AS TEXT) FROM cash_mutation_receipts "+condition))
+    def replace_summary(value):
+        sql(f"UPDATE cash_mutation_receipts SET result_summary='{json.dumps(value)}' {condition}")
+
+    try:
+        for damaged in [{k:v for k,v in summary.items() if k!="batch_id"}, dict(summary,batch_id=other_batch),
+                        dict(summary,entries=99),dict(summary,drafts=summary["inserted"]+1)]:
+            replace_summary(damaged)
+            for method,path in paths:
+                status, error = read_receipt(method,path)
+                assert status == 500 and error["error"]["code"] == "storage_decode_failed", (method,status,error.get("error"))
+    finally:
+        replace_summary(summary)
+    for method,path in paths:
+        assert read_receipt(method,path) == (200,replay)
+    assert counts() == before
+    status,rejected = read_receipt("POST", f"cash-import/batches/{other_batch}/confirm")
+    assert status == 409 and rejected["error"]["code"] == "mutation_idempotency_conflict"
     assert rejected.get("commit_state") == "not_committed"
     cli("import", "confirm", other_batch, "--idempotency-key", "refund", fail="mutation_idempotency_conflict")
     assert counts() == before

@@ -286,6 +286,13 @@ def main():
     check("同键并发确认", [status for status, _ in results], [200] * 6)
     receipts = {result.get("receipt_id") for _, result in results}
     check("只返回同一张收据", len(receipts) == 1 and None not in receipts, True)
+    original = results[0][1]
+    check("并发确认仅返回业务字段", sorted(original),
+          ["batch_id", "drafts", "inserted", "ledger_seq", "receipt_id", "updated"])
+    check("每次确认返回完整原收据", all(body == original for _, body in results), True)
+    for path in ("by-key?key=fault-concurrent", original["receipt_id"]):
+        status, saved = call("GET", "/api/v1/cash-mutations/receipts/" + path, None, auth)
+        check("按键或编号查回相同导入收据", (status, saved == original), (200, True))
     _, version = call("GET", "/api/v1/ledger/version", None, auth)
     check("并发确认只推进一次版本", version["ledger_seq"], baseline + 1)
 

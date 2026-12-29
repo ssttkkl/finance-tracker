@@ -1629,7 +1629,7 @@ with tempfile.TemporaryDirectory() as temp:
             assert plan["items"][0]["relations"][0]["projection"]["amount"] == expected
         receipt = cli("import","confirm",plan["batch_id"])
         replay = cli("import","confirm",plan["batch_id"])
-        assert replay["receipt_id"] == receipt["receipt_id"] and replay["replayed"], replay
+        assert replay == receipt
         dates = ("--timezone","Asia/Shanghai","--date-from","2026-09-"+day,"--date-to","2026-09-"+day,"--json")
         result = cli("cash","list","--start-index","0","--hide-zero-amount","false",*dates)["page"]
         assert [Decimal(i["amount"]) for i in result["items"] if Decimal(i["amount"]) <= 0] == [Decimal(expected)], result
@@ -1957,7 +1957,7 @@ with tempfile.TemporaryDirectory() as temp:
                 assert previous_ids == {r for c in suggestions(old) if "accept" in c["allowed_actions"] for r in c["relation_ids"]}
             saved = cli("import","confirm",batch["batch_id"])
             replay = cli("import","confirm",batch["batch_id"])
-            assert replay["replayed"] and replay["receipt_id"] == saved["receipt_id"]
+            assert replay == saved
             if earlier and files == batches[first][0]:
                 old = sql(f"SELECT id FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='{party}' AND record_type='consumption'")
                 previous_ids = {r for c in suggestions(old) if "accept" in c["allowed_actions"] for r in c["relation_ids"]}

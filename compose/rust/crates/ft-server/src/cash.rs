@@ -106,6 +106,27 @@ pub(crate) async fn replay(
     };
     let summary: Value =
         serde_json::from_str(&summary).map_err(|_| FtError::internal("storage_decode_failed"))?;
+    // 原键已被其他批次或操作占用时，本次确认没有写入。
+    if let Replay::Import(expected) = request {
+        if operation != "import_confirm" || plan.as_deref() != Some(expected) {
+            return Err(FtError::conflict("mutation_idempotency_conflict")
+                .with_details(json!({"commit_state":"not_committed"})));
+        }
+    }
+    if operation == "import_confirm" && matches!(request, Replay::Lookup | Replay::Import(_)) {
+        let invalid = || FtError::internal("storage_decode_failed");
+        let batch = plan.as_deref().ok_or_else(invalid)?;
+        let context = context.ok_or_else(invalid)?;
+        if context == ft_core::json::sha256_hex(batch) {
+            let receipt = crate::import::confirmation::batch_receipt(&id, batch, summary)?;
+            return Ok(Some(json!(receipt)));
+        }
+        // 在线提交绑定会话，不能当成同一计划的终端确认。
+        let session = summary["session_id"].as_str().ok_or_else(invalid)?;
+        if context != ft_core::json::sha256_hex(session) || summary["plan_id"] != batch {
+            return Err(invalid());
+        }
+    }
     match request {
         Replay::Account(kind, expected) if operation != kind || digest != expected => {
             Err(FtError::conflict("mutation_idempotency_conflict"))
@@ -181,22 +202,6 @@ pub(crate) async fn replay(
                 return Err(FtError::internal("storage_decode_failed"));
             }
             Ok(Some(summary))
-        }
-        Replay::Import(batch)
-            if operation == "import_confirm"
-                && plan.as_deref() == Some(batch)
-                && context == Some(ft_core::json::sha256_hex(batch)) =>
-        {
-            Ok(Some(json!({
-                "receipt_id": id, "result_summary": summary, "replayed": true
-            })))
-        }
-        // 按批次确认时，已占用的键排除了本次写入。在线查收据时不能推断整个计划的状态。
-        Replay::Import(batch)
-            if operation != "import_confirm" || plan.as_deref() != Some(batch) =>
-        {
-            Err(FtError::conflict("mutation_idempotency_conflict")
-                .with_details(json!({"commit_state":"not_committed"})))
         }
         _ => Err(FtError::conflict("mutation_idempotency_conflict")),
     }

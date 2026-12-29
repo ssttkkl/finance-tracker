@@ -104,4 +104,4 @@ ft import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 ## 中断后继续
 
-用 `ft import status "$BATCH_ID"` 查看批次。确认结果未知时，在批次有效期内使用原 ID 和原幂等键重试。不要重新执行 `import run` 创建新批次。批次过期或缺少原参数时，先查证入账结果。
+用 `ft import status "$BATCH_ID"` 查看批次。确认结果未知时，使用原批次 ID 和原操作键重试 `ft import confirm`。即使暂存已过期，已提交的操作仍返回原收据。按顶层 `receipt_id` 和 `batch_id` 识别收据，读取 `inserted`、`updated`、`drafts` 和 `ledger_seq`。首次确认、重试和断线查回的结果相同。不要重新执行 `import run` 创建新批次。缺少原参数时先查证入账结果。

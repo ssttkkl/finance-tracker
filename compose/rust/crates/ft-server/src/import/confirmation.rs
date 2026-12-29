@@ -502,6 +502,23 @@ pub(super) async fn lock_accounts(
     Ok(())
 }
 
+pub(crate) fn batch_receipt(
+    id: &str,
+    batch: &str,
+    mut summary: serde_json::Value,
+) -> FtResult<ft_contracts::ImportReceipt> {
+    let fields = summary.as_object_mut().ok_or_else(invalid)?;
+    let entries = fields.remove("entries").ok_or_else(invalid)?;
+    if fields.get("inserted") != Some(&entries)
+        || fields.contains_key("receipt_id")
+        || uuid::Uuid::parse_str(id).is_err()
+    {
+        return Err(invalid());
+    }
+    fields.insert("receipt_id".into(), json!(id));
+    ft_contracts::ImportReceipt::decode(&summary, batch).ok_or_else(invalid)
+}
+
 async fn cli_receipt(
     tx: &mut WorkspaceTx,
     workspace: &str,
@@ -510,15 +527,11 @@ async fn cli_receipt(
     summary: String,
     created: String,
 ) -> FtResult<Receipt> {
-    #[derive(serde::Deserialize)]
-    struct Saved {
-        batch_id: String,
-        inserted: i32,
-        updated: i32,
-        drafts: i32,
-        ledger_seq: i64,
-    }
-    let saved: Saved = serde_json::from_str(&summary).map_err(|_| invalid())?;
+    let saved = batch_receipt(
+        &id,
+        &command.plan_id,
+        serde_json::from_str(&summary).map_err(|_| invalid())?,
+    )?;
     const SQL:&str="SELECT outcome,COUNT(*) FROM cash_mutation_results WHERE workspace_id=$1 AND receipt_id=$2 AND result_kind='row' GROUP BY outcome";
     macro_rules! counts {
         ($db:expr) => {
@@ -563,8 +576,7 @@ async fn cli_receipt(
             _ => return Err(invalid()),
         }
     }
-    if saved.batch_id != command.plan_id
-        || saved.inserted != result.posted_count + result.draft_count
+    if saved.inserted != result.posted_count + result.draft_count
         || saved.updated != result.updated_count
         || saved.drafts != result.draft_count
     {

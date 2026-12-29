@@ -141,3 +141,28 @@ pub struct ImportPage {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportConfirm {}
+
+/// 批次确认、同键重试和查回收据使用同一组业务字段。
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportReceipt {
+    pub receipt_id: String,
+    pub batch_id: String,
+    pub inserted: i32,
+    pub updated: i32,
+    pub drafts: i32,
+    pub ledger_seq: i64,
+}
+
+impl ImportReceipt {
+    pub fn decode(value: &serde_json::Value, batch: &str) -> Option<Self> {
+        use serde::Deserialize;
+        value.as_object()?;
+        let receipt = Self::deserialize(value).ok()?;
+        (receipt.batch_id == batch
+            && (0..=receipt.inserted).contains(&receipt.drafts)
+            && receipt.updated >= 0
+            && receipt.ledger_seq > 0)
+            .then_some(receipt)
+    }
+}

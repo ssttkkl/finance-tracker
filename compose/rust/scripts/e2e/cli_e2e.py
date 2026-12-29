@@ -365,37 +365,32 @@ def interrupted_write(args, mode, other_batch=None, *, other_account=None):
             elif submit and mode=="unknown":
                 status = 409
                 data = b'{"error":{"code":"result_unknown"},"commit_state":"unknown"}'
-            elif submit and mode in ("array", "array_replay", "array_lookup"):
+            elif (submit and mode == "array") or ((submit or lookup) and mode == "array_lookup"):
                 receipt = json.loads(data)
-                counts = [receipt[field] for field in ("batch_id", "inserted", "drafts", "ledger_seq")]
-                if mode == "array":
-                    data = json.dumps([receipt["receipt_id"], *counts]).encode()
-                else:
-                    counts.insert(1, receipt["inserted"])
-                    data = json.dumps(dict(receipt_id=receipt["receipt_id"], replayed=True,
-                                           result_summary=counts)).encode()
-            elif lookup and mode == "array_lookup":
+                data = json.dumps([receipt[k] for k in
+                    ("receipt_id","batch_id","inserted","updated","drafts","ledger_seq")]).encode()
+            elif submit and mode == "wrapped_receipt":
                 receipt = json.loads(data)
-                receipt["result_summary"] = [receipt["result_summary"][field] for field in
-                                             ("batch_id", "entries", "inserted", "drafts", "ledger_seq")]
-                data = json.dumps(receipt).encode()
+                rid = receipt.pop("receipt_id")
+                data = json.dumps(dict(receipt_id=rid,replayed=True,
+                                       result_summary=dict(receipt, entries=receipt["inserted"]))).encode()
             elif submit and mode == "nested_unknown":
                 status = 409
                 data = b'{"error":{"code":"proxy_error","details":{"commit_state":"unknown"}}}'
-            elif submit and mode in ("blank", "conflicting", "false_replay"):
+            elif submit and mode in ("blank", "conflicting", "excess_drafts"):
                 body = json.loads(data)
                 if mode == "blank":
                     body["receipt_id"] = "  "
                 elif mode == "conflicting":
                     body["commit_state"] = "unknown"
                 else:
-                    body = dict(receipt_id=body.pop("receipt_id"), result_summary=dict(body, entries=99))
+                    body["drafts"] = body["inserted"] + 1
                 data = json.dumps(body).encode()
             elif submit and mode == "malformed":
                 data = b"bad gateway"
             elif lookup and mode == "wrong_batch":
                 body = json.loads(data)
-                body["result_summary"]["batch_id"] = "other"
+                body["batch_id"] = "other"
                 data = json.dumps(body).encode()
             elif (submit and mode == "incomplete") or mode == "both_incomplete":
                 body = json.loads(data)
@@ -911,7 +906,7 @@ def main():
         record("map.components." + state, stored == list(zip([accounts["支付宝"], accounts["建行"]], amounts)), str(stored))
     record("edit.committed", cli("import", "preview", "--batch-id", page["batch_id"], *both, expect_ok=False).returncode != 0)
     again = cli_json("import", "confirm", page["batch_id"], "--idempotency-key", "mixed-1")
-    record("map.replay", again["receipt_id"] == receipt["receipt_id"])
+    record("map.replay", again == receipt)
     original_plan = page
     # 以同一工作区和时区读取第一页、下一页和整组月度汇总。
     scope = ["--workspace",workspace_id,"--account",str(accounts["支付宝"]),"--state","posted","--timezone","Asia/Shanghai","--json"]
@@ -979,7 +974,7 @@ def main():
     record("import.run[ccb-debit-01.xls].rows", imported.get("ccb-debit-01.xls") == 11, str(imported))
 
     for mode in ("disconnect", "incomplete", "wrong_batch", "missing", "unknown", "malformed",
-                 "blank", "conflicting", "false_replay", "nested_unknown", "array", "array_replay", "array_lookup"):
+                 "blank", "conflicting", "excess_drafts", "nested_unknown", "array", "wrapped_receipt", "array_lookup"):
         args = mapped_inputs("wechat-02.xlsx", accounts["微信"])
         options = ["--idempotency-key", "import +/?&="] if mode == "disconnect" else []
         calls, result = interrupted_write(["import", "run", *args, *options], mode)
@@ -989,14 +984,14 @@ def main():
         assert calls[-1] == ("GET", "/api/v1/cash-mutations/receipts/by-key?" + urlencode({"key": posted[0][2]}), None)
         payload = json.loads(result.stdout)
         replay = cli_json("import", "confirm", batch, *options)
-        assert replay["replayed"] and replay["result_summary"]["batch_id"] == batch
+        assert set(replay) == {"receipt_id","batch_id","inserted","updated","drafts","ledger_seq"} and replay["batch_id"] == batch
         if mode in ("wrong_batch", "missing", "array_lookup"):
             assert result.returncode != 0
             assert payload["error"] == dict(code="result_unknown", batch_id=batch, operation_id=posted[0][2],
                                             commit_state="unknown")
         else:
             assert result.returncode == 0 and payload["confirm"]["batch_id"] == batch
-            assert payload["confirm"]["receipt_id"] == replay["receipt_id"]
+            assert payload["confirm"] == replay
             assert payload["confirm"]["inserted"] == 0
         record("import.recover." + mode, True)
 
@@ -1014,8 +1009,7 @@ def main():
     record("import.review", "items" in review, str(review)[:120])
 
     replay = cli_json("import", "confirm", batch_id, "--idempotency-key", "e2e-step")
-    record("import.confirm.replay", replay.get("replayed") and
-           replay.get("receipt_id") == staged["confirm"]["receipt_id"])
+    record("import.confirm.replay", replay == staged["confirm"])
     baseline = cli_json("ledger", "version")["ledger_seq"]
     preview = cli_json("import", "preview", os.path.join(ROOT, "scripts", "corpus", "wechat.csv"),
                        "--account-id", str(accounts["微信"]))
@@ -1176,7 +1170,7 @@ def main():
     saved = cli_json("import", "confirm", batch)
     replay = cli_json("import", "confirm", batch)
     after = [r for r in dump("cash_transactions") if r.get("counterparty") == "咖啡店" and r.get("note") == "咖啡两杯"]
-    record("update.replayed", saved["receipt_id"] == replay["receipt_id"] and replay["result_summary"]["updated"] == 1 and saved["updated"] == 1 and saved["inserted"] == 0)
+    record("update.replayed", saved == replay and saved["updated"] == 1 and saved["inserted"] == 0)
     record("update.identity", len(after) == 1 and after[0]["id"] == old[0]["id"] and amendment_preview()["total"] == 0)
     check_edit(workspace_id)
     check_transfer(workspace_id)

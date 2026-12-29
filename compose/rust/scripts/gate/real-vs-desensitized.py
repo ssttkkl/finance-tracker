@@ -138,7 +138,7 @@ def run_side(label, corpus, files, order, database, workdir, restore):
                 first_batch = result["batch_id"]
                 first_receipt = result["confirm"]
 
-        # 同键同批次重放：必须返回同一张收据（replayed=true，result_summary 与首次一致）。
+        # 同键同批次重放必须返回与首次完全一致的收据。
         replay_same_key = server.cli_json("import", "confirm", str(first_batch),
                                          "--idempotency-key", str(first_key))
         # 新键再导同一份文件：身份去重生效，必须 0 新增。
@@ -222,12 +222,12 @@ def collect(database, restore):
 
 # ---------- 比较 ----------
 def same_receipt(first, replay):
-    summary = replay.get("result_summary") or {}
-    return (replay.get("replayed") is True and bool(first.get("receipt_id"))
-            and first["receipt_id"] == replay.get("receipt_id") and bool(first.get("batch_id"))
-            and all(first.get(k) is not None and first[k] == summary.get(k)
-                    for k in ("batch_id", "inserted", "drafts", "ledger_seq"))
-            and summary.get("entries") == first["inserted"])
+    fields = {"receipt_id", "batch_id", "inserted", "updated", "drafts", "ledger_seq"}
+    return (set(first) == fields and first == replay
+            and all(first[key] for key in ("receipt_id", "batch_id"))
+            and all(type(receipt[key]) is int and receipt[key] >= 0
+                    for receipt in (first, replay) for key in ("inserted", "updated", "drafts", "ledger_seq"))
+            and first["drafts"] <= first["inserted"])
 
 
 def compare_round(round_index, real, des, order):

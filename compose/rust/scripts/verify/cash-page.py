@@ -2792,8 +2792,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert sql(f"SELECT ledger_seq FROM workspaces WHERE id='{workspace}'") == seq
         receipt = cli("import",*command)
         replay = cli("import",*command)
-        assert receipt["inserted"] == 8 and replay["replayed"] and replay["receipt_id"] == receipt["receipt_id"]
-        assert all(replay["result_summary"][k] == v for k,v in receipt.items() if k != "receipt_id")
+        assert receipt["inserted"] == 8 and replay == receipt
         states = results(receipt,kind="relation",limit=10)["items"]
         assert sorted(item["outcome"] for item in states) == ["confirmed","confirmed","draft","ignored"]
         for item in states:

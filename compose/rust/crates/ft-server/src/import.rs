@@ -1563,6 +1563,11 @@ async fn confirm_plan(
         json!({ "batch_id": batch_id, "inserted": inserted, "updated": updated, "drafts": drafts, "entries": inserted, "ledger_seq": ledger_seq })
     };
     let summary = result.to_string();
+    let receipt = if command.is_some() {
+        result
+    } else {
+        json!(confirmation::batch_receipt(&receipt_id, batch_id, result)?)
+    };
     macro_rules! save_receipt {
         ($tx:expr, $sql:literal) => {{
             sqlx::query($sql)
@@ -1614,17 +1619,8 @@ async fn confirm_plan(
     })?;
     if command.is_some() {
         state.staging.remove(key).await;
-        return Ok(result);
     }
-
-    Ok(json!({
-        "receipt_id": receipt_id,
-        "batch_id": batch_id,
-        "inserted": inserted,
-        "updated": updated,
-        "drafts": drafts,
-        "ledger_seq": ledger_seq,
-    }))
+    Ok(receipt)
 }
 
 /// 一条已入账的现金记录同时写成分录、组成项与成员：这是「分录即事实」的最小完整形态。
