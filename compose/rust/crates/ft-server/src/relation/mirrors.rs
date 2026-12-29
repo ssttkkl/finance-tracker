@@ -83,6 +83,7 @@ pub(super) fn suggest(
                 // 只用稳定来源标识排列建议，不能用它确定自动合并。
                 rows.sort_unstable_by_key(|row| (!touched(row), row.order_key()));
             }
+            align_suggestions(&mut platforms, &mut banks, touched);
             for (&platform, &bank) in platforms.iter().zip(&banks) {
                 if !touched(platform) && !touched(bank) {
                     continue;
@@ -117,6 +118,60 @@ pub(super) fn suggest(
         }
     }
     Ok(result)
+}
+
+// 只调整建议的排列，保留全部候选参与唯一性检查。按证据建索引，避免同日等额消费两两比较。
+fn align_suggestions<'a>(
+    platforms: &mut [&'a Side],
+    banks: &mut [&'a Side],
+    touched: impl Fn(&Side) -> bool,
+) {
+    if platforms.is_empty() || banks.is_empty() || (platforms.len() == 1 && banks.len() == 1) {
+        return;
+    }
+    let mut rank = BTreeMap::new();
+    for key in [
+        |s: &Side| s.order.transaction.clone(),
+        |s: &Side| s.order.merchant.clone(),
+        |s: &Side| valid_provider_id(&s.counterparty).map(str::to_ascii_lowercase),
+    ] {
+        let left = unique_by(platforms, key);
+        let right = unique_by(banks, key);
+        for (value, platform) in left {
+            let (Some(platform), Some(&Some(bank))) = (platform, right.get(&value)) else {
+                continue;
+            };
+            if rank.contains_key(&platform.part.parent)
+                || rank.contains_key(&bank.part.parent)
+                || (!touched(platform) && !touched(bank))
+                || proof(platform, bank).is_none()
+            {
+                continue;
+            }
+            let position = rank.len();
+            rank.insert(platform.part.parent, position);
+            rank.insert(bank.part.parent, position);
+        }
+    }
+    for rows in [platforms, banks] {
+        rows.sort_by_cached_key(|s| rank.get(&s.part.parent).copied().unwrap_or(usize::MAX));
+    }
+}
+
+fn unique_by<'a>(
+    rows: &[&'a Side],
+    key: fn(&Side) -> Option<String>,
+) -> BTreeMap<String, Option<&'a Side>> {
+    let mut index = BTreeMap::new();
+    for &row in rows {
+        if let Some(value) = key(row) {
+            index
+                .entry(value)
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(row));
+        }
+    }
+    index
 }
 
 fn alternatives(fixed: &Side, others: &[&Side]) -> Vec<super::Endpoint> {

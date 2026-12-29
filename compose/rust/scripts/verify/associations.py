@@ -1437,12 +1437,15 @@ with tempfile.TemporaryDirectory() as temp:
     mirror("01", True, "茶馆01", "confirmed")
     mirror("02", False, "茶馆02", "confirmed")
     mirror("03", True, "平台收单", "draft")
-    def mirror_choice(party):
+    def mirror_endpoints(party):
         row = sql(f"""SELECT CAST(r.primary_transaction_id AS TEXT) || ',' || CAST(r.secondary_transaction_id AS TEXT)
-            FROM transaction_relations r JOIN cash_transactions t ON t.id=r.primary_transaction_id
+            FROM transaction_relations r JOIN cash_transactions t ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id
             WHERE r.workspace_id='{workspace}' AND t.counterparty='{party}'
                 AND r.kind='payment_mirror' AND r.active AND r.state='draft'""")
-        left,right=row.split(",")
+        return row.split(",")
+
+    def mirror_choice(party):
+        left,right=mirror_endpoints(party)
         source,=suggestions(left)
         other,=suggestions(right)
         assert source["allowed_actions"] == other["allowed_actions"] == ["accept","ignore"], (source,other)
@@ -1460,12 +1463,11 @@ with tempfile.TemporaryDirectory() as temp:
     mirror("04", False, "平台收单", "confirmed", proof="mo-04-0")
     mirror("05", True, "茶馆05", "draft", count=2)
 
+    def component(i):
+        return sql(f"SELECT id FROM cash_transaction_components WHERE workspace_id='{workspace}' AND cash_transaction_id={i}")
+
     def mirror_options(party, bank_anchor):
-        row = sql(f"""SELECT CAST(r.primary_transaction_id AS TEXT) || ',' || CAST(r.secondary_transaction_id AS TEXT)
-            FROM transaction_relations r JOIN cash_transactions t ON t.id=r.primary_transaction_id
-            WHERE r.workspace_id='{workspace}' AND t.counterparty='{party}'
-                AND r.kind='payment_mirror' AND r.active AND r.state='draft'""")
-        platform,bank=row.split(",")
+        platform,bank=mirror_endpoints(party)
         anchor,other=(bank,platform) if bank_anchor else (platform,bank)
         choice,=suggestions(anchor)
         candidates=choice["candidates"]
@@ -1477,8 +1479,6 @@ with tempfile.TemporaryDirectory() as temp:
         preview(decide(anchor,key),409)
         preview(decide(other,key,candidate_id=candidates[0]["candidate_id"]),409)
         extra=target(candidates[1])
-        def component(i):
-            return sql(f"SELECT id FROM cash_transaction_components WHERE workspace_id='{workspace}' AND cash_transaction_id={i}")
         for a,b in ((anchor,extra),(extra,anchor)):
             preview(proposal(int(a),int(b),"payment_mirror",anchor_component_id=component(a),target_component_id=component(b)),422)
             assert b not in ids(search(a,kind="payment_mirror"))
@@ -1507,6 +1507,53 @@ with tempfile.TemporaryDirectory() as temp:
     assert sql(f"""SELECT count(DISTINCT entry_id) FROM cash_entry_members m JOIN cash_transactions t
         ON t.workspace_id=m.workspace_id AND t.id=m.transaction_id
         WHERE t.workspace_id='{workspace}' AND t.counterparty='茶馆22'""")=="3"
+
+    # 同日同卡等额消费。商户或支付凭证能区分时优先推荐相符的两端，仍由用户决定。
+    def mirror_evidence(day, shops, bank_rows, *, bank_first=False):
+        purchases = [
+            f"2026-09-{day} 08:0{i}:00,商户消费,{shop},点单,支出,33,建设银行储蓄卡(5678),已支付,pay-{day}-{i},ref-{day}-{i},"
+            for i, shop in enumerate(shops)
+        ]
+        bank = Path(temp) / f"purchases-bank-{day}.csv"
+        bank.write_text("卡号：6222020012345678\n" + bank_header.rstrip() + ",商户单号\n" +
+            "".join(f"{i},消费,人民币,钞,202609{day},-33,{300-33*i},消费,{shop},{order}\n"
+                    for i, (shop, order) in enumerate(bank_rows)))
+        def upload_bank():
+            receipt = cli("import","run",str(bank),"--account-id",account)["confirm"]
+            assert receipt["inserted"] == len(bank_rows)
+        if bank_first:
+            upload_bank()
+        import_rows("purchases-"+day, purchases, account)
+        if not bank_first:
+            upload_bank()
+        for shop, (party, _) in zip(reversed(shops), bank_rows):
+            _,right = mirror_endpoints(shop)
+            assert sql(f"SELECT counterparty FROM cash_transactions WHERE workspace_id='{workspace}' AND id={right}") == party
+
+    mirror_evidence("25", ["餐厅25","书店25"], [("书店25","")])
+    mirror_options("书店25",True)
+    mirror_evidence("26", ["餐厅26","书店26"], [("书店26",""),("餐厅26","")])
+    mirror_evidence("27", ["餐厅27","书店27"], [("平台收单甲","ref-27-1"),("平台收单乙","ref-27-0")],bank_first=True)
+
+    first,bank_a,accept = mirror_choice("餐厅26")
+    second,bank_b,ignore = mirror_choice("书店26")
+    save(preview(decide(first,accept)), "accept-first-mirror")
+    assert mirror_choice("书店26") == (second,bank_b,ignore)
+    save(preview(decide(second,ignore,"ignore")), "ignore-other-mirror")
+    assert sql(f"""SELECT count(DISTINCT entry_id) FROM cash_entry_members
+        WHERE workspace_id='{workspace}' AND transaction_id IN ({first},{second},{bank_a},{bank_b})""") == "3"
+
+    # 两组建议都拒绝后，能另选两组流水，不会被原建议占用。
+    first,bank_a,key_a = mirror_choice("餐厅27")
+    second,bank_b,key_b = mirror_choice("书店27")
+    save(preview(decide(first,key_a,"ignore")), "release-mirror-a")
+    save(preview(decide(second,key_b,"ignore")), "release-mirror-b")
+    for a,b in [(first,bank_b),(second,bank_a)]:
+        command = proposal(int(a),int(b),"payment_mirror",
+                           anchor_component_id=component(a),target_component_id=component(b))
+        save(preview(command), "switch-mirror-"+a)
+        assert sql(f"""SELECT count(DISTINCT entry_id) FROM cash_entry_members
+            WHERE workspace_id='{workspace}' AND transaction_id IN ({a},{b})""") == "1"
 
     for day,action,state in (("23","accept","confirmed"),("24","ignore","ignored")):
         import_rows("payment-"+day,[
