@@ -17,6 +17,7 @@ mod events;
 mod joint;
 mod mirrors;
 mod orders;
+mod refunds;
 mod transfers;
 pub(crate) use decision::{merge, set_state};
 
@@ -182,7 +183,45 @@ struct Key {
     reversal: bool,
 }
 
+// 时间相同的流水按来源和业务行标识排列。parent 只用于定位当前扫描中的事实。
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct MatchPosition {
+    time: i64,
+    source: String,
+    record_id: String,
+    parent: i64,
+}
+
+impl MatchPosition {
+    fn window(start: i64, end: i64) -> std::ops::Range<Self> {
+        let first = |time| Self {
+            time,
+            ..Self::default()
+        };
+        first(start)..first(end + 1)
+    }
+}
+
 impl Side {
+    fn order_key(&self) -> (i64, &str, &str) {
+        (self.occurred.micros(), &self.source, &self.record_id)
+    }
+
+    // 从最近的流水开始查找，普通退款优先取得最近的合格消费。同一时刻按来源正序。
+    fn refund_priority(&self) -> (std::cmp::Reverse<i64>, &str, &str) {
+        let (time, source, record_id) = self.order_key();
+        (std::cmp::Reverse(time), source, record_id)
+    }
+
+    fn position(&self) -> MatchPosition {
+        MatchPosition {
+            time: self.occurred.micros(),
+            source: self.source.clone(),
+            record_id: self.record_id.clone(),
+            parent: self.part.parent,
+        }
+    }
+
     fn event(&self) -> i64 {
         self.mirror
             .map_or(self.part.parent, |id| self.part.parent.min(id))
@@ -792,14 +831,12 @@ pub(crate) async fn preview(
 async fn discover(
     tx: &mut WorkspaceTx,
     workspace: &str,
-    mut sides: Vec<Side>,
+    sides: Vec<Side>,
     batch: Batch<'_>,
 ) -> FtResult<Discovery> {
     if sides.is_empty() {
         return Ok(Discovery::default());
     }
-    sides.sort_unstable_by_key(|side| side.part.parent);
-    let mut ids: Vec<_> = sides.iter().map(|s| s.part.parent).collect();
     let mut transfers = transfers::Transfers::default();
     let Scan {
         prior,
@@ -818,108 +855,14 @@ async fn discover(
     created.extend(mirrors::suggest(
         &mut index, &anchors, &preferred, &peers, &refunds,
     )?);
-    // 普通建议只在商户相同的流水中查找。商户名不参与判断订单是否唯一。
-    let mut merchants = BTreeMap::<_, std::collections::BTreeSet<_>>::new();
-    for (key, bucket) in &index {
-        if key.reversal {
-            continue;
-        }
-        for (position, side) in bucket {
-            let name = side.counterparty.trim().to_lowercase();
-            if !name.is_empty()
-                && !preferred.contains_key(&position.1)
-                && !peers
-                    .get(&position.1)
-                    .is_some_and(|peer| preferred.contains_key(&peer.1))
-            {
-                merchants
-                    .entry((key.clone(), name))
-                    .or_default()
-                    .insert(*position);
-            }
-        }
-    }
-    ids.sort_by_key(|id| !preferred.contains_key(id));
-    for id in &ids {
-        let Some((key, time)) = anchors.get(id) else {
-            continue;
-        };
-        let time = *time;
-        let Some(side) = index.get(key).and_then(|b| b.get(&(time, *id))) else {
-            continue;
-        };
-        let mut opposite = key.clone();
-        opposite.negative = !key.negative;
-        let window = REFUND_WINDOW;
-        let (lo, hi) = if key.negative {
-            (time, time + window)
-        } else {
-            (time - window, time)
-        };
-        let Some(bucket) = index.get(&opposite) else {
-            continue;
-        };
-        let name = side.counterparty.trim().to_lowercase();
-        let ordered = preferred.get(id);
-        let position = if let Some(&position) = ordered {
-            position
-        } else {
-            let Some(refs) = merchants.get(&(opposite.clone(), name.clone())) else {
-                continue;
-            };
-            let mut candidates = refs.range((lo, i64::MIN)..=(hi, i64::MAX));
-            let candidate = if key.negative {
-                candidates.next()
-            } else {
-                candidates
-                    .next_back()
-                    .and_then(|(at, _)| refs.range((*at, i64::MIN)..).next())
-            };
-            let Some(&position) = candidate else { continue };
-            position
-        };
-        let Some(other) = bucket.get(&position) else {
-            continue;
-        };
-        let (primary, secondary) = if key.negative {
-            (side, other)
-        } else {
-            (other, side)
-        };
-        let Ok(edge) = graph::propose(key.kind, &primary.part, &secondary.part) else {
-            continue;
-        };
-        let mut proposal = Proposal::new("refund_offset", primary, secondary, edge.roles);
-        if ordered.is_some() && orders::supports_original_order(primary) {
-            proposal.proof = Some(Proof::OriginalOrder);
-        }
-        if proposal.verified() {
-            proposal.projection()?;
-        } else {
-            if let Some(refs) = merchants.get_mut(&(key.clone(), name.clone())) {
-                refs.remove(&(time, *id));
-            }
-            if let Some(refs) = merchants.get_mut(&(opposite.clone(), name)) {
-                refs.remove(&position);
-            }
-        }
-        if let Some(peer) = peers.get(&primary.part.parent) {
-            if let Some(partner) = bucket.get(peer) {
-                let merchant = partner.counterparty.trim().to_lowercase();
-                if let Some(refs) = merchants.get_mut(&(opposite.clone(), merchant)) {
-                    refs.remove(peer);
-                }
-            }
-        }
-        let a = index.get_mut(key).and_then(|b| b.remove(&(time, *id)));
-        let b = index.get_mut(&opposite).and_then(|b| b.remove(&position));
-        if let (Some(a), Some(b)) = (a, b) {
-            if !peers.contains_key(&a.part.parent) && !peers.contains_key(&b.part.parent) {
-                refunds.add(joint::Origin::Planned(created.len()), a, b);
-            }
-        }
-        created.push(proposal);
-    }
+    refunds::suggest(
+        &mut index,
+        &anchors,
+        &preferred,
+        &peers,
+        &mut refunds,
+        &mut created,
+    )?;
     Ok(Discovery {
         pairs: created,
         joints: refunds.match_channels()?,

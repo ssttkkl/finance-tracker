@@ -81,7 +81,7 @@ pub(super) fn suggest(
             for rows in [&mut platforms, &mut banks] {
                 rows.retain(|row| !orders.contains_key(&row.part.parent));
                 // 只用稳定来源标识排列建议，不能用它确定自动合并。
-                rows.sort_unstable_by_key(|row| (!touched(row), row.occurred, &row.record_id));
+                rows.sort_unstable_by_key(|row| (!touched(row), row.order_key()));
             }
             for (&platform, &bank) in platforms.iter().zip(&banks) {
                 if !touched(platform) && !touched(bank) {

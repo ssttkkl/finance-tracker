@@ -1,5 +1,5 @@
 //! 账号证据只在本次扫描中使用。先按唯一目标分配，再处理短窗口待确认建议。
-use super::{graph, storage, Kind, Proposal, Side, WorkspaceTx, DAY};
+use super::{graph, storage, Kind, MatchPosition, Proposal, Side, WorkspaceTx, DAY};
 use ft_core::{FtError, FtResult};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -97,7 +97,6 @@ impl Directory {
     }
 }
 
-type Position = (i64, i64);
 type AmountKey = (String, ft_core::cash::Amount);
 
 fn amount_key(side: &Side) -> AmountKey {
@@ -110,9 +109,9 @@ fn amount_key(side: &Side) -> AmountKey {
 #[derive(Default)]
 pub(super) struct Transfers {
     outgoing: Vec<Side>,
-    incoming: BTreeMap<Position, Side>,
-    by_account: BTreeMap<i64, BTreeSet<Position>>,
-    by_amount: BTreeMap<AmountKey, BTreeSet<Position>>,
+    incoming: BTreeMap<MatchPosition, Side>,
+    by_account: BTreeMap<i64, BTreeSet<MatchPosition>>,
+    by_amount: BTreeMap<AmountKey, BTreeSet<MatchPosition>>,
     touched: BTreeSet<i64>,
 }
 
@@ -126,15 +125,15 @@ impl Transfers {
         if side.part.amount.negative() {
             self.outgoing.push(side);
         } else {
-            let position = (side.occurred.micros(), side.part.parent);
+            let position = side.position();
             self.by_account
                 .entry(side.part.account)
                 .or_default()
-                .insert(position);
+                .insert(position.clone());
             self.by_amount
                 .entry(amount_key(&side))
                 .or_default()
-                .insert(position);
+                .insert(position.clone());
             self.incoming.insert(position, side);
         }
     }
@@ -148,6 +147,8 @@ impl Transfers {
             return Ok(Vec::new());
         }
         let directory = Directory::load(tx, workspace).await?;
+        self.outgoing
+            .sort_unstable_by(|a, b| a.order_key().cmp(&b.order_key()));
         let mut queue = BTreeSet::new();
         for (i, out) in self.outgoing.iter().enumerate() {
             if let Some(best) = self.best(i, out, &directory, out.occurred.micros())? {
@@ -160,7 +161,7 @@ impl Transfers {
             let i = candidate.index;
             let out = &self.outgoing[i];
             let Some(incoming) = self.incoming.remove(&candidate.destination) else {
-                if let Some(next) = self.best(i, out, &directory, candidate.destination.0)? {
+                if let Some(next) = self.best(i, out, &directory, candidate.destination.time)? {
                     queue.insert(next);
                 }
                 continue;
@@ -208,15 +209,15 @@ impl Transfers {
         let end = start + if unique { 7 * DAY } else { 3 * DAY };
         let name = out.counterparty.trim().to_lowercase();
         let mut best: Option<Candidate> = None;
-        for &pos in bucket.range((from, i64::MIN)..=(end, i64::MAX)) {
-            let incoming = &self.incoming[&pos];
+        for pos in bucket.range(MatchPosition::window(from, end)) {
+            let incoming = &self.incoming[pos];
             if best
                 .as_ref()
-                .is_some_and(|candidate| candidate.destination.0 != pos.0)
+                .is_some_and(|candidate| candidate.destination.time != pos.time)
             {
                 break;
             }
-            if !self.touched.contains(&out.part.parent) && !self.touched.contains(&pos.1) {
+            if !self.touched.contains(&out.part.parent) && !self.touched.contains(&pos.parent) {
                 continue;
             }
             let account = incoming.part.account;
@@ -231,11 +232,10 @@ impl Transfers {
             let same_name = !name.is_empty() && name == incoming.counterparty.trim().to_lowercase();
             let candidate = Candidate {
                 short_window: !unique,
-                gap: pos.0 - start,
+                gap: pos.time - start,
                 no_name_match: !same_name,
-                source: out.part.parent,
-                destination: pos,
                 index,
+                destination: pos.clone(),
             };
             if same_name || name.is_empty() {
                 return Ok(Some(candidate));
@@ -246,15 +246,14 @@ impl Transfers {
     }
 }
 
-// 账号指向优先，按时间差分配，同名仅打破平局。ID 只保证建议稳定，不代表已确认。
+// 账号指向优先，按时间差分配，同名仅打破平局。同分时用按来源排序的转出顺序和转入位置。
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Candidate {
     short_window: bool,
     gap: i64,
     no_name_match: bool,
-    source: i64,
-    destination: Position,
     index: usize,
+    destination: MatchPosition,
 }
 
 #[cfg(test)]

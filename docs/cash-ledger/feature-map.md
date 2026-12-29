@@ -6,7 +6,7 @@
 
 导入后处理关联时，三端和终端共用[收支修改计划](../../compose/rust/crates/ft-server/src/cash_page/draft/)。终端用 ft cash edit 生成预览，用 ft cash commit 提交指定版本。用 `ft cash plan PLAN --item ID --json` 查看预览项目，读取建议标识和备选流水。仅凭关联编号无法改变账本。
 
-[转账建议](../../compose/rust/crates/ft-server/src/relation/transfers.rs)优先匹配已登记的本人账号。唯一命中时可在 7 天内跨币种匹配。没有可靠归属时只建议转出后 72 小时内同币种等额的合规流水。建议都需要本人确认。
+[转账建议](../../compose/rust/crates/ft-server/src/relation/transfers.rs)优先匹配已登记的本人账号。唯一命中时可在 7 天内跨币种匹配。没有可靠归属时只建议转出后 72 小时内同币种等额的合规流水。建议都需要本人确认。转账和[普通退款](../../compose/rust/crates/ft-server/src/relation/refunds.rs)遇到同分候选时，按来源和业务行标识排序。有稳定交易编号的流水调换行序后，建议对象不变。排序不作为自动确认的依据。
 
 [Rust CLI](../../compose/README.md#查询收支) 与 Compose 共用在线收支查询。终端用 `ft cash list` 分页读取，`ft cash summary` 按月和币种汇总。两者都按工作区和时区筛选。按位置续页可传账本版本，版本变化后重新读取。
 
