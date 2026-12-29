@@ -36,7 +36,7 @@ def isolated_environment():
             if not k.startswith("PG") and k != "FT_TEST_POSTGRES_URL"}
 
 
-def pg_query(url, sql):
+def pg_environment(url):
     env = isolated_environment()
     address = local_postgres(url)
     env.update(PGHOST=address.hostname, PGPORT=str(address.port or 5432), PGDATABASE=address.path[1:])
@@ -44,7 +44,11 @@ def pg_query(url, sql):
         env["PGUSER"] = unquote(address.username)
     if address.password:
         env["PGPASSWORD"] = unquote(address.password)
-    return query_rows(["psql", "-Xqtw", "--csv", "-v", "ON_ERROR_STOP=1", "-c", sql], env)
+    return env
+
+
+def pg_query(url, sql):
+    return query_rows(["psql", "-Xqtw", "--csv", "-v", "ON_ERROR_STOP=1", "-c", sql], pg_environment(url))
 
 
 @contextmanager

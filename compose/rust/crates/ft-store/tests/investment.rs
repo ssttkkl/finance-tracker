@@ -1,8 +1,12 @@
 use ft_core::investment::Inputs;
-use ft_store::{investment, migrate::migrate, Db};
+use ft_store::{
+    investment,
+    migrate::{migrate, PostgresStartup},
+    Db,
+};
 
 async fn matrix(db: Db) {
-    migrate(&db).await.unwrap();
+    migrate(&db, PostgresStartup::ValidateOnly).await.unwrap();
     macro_rules! check {
         ($pool:expr, $select:ident) => {{
             let mut tx = $pool.begin().await.unwrap();

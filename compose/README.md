@@ -4,6 +4,61 @@ This is a Kotlin Multiplatform project targeting Android, iOS, Web.
 
 仓库根目录的 `compose.yaml` 会构建 Rust 后端与 Compose Web，由 nginx 同源代理 `/api` 到后端，再由 Caddy 内部 CA 提供局域网 HTTPS。PostgreSQL 与 Caddy CA 数据保存在命名卷中。完整步骤、根证书安装、手工备份和回滚见[本地 Docker + PostgreSQL](../docs/deployment/local-docker-postgres.md)。
 
+## Render 部署
+
+```mermaid
+flowchart LR
+    A[确认目标服务和备份] --> B[在隔离环境验证数据库与暂存]
+    B --> C[切换 API 镜像]
+    C --> D{就绪检查}
+    D -->|通过| E[发布同一提交的 Web 并验证登录与查账]
+    D -->|失败| F[保留原服务与原库]
+```
+
+### 将已有 API 服务切换到 Rust
+
+先在 Render 控制台按公开域名找到实际提供 API 的 Web Service，记录当前提交、服务设置和数据库备份。若服务由 Blueprint 管理，检查 [render.yaml](../render.yaml) 中的名称与现有服务一致，预览变更时确认更新的是目标服务。手工创建的服务按下表修改。保存配置可能触发部署，先在独立环境验证，安排停写后再切换。
+
+| Render 设置 | Rust 服务使用的值 |
+|---|---|
+| 分支与运行环境 | 确认 `main` 已包含目标提交，选择 Docker |
+| Root Directory | 留空，使用仓库根目录 |
+| Dockerfile Path | `./compose/rust/Dockerfile` |
+| Docker Build Context | `./compose/rust` |
+| Docker Command | 留空，由镜像入口执行 `ft-server`。清除旧的 Kotlin 启动命令及迁移命令 |
+| Health Check Path | `/healthz` |
+| 监听地址 | `FT_BIND=0.0.0.0:8080` 和 [`PORT=8080`](https://render.com/docs/web-services#port-binding) |
+
+[Blueprint 更新](https://render.com/docs/blueprint-spec)会忽略标为 `sync: false` 的变量。逐项检查现有服务的 Environment，密钥只能在受保护的配置中填写。
+
+- `FT_DATABASE_URL` 指向专用 PostgreSQL，使用 `postgresql://` 或 `postgres://`。同区域部署优先使用 [Render 内网地址](https://render.com/docs/postgresql-creating-connecting)。首次从 Kotlin 切换时创建独立空库，原库不动。账号、账本和系统配置不会自动复制。新库需重新注册并配置管理员。内网连接可设置 `sslmode=require` 强制加密，Render 内网自签证书不支持 `verify-full`。
+- `FT_WEB_ORIGIN` 填写实际 Web 站点的 HTTPS 来源。移除旧的 `FT_HOST` 与 `FT_ADMIN_EMAILS`，按[系统配置](#账本助手与系统配置)设置 `FT_ADMIN_USER_IDS` 和 `FT_CONFIG_SECRET`。
+- 按[导入账单](#导入账单)配置暂存。生产使用 `FT_IMPORT_STAGING_BACKEND=r2` 和独立的 `FT_R2_PREFIX`。上线前另验真实桶的写入、读取、清理和到期行为。
+
+### 数据库启动与恢复
+
+Rust 只读取 `FT_DATABASE_URL`。PostgreSQL 连接固定使用 `public`，部署账号需要该 schema 的建表和版本记录读写权限，以及相应业务表的读写权限。平台[自动提供 RENDER](https://render.com/docs/environment-variables)，本地不要手动添加。
+
+| 启动条件 | 结果 |
+|---|---|
+| 专用空库 | 在一个事务中建立版本 8 基线 |
+| 当前版本 | 复用数据，不改写版本时间 |
+| `RENDER=true` 的 PostgreSQL，已有 Rust 版本 7 | 在事务锁内新增 `system_settings` 并升至 8，原账本不变 |
+| 其他环境的旧版 PostgreSQL、任意旧版 SQLite、Kotlin 库、未知版本或升级步骤不完整 | 停止启动，保留原库 |
+
+`storage_schema_lock_failed` 表示启动锁获取失败，先检查并发部署或长事务。锁等待上限为 10 秒。`storage_schema_migration_failed` 表示结构升级失败，检查表结构和权限。`storage_schema_mismatch` 表示版本或库不符合启动条件。升级步骤失败会回滚，排查后重新启动。禁止直接修改 `ft_schema_version`。升级前保留可还原的独立备份。
+
+切换后检查两个端点。将 `FT_API_ORIGIN` 设为目标 API 的公开 HTTPS 来源，末尾不带斜杠。
+
+```sh
+curl -fsS "${FT_API_ORIGIN}/healthz"
+curl -fsS "${FT_API_ORIGIN}/readyz"
+```
+
+第一项应返回 `ok` 状态，第二项应返回 `ready` 和预期的数据库版本。只有旧的 `/health` 返回 `ok` 时，检查服务域名、构建目录、部署提交和启动日志。就绪检查还会验证数据库连接和解析进程，不覆盖 R2 或模型访问。
+
+开放写入前，用同一提交的 Web 验证登录、工作区和预期收支。失败时保留现场，恢复配套的服务、Web 和原库连接。若新库已经接收写入，先停写并保存两边数据，查清增量后再决定如何恢复。
+
 ## Render Compose Web 部署
 
 在 Render 创建 Static Site 时，将 **Root Directory** 设为 `compose`，**Build Command** 设为 `./build-wasm-web.sh`，**Publish Directory** 设为 `webApp/build/dist/wasmJs/productionExecutable`。构建脚本会下载并校验 Azul Zulu JDK 21 GA 版本，再执行 Compose Web 的 Wasm 浏览器分发任务；下载的 JDK 缓存到 Render 提供的 `$XDG_CACHE_HOME`。
@@ -346,7 +401,7 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 脚本可用 `ft-cli --json import preview "$FILE"` 获取结构化结果。失败时命令以非零状态退出，标准输出只有一个 JSON 对象。`error.code` 表示原因，`error.parameter` 提示缺少的参数，`error.next_action` 给出可用的处理方法。缺映射或缺币种的详情保留在顶层。若错误码为 `result_unknown`，请按上文的方法用原批次和原操作键查询，避免再次执行一步导入。
 
-Rust 服务端使用版本 8 的空库结构。现金流水必须明确记录为账单导入、手工记账或手工转账。启动时拒绝其他版本，不自动删除或迁移数据。
+现金流水必须明确记录为账单导入、手工记账或手工转账。已有库的适用版本见[数据库启动与恢复](#数据库启动与恢复)。
 
 Compose 通过 `:client-operations` 读取在线收支目录、列表和详情。Rust 的 `POST /api/v1/cash-import/context` 接受创建批次时的 `session_id` 和工作区请求头，返回当前文件、来源和建议账户。文件或预览变化后仍使用同一会话，但确认只能使用最新预览的批次 ID。`selected_account_id` 表示上次选择，`suggested_account_id` 表示当前建议。共享导入任务读取摘要的 `can_commit` 判断是否允许确认。提交前保存会话、计划、修订和原操作键，重启时先向服务端查询结果，只有明确允许重试时才能重发原请求。导入任务绑定当前会话，切换用户或工作区后重新创建。
 

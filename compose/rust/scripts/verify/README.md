@@ -4,6 +4,8 @@
 
 同时验证 PostgreSQL 时，先准备本机 PostgreSQL 18 和 psql。用环境变量 `FT_TEST_POSTGRES_URL` 指定已存在的专用控制库，例如 `postgresql://127.0.0.1:5432/finance_tracker_test`。库名使用字母、数字、下划线或连字符，以 `_test` 结尾，URL 不带连接参数。测试用户需要建库权限。脚本在同一实例为各组创建随机命名的临时库，用后删除。控制库只用于建库和清理，实例由操作者管理。
 
+单独运行 `python3 -B scripts/gate/test_startup.py --pg` 可验证启动迁移。脚本在临时库中创建合成账本，模拟 Render 与普通启动、旧版本、冲突、回滚和并发升级。PostgreSQL 开启 TLS 时验证强制加密连接，未启用时验证强制加密不会回退到明文。
+
 ```bash
 cargo build --locked
 scripts/install-pdfium.sh target/debug

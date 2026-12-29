@@ -4,11 +4,13 @@ use axum::http::{uri::Authority, HeaderValue};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use ft_core::error::{FtError, FtResult};
+use ft_store::migrate::PostgresStartup;
 
 #[derive(Clone)]
 pub struct Config {
     pub bind: SocketAddr,
     pub database_url: String,
+    pub postgres_startup: PostgresStartup,
     pub session_ttl_seconds: i64,
     pub page_limit: usize,
     pub page_max_bytes: usize,
@@ -115,6 +117,11 @@ impl Config {
         Ok(Self {
             bind,
             database_url,
+            postgres_startup: if std::env::var("RENDER").as_deref() == Ok("true") {
+                PostgresStartup::Upgrade
+            } else {
+                PostgresStartup::ValidateOnly
+            },
             session_ttl_seconds,
             page_limit: page_limit as usize,
             page_max_bytes: page_max_bytes as usize,

@@ -64,4 +64,4 @@ Web、Android 和 iOS 共用行为、文案、状态、语义和业务结果。�
 
 当前服务端使用 Rust。连接池由 [ft-store](../../compose/rust/crates/ft-store/src/lib.rs) 创建。旧版 [Kotlin 后端迁移证据](kotlin-backend-migration.md) 不代表 Rust 已验证 PostgreSQL 的全部连接参数。
 
-Rust 启动时初始化空库并检查已有数据库版本。Render 配置指向 Rust 镜像，导入暂存可配置 R2，真实存储桶尚未联调，详见[部署限制](../../README.md#部署限制)。
+Rust 启动时初始化空库并检查已有库版本。[启动迁移](../../compose/rust/crates/ft-store/src/migrate.rs)仅在 Render 的 PostgreSQL 上升级已登记的 Rust 版本。[双库启动测试](../../compose/rust/scripts/gate/test_startup.py)覆盖并发启动、失败回滚与版本拒绝。首次切换使用独立空库，线上切换和真实 R2 联调仍待执行，见 [Render 部署](../../compose/README.md#render-部署)。

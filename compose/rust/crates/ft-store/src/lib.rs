@@ -45,7 +45,8 @@ impl Db {
                 // 否则同一行在不同会话时区下会被解释成不同的绝对时刻。
                 .after_connect(|connection, _| {
                     Box::pin(async move {
-                        sqlx::query("SET TIME ZONE 'UTC'")
+                        // 业务查询和启动迁移必须命中同一 schema，不能随登录角色改变。
+                        sqlx::raw_sql("SET search_path TO public; SET TIME ZONE 'UTC';")
                             .execute(connection)
                             .await?;
                         Ok(())

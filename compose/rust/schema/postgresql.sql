@@ -1,4 +1,4 @@
--- postgresql 空库结构。ft-store 初始化空库并校验已有库版本。
+-- PostgreSQL 空库基线。已有库的升级步骤单独保存在 migrations 目录。
 -- 业务表与另一种数据库逐表对应，结构差异仅限数据库方言。
 
 CREATE TABLE ft_schema_version (

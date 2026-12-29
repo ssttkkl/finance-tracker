@@ -6,6 +6,8 @@ services:
     dockerContext: ./compose/rust
     healthCheckPath: /healthz
     envVars:
+      - key: PORT
+        value: "8080"
       - key: FT_BIND
         value: 0.0.0.0:8080
       - key: FT_DATABASE_URL
@@ -24,7 +26,7 @@ services:
         sync: false
       - key: FT_R2_REGION
         value: auto
-      # 实例级后台面板：管理员用户 ID 列表与配置加密密钥，必须手动填写，不进仓库。
+      # 系统管理员名单默认留空。需保存上游密钥时，在控制台设置 FT_CONFIG_SECRET。
       - key: FT_ADMIN_USER_IDS
         sync: false
       - key: FT_CONFIG_SECRET

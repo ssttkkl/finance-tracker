@@ -43,7 +43,7 @@ Rust 可将已有的疑似重复草稿另存为独立收支，或并入财务事
 | 投资 | F-08 投资持仓；F-09 投资流水 | 查看估值与表现、浏览事件与来源证据 | [投资模块](investment/feature-map.md) |
 | 账户 | 无独立页面 | 记账和导入与投资按用途读取各自的完整账户列表。导入时可创建账户，进入预览前自动补齐已提示的币种，CLI 支持多币种建户和追加币种，响应中断后按原操作键查收据 | [账户模块](accounts/feature-map.md) |
 | 系统配置 | F-12 系统配置 | 在 `/admin` 配置账本助手的模型连接与上游凭据 | [共享规则规格](../openspec/specs/shared/system-configuration/spec.md) |
-| 共享规则 | 无独立页面 | 支撑 Web 启动、中文字体加载与浏览器兼容提示、导航、响应式、展示、时间、演示模式、部署诊断与 Render 启动迁移等共同规则 | [共享规则与工程证据](shared/feature-map.md) |
+| 共享规则 | 无独立页面 | 支撑 Web 启动、中文字体加载与浏览器兼容提示、导航、响应式、展示、时间、演示模式、部署诊断与 Render PostgreSQL 启动迁移等共同规则 | [共享规则与工程证据](shared/feature-map.md) |
 
 ```mermaid
 flowchart TD

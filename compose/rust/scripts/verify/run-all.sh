@@ -13,6 +13,7 @@ python3 -B scripts/verify/online-client.py
 python3 -B scripts/verify/web-origins.py
 python3 -B scripts/gate/test_statement_diff.py
 python3 -B scripts/gate/test_matrix.py
+python3 -B scripts/gate/test_startup.py "$@"
 audit=$(mktemp -d)
 trap 'rm -rf "$audit"' EXIT
 python3 -B scripts/gate/audit-selftest.py "$audit"

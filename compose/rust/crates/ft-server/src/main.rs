@@ -1604,7 +1604,7 @@ async fn run() -> FtResult<()> {
     let config = Config::from_env()?;
     worker::probe().await?;
     let db = Db::connect(&config.database_url).await?;
-    ft_store::migrate::migrate(&db).await?;
+    ft_store::migrate::migrate(&db, config.postgres_startup).await?;
     let state = AppState {
         db,
         previews: Default::default(),

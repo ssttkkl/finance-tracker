@@ -6,7 +6,7 @@ Rust 服务端 `ft-server` 和命令行工具 `ft-cli` 位于 [compose/rust](com
 
 ## 运行边界
 
-服务端从 `FT_DATABASE_URL` 读取唯一的数据库地址。SQLite 使用文件和 WAL，PostgreSQL 连接使用 UTC 会话。空库启动时创建表。已有库必须满足 [Rust 版本检查](compose/rust/crates/ft-store/src/migrate.rs)，缺少版本表的旧库或版本不匹配的库会拒绝启动。不要把首次试运行指向已有业务库。
+服务端从 `FT_DATABASE_URL` 读取唯一的数据库地址。SQLite 使用文件和 WAL，PostgreSQL 连接使用 UTC 会话。空库初始化为版本 8。已有库按 [Rust 启动规则](compose/rust/crates/ft-store/src/migrate.rs)校验。仅 Render 的 PostgreSQL 可从 Rust 版本 7 自动升级。首次从 Kotlin 切换时使用独立空库，保留原库。
 
 ## 环境准备
 
@@ -40,11 +40,11 @@ export FT_SERVER_URL=http://127.0.0.1:18240
 
 ### 部署限制
 
-[Render 配置](render.yaml)引用 [Rust 镜像](compose/rust/Dockerfile)，使用 `FT_BIND` 和 `/healthz`。[导入暂存](compose/README.md#导入账单)可显式选择本地内存或 R2。内存模式重启后需重新上传。Rust 的 R2 读写和重启恢复已用本地模拟服务验证，真实存储桶和生产环境尚未联调。
+[Render 配置](render.yaml)引用 [Rust 镜像](compose/rust/Dockerfile)。已有服务的构建目录、启动参数、数据库和切换检查见 [Render 部署](compose/README.md#render-部署)。[导入暂存](compose/README.md#导入账单)可显式选择本地内存或 R2。内存模式重启后需重新上传。Rust 的 R2 读写和重启恢复已用本地模拟服务验证，真实存储桶和生产环境尚未联调。
 
 本机 Docker + PostgreSQL 部署使用根目录 `compose.yaml`，通过 Caddy 内部 CA 从固定局域网 HTTPS 地址访问，数据和凭据留在仓库外；根证书安装、备份和回滚见[本地 Docker + PostgreSQL](docs/deployment/local-docker-postgres.md)。该部署不适用于公网。
 
-数据库连接由 [ft-store](compose/rust/crates/ft-store/src/lib.rs) 创建。需要 PostgreSQL 特定 TLS 或通道绑定策略的部署，须先验证当前驱动和目标环境。旧后端的连接参数验证结果不适用于 Rust。
+数据库连接由 [ft-store](compose/rust/crates/ft-store/src/lib.rs) 创建。PostgreSQL 支持 TLS。部署前用目标连接串验证证书与连接策略，不能沿用旧后端的验证结果。
 
 ### 构建与预览客户端
 
