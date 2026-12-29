@@ -270,10 +270,16 @@ struct UpdateAccountBody {
 async fn create_category(
     State(state): State<AppState>,
     access: WorkspaceAccess,
-    body: cash_page::category_write::EditInput,
+    body: RequestJson,
 ) -> ApiResult<Value> {
     Ok(Json(
-        cash_page::category_write::save(&state, &access, None, body).await?,
+        cash_page::category_write::save(
+            &state,
+            &access,
+            None,
+            request_object(body, "payload_invalid")?,
+        )
+        .await?,
     ))
 }
 
@@ -281,10 +287,16 @@ async fn update_category(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(category_id): Path<String>,
-    body: cash_page::category_write::EditInput,
+    body: RequestJson,
 ) -> ApiResult<Value> {
     Ok(Json(
-        cash_page::category_write::save(&state, &access, Some(&category_id), body).await?,
+        cash_page::category_write::save(
+            &state,
+            &access,
+            Some(&category_id),
+            request_object(body, "payload_invalid")?,
+        )
+        .await?,
     ))
 }
 
@@ -1108,10 +1120,16 @@ async fn legacy_reorder_category(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(category_id): Path<String>,
-    body: cash_page::category_write::OrderInput,
+    body: RequestJson,
 ) -> ApiResult<Value> {
     Ok(Json(
-        cash_page::category_write::reorder(&state, &access, &category_id, body).await?,
+        cash_page::category_write::reorder(
+            &state,
+            &access,
+            &category_id,
+            request_object(body, "payload_invalid")?,
+        )
+        .await?,
     ))
 }
 

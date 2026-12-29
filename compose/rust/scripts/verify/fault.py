@@ -96,6 +96,11 @@ def main():
     _, selected = call("POST", "/api/v1/auth/workspaces/%s/select" % workspace["id"], None, auth)
     check("切换返回用户", selected.get("user"), payload["user"])
     check("切换返回工作区", len(selected.get("workspaces", [])), 1)
+    for method, suffix in [("POST", ""), ("PATCH", "/missing"), ("POST", "/missing/reorder")]:
+        path = "/api/v1/cash-categories" + suffix
+        status, error = call(method, path, oversized, json_auth)
+        check(method + " " + path + " 限制 JSON 大小", (status, code(error)), (413, "payload_too_large"))
+
     def create_account(name, key):
         headers = dict(json_auth, **{"x-ft-workspace-id": workspace["id"], "idempotency-key": key})
         data = {"type":"cash", "name":name, "currencies":["CNY"]}

@@ -1,6 +1,6 @@
 # Compose 功能地图
 
-终端检查[分类与收支删除](cash-ledger/feature-map.md)的版本和影响笔数。返回内容与本次选择矛盾时不显示已完成。
+分类新建、修改和排序按字段名读取，重复字段或数组请求不会改变账本。终端检查[分类与收支删除](cash-ledger/feature-map.md)的版本和影响笔数。返回内容与本次选择矛盾时不显示已完成。
 
 终端提交[工作区](workspace/feature-map.md)操作后，如结果未知，使用 `ft workspace list` 刷新会话。终端不会自动重发。
 

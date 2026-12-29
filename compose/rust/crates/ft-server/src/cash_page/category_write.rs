@@ -3,14 +3,10 @@ use crate::{
     catalog::publish_categories,
     workspace_access::{WorkspaceAccess, WorkspaceTx},
 };
-use axum::{extract::rejection::JsonRejection, Json};
 use ft_contracts::cash_ledger::CashCategory;
 use ft_core::{FtError, FtResult};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
-
-pub(crate) type EditInput = Result<Json<Edit>, JsonRejection>;
-pub(crate) type OrderInput = Result<Json<Order>, JsonRejection>;
 
 // PATCH 省略上级时保留原值，显式 null 表示移到一级。
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
@@ -38,10 +34,6 @@ pub(crate) struct Order {
     direction: Option<String>,
     target_id: Option<String>,
     sort_order: Option<i32>,
-}
-
-fn invalid(_: JsonRejection) -> FtError {
-    FtError::bad_request("payload_invalid")
 }
 
 async fn begin(
@@ -109,9 +101,8 @@ pub(crate) async fn save(
     state: &AppState,
     access: &WorkspaceAccess,
     id: Option<&str>,
-    body: EditInput,
+    edit: Edit,
 ) -> FtResult<Value> {
-    let Json(edit) = body.map_err(invalid)?;
     let workspace = &access.workspace;
     let (mut tx, tree) = begin(state, access, edit.expected_revision).await?;
     let old = id.map(|id| category(&tree, id)).transpose()?;
@@ -273,9 +264,8 @@ pub(crate) async fn reorder(
     state: &AppState,
     access: &WorkspaceAccess,
     id: &str,
-    body: OrderInput,
+    order: Order,
 ) -> FtResult<Value> {
-    let Json(order) = body.map_err(invalid)?;
     let (mut tx, tree) = begin(state, access, order.expected_revision).await?;
     let item = category(&tree, id)?;
     let workspace = &access.workspace;

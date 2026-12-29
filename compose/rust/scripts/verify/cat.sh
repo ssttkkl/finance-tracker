@@ -13,6 +13,32 @@ C1=$(send POST /cash-categories "$D/c1.json" -f)
 echo "category create: $C1"
 CID=$(echo "$C1" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
 
+# 即使数组顺序刚好与内部字段一致，也不能改变目录。
+reject_category_input() {
+    local status
+    printf '%s' "$3" > "$D/invalid-category.json"
+    status=$(send "$1" "$2" "$D/invalid-category.json" -w '%{http_code}' -o "$D/rejection.json")
+    if [[ "$status" != 400 ]]; then
+        echo "分类写入应返回 400，实际返回 $status" >&2
+        return 1
+    fi
+    expect_error payload_invalid < "$D/rejection.json"
+}
+original=$("$CLI" category list --json)
+version=$("$CLI" ledger version --json)
+reject_category_input POST /cash-categories '[1,"另一分类",null,"",2]'
+reject_category_input PATCH "/cash-categories/$CID" '[1,"改名",null,"",2]'
+reject_category_input POST "/cash-categories/$CID/reorder" '[1,null,null,2]'
+reject_category_input POST /cash-categories '{"expected_revision":1,"name":"甲","name":"乙"}'
+reject_category_input PATCH "/cash-categories/$CID" '{"expected_revision":0,"expected_revision":1,"name":"已改"}'
+reject_category_input POST "/cash-categories/$CID/reorder" '{"expected_revision":1,"sort_order":1,"sort_order":2}'
+after=$("$CLI" category list --json)
+latest=$("$CLI" ledger version --json)
+[[ "$original" == "$after" && "$version" == "$latest" ]] || {
+    echo "无效请求改变了分类目录或账本版本" >&2
+    exit 1
+}
+
 python3 -c "import json,sys;print(json.dumps({'expected_revision':1,'name':'外卖','parent_id':sys.argv[1]}))" "$CID" > "$D/c2.json"
 send POST /cash-categories "$D/c2.json" -f >/dev/null
 
