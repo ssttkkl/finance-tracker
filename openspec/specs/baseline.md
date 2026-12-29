@@ -18,7 +18,7 @@
 
 [导入匹配](../../compose/rust/crates/ft-server/src/relation.rs)按[交易关联规则](cash-ledger/transaction-relations/spec.md)处理全额退款和微信原路退回。原订单双向唯一、金额和来源一致且关联校验通过时默认抵扣。手填内容冲突时保留建议。平台原订单唯一的部分退款逐笔给出建议，合计超过可抵扣金额时不自动挑选。普通消费缺少原订单证据时只给建议，微信转账或红包退回缺少明确原交易编号时不配对。
 
-[同笔支付](../../compose/rust/crates/ft-server/src/relation/mirrors.rs)可在同批或先后导入的两条独立消费间自动确认，保留两条原始流水。在这之后收到退款时，[退款匹配](../../compose/rust/crates/ft-server/src/relation/events.rs)可使用两边的证据，共用一份可退金额。平台和银行的退款均已确认或在本次导入接受时，[整组合并](../../compose/rust/crates/ft-server/src/relation/joint.rs)要求消费和退款分别唯一对应并通过同笔支付校验。部分退款只给建议。同批或分批补齐多笔退款后，消费和各笔退款都通过检查才整组合并。若消费已提前合并，两份退款的原订单和同笔支付证据都通过后，接受两边的抵扣只计一次。未接受的部分在详情整组决定。消费尚未合并时，若当次导入可确定完整方案且没有拒绝项，未决定的抵扣和同笔支付可在详情[整组处理](../../compose/rust/crates/ft-server/src/cash_page/draft/addition/suggestion/joint.rs)。已单独接受的抵扣不随该组拒绝或解除。另一端只有早前仍待确认的建议时，本次导入不自动重组。
+[同笔支付](../../compose/rust/crates/ft-server/src/relation/mirrors.rs)可在同批或先后导入的两条独立消费间自动确认，保留两条原始流水。在这之后收到退款时，[退款匹配](../../compose/rust/crates/ft-server/src/relation/events.rs)可使用两边的证据，共用一份可退金额。平台和银行的退款均已确认或在本次导入接受时，[整组合并](../../compose/rust/crates/ft-server/src/relation/joint.rs)要求消费和退款分别唯一对应并通过同笔支付校验。部分退款只给建议。同批或分批补齐多笔退款后，消费和各笔退款都通过检查才整组合并。若消费已提前合并，两份退款的原订单和同笔支付证据都通过后，接受两边的抵扣只计一次。未接受的部分在详情整组决定。消费尚未合并时，若当次导入可确定完整方案且没有拒绝项，未决定的抵扣和同笔支付可在详情[整组处理](../../compose/rust/crates/ft-server/src/cash_page/draft/addition/suggestion/joint.rs)。已单独接受的抵扣不随该组拒绝或解除。前批仍有效的独立退款建议可随本次补齐的另一侧一起处理。先前的接受、拒绝和已有分组保持不变，旧账不自动重算。
 
 ## 认证与工作区
 

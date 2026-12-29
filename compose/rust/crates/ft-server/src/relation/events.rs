@@ -73,37 +73,41 @@ impl History {
             match (rows.next(), rows.next(), rows.next()) {
                 (Some(a), Some(b), None) => refunds.add(Origin::Saved(id), a, b),
                 (Some(side), None, None) if !side.part.amount.negative() => {
-                    returned.insert(side.part.parent, (Origin::Saved(id), side));
+                    returned.insert(side.part.parent, (id, side));
                 }
                 _ => {}
             }
         }
-        // 一笔消费已有多项抵扣时，单条关系扫描只读到了退款端。
-        // 必须找齐全部已确认的完整退款，不得只合并其中一部分。
+        // 单条关系扫描只取独立建议的退款端。必须收齐全部抵扣，不能选择其中一部分合并。
         for expense in prior.expenses {
             refunds.count(&expense);
-            let Some(confirmed) = prior.confirmed_refunds.get(&expense.part.parent) else {
+            let Some(usage) = prior.usage.get(&expense.part.parent) else {
                 continue;
             };
-            if expense.mirror.is_some() {
-                for (id, amount) in confirmed {
-                    if let Some((_, side)) = returned.remove(id) {
-                        if side.part.amount == *amount {
-                            refunds.add_saved(&expense, side);
-                        }
-                    }
-                }
+            if usage.blocked || expense.remaining.is_none() {
                 continue;
             }
-            let rows = confirmed
-                .iter()
-                .map(|(id, amount)| {
-                    returned
-                        .remove(id)
-                        .filter(|(_, side)| side.part.amount == *amount)
-                })
-                .collect::<Option<Vec<_>>>();
-            if let Some(rows) = rows {
+            let mut rows = Vec::new();
+            for (id, amount) in usage.confirmed.iter().chain(&usage.pending) {
+                let Some((link, side)) = returned.remove(id) else {
+                    continue;
+                };
+                if side.part.amount != *amount {
+                    continue;
+                }
+                let pending = usage.pending.contains_key(id);
+                if expense.mirror.is_some() {
+                    refunds.add_saved(&expense, side, pending.then_some(link));
+                } else {
+                    let origin = if pending {
+                        Origin::Pending(link)
+                    } else {
+                        Origin::Saved(link)
+                    };
+                    rows.push((origin, side));
+                }
+            }
+            if !rows.is_empty() && rows.len() == usage.confirmed.len() + usage.pending.len() {
                 refunds.add_channel(expense, rows);
             }
         }
@@ -202,7 +206,7 @@ impl Usage {
 #[derive(Default)]
 pub(super) struct Prior {
     pub expenses: Vec<Side>,
-    confirmed_refunds: BTreeMap<i64, BTreeMap<i64, Amount>>,
+    usage: BTreeMap<i64, Usage>,
 }
 
 // 只按原订单继续查找已有退款的消费。待确认的退款占用额度，不计入净支出。
@@ -338,17 +342,8 @@ pub(super) async fn previous_expenses(
     for side in &mut sides {
         usage[&side.part.parent].apply(side, &usage);
     }
-    let confirmed_refunds = usage
-        .into_iter()
-        .filter_map(|(id, item)| {
-            (!item.blocked
-                && ((item.mirror.is_some() && !item.confirmed.is_empty())
-                    || (item.pending.is_empty() && item.confirmed.len() > 1)))
-                .then_some((id, item.confirmed))
-        })
-        .collect();
     Ok(Prior {
         expenses: sides,
-        confirmed_refunds,
+        usage,
     })
 }

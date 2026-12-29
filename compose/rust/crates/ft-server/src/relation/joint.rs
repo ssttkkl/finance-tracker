@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Joint {
+    pub pending: Vec<i64>,
     pub payment: Option<Proposal>,
     pub refunds: Vec<RefundMirror>,
     pub previous: Vec<Proposal>,
@@ -30,6 +31,7 @@ pub(crate) struct RefundMirror {
 pub(super) enum Origin {
     Planned(usize),
     Saved(i64),
+    Pending(i64),
 }
 
 type Day = (Key, NaiveDate);
@@ -46,12 +48,12 @@ struct Channel {
 pub(super) struct Refunds {
     occurrences: BTreeMap<(Day, bool), BTreeSet<i64>>,
     channels: BTreeMap<i64, Channel>,
-    saved: BTreeMap<(i64, Day), (i64, Side)>,
+    saved: BTreeMap<(i64, Day), (i64, Side, Option<i64>)>,
     pub(super) later: Vec<Joint>,
 }
 
 impl Refunds {
-    pub(super) fn add_saved(&mut self, expense: &Side, row: Side) {
+    pub(super) fn add_saved(&mut self, expense: &Side, row: Side, pending: Option<i64>) {
         if expense.source == row.source
             && expense.part.record_type == "consumption"
             && row.part.record_type == "refund"
@@ -60,9 +62,11 @@ impl Refunds {
             && expense.order.scope == row.order.scope
         {
             if let Some(key) = day(&row) {
-                self.saved
-                    .entry((expense.event(), key))
-                    .or_insert((expense.part.parent, row));
+                self.saved.entry((expense.event(), key)).or_insert((
+                    expense.part.parent,
+                    row,
+                    pending,
+                ));
             }
         }
     }
@@ -92,11 +96,11 @@ impl Refunds {
             }
             let Some(date) = day(row) else { continue };
             let pos = start + i;
-            let (expense, other, previous) =
-                if let Some((paid, side)) = self.saved.get(&(link.event, date.clone())) {
-                    (*paid, side, None)
+            let (expense, other, previous, pending) =
+                if let Some((paid, side, pending)) = self.saved.get(&(link.event, date.clone())) {
+                    (*paid, side, None, *pending)
                 } else if let Some((paid, side, prior)) = candidates.remove(&date) {
-                    (paid, side, Some(prior))
+                    (paid, side, Some(prior), None)
                 } else {
                     candidates.insert(date, (link.primary.transaction, row, pos));
                     continue;
@@ -117,6 +121,7 @@ impl Refunds {
             };
             let requires = previous.into_iter().chain([pos]).collect();
             result.push(Joint {
+                pending: pending.into_iter().collect(),
                 payment: None,
                 previous: vec![],
                 refunds: vec![RefundMirror {
@@ -128,6 +133,9 @@ impl Refunds {
             *net -= &row.part.amount;
         }
         for joint in &result {
+            if !joint.pending.is_empty() {
+                continue;
+            }
             for refund in &joint.refunds {
                 for &pos in &refund.requires {
                     group[pos - start].refund_event = Some(if refund.requires.len() == 1 {
@@ -269,6 +277,7 @@ impl Refunds {
         bank: &Channel,
         payment: Proposal,
     ) -> Option<Joint> {
+        let mut pending = Vec::new();
         let mut previous = Vec::new();
         let mut refunds = Vec::new();
         for (key, (left, a)) in &platform.returns {
@@ -277,15 +286,19 @@ impl Refunds {
                 return None;
             }
             let pair = mirror(a, b)?;
-            let (requires, saved_relation) = match (*left, *right) {
-                (Origin::Saved(_), Origin::Saved(_)) => {
-                    previous.push(pair);
-                    continue;
+            let mut requires = Vec::new();
+            let mut saved_relation = None;
+            for origin in [*left, *right] {
+                match origin {
+                    Origin::Planned(position) => requires.push(position),
+                    Origin::Pending(id) => pending.push(id),
+                    Origin::Saved(id) => saved_relation = Some(id),
                 }
-                (Origin::Planned(a), Origin::Planned(b)) => (vec![a, b], None),
-                (Origin::Saved(id), Origin::Planned(p))
-                | (Origin::Planned(p), Origin::Saved(id)) => (vec![p], Some(id)),
-            };
+            }
+            if requires.is_empty() {
+                previous.push(pair);
+                continue;
+            }
             refunds.push(RefundMirror {
                 requires,
                 saved_relation,
@@ -293,6 +306,7 @@ impl Refunds {
             });
         }
         (!refunds.is_empty()).then_some(Joint {
+            pending,
             payment: Some(payment),
             refunds,
             previous,

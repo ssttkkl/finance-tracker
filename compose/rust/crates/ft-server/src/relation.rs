@@ -330,14 +330,32 @@ fn eligible(tx: &WorkspaceTx, parameter: usize, refunds: bool) -> String {
               AND {RETAINED})"
         )
     };
-    let joined = |alias: &str, column: &str| {
+    // 只取两端仍有效的独立规则建议。消费端由 previous_expenses 收齐全部占用后再匹配。
+    // 旧建议须能依次写入分组、确认与解除。
+    const PENDING_REFUND: &str = "OR (t.record_type='refund' AND s.state='draft'
+        AND s.created_by='matcher' AND s.decision_source='rule' AND s.decision_group_id IS NULL
+        AND s.row_revision <= 9223372036854775807 - 3
+        AND s.primary_transaction_id NOT IN (SELECT id FROM changed)
+        AND s.secondary_transaction_id NOT IN (SELECT id FROM changed)
+        AND EXISTS (
+            SELECT 1 FROM cash_relation_candidates candidate
+            JOIN cash_transactions member ON member.workspace_id=candidate.workspace_id
+                AND member.id=candidate.candidate_transaction_id
+            WHERE candidate.workspace_id=s.workspace_id AND candidate.relation_id=s.id
+            GROUP BY candidate.workspace_id,candidate.relation_id
+            HAVING COUNT(*)=2 AND COUNT(*) FILTER (WHERE candidate.validity='valid'
+                AND candidate.expected_row_revision=member.row_revision
+                AND ((member.id=s.primary_transaction_id AND candidate.candidate_component_id=s.primary_component_id)
+                  OR (member.id=s.secondary_transaction_id AND candidate.candidate_component_id=s.secondary_component_id)))=2
+        ))";
+    let joined = |alias: &str, column: &str, draft: &str| {
         if !refunds {
             return String::new();
         }
         format!(
             "LEFT JOIN transaction_relations {alias}
             ON {alias}.workspace_id=t.workspace_id AND {alias}.{column}=t.id
-            AND {alias}.state='confirmed' AND {alias}.active
+            AND {alias}.active AND ({alias}.state='confirmed' {draft})
             AND (({alias}.kind='payment_mirror' AND t.record_type='consumption')
               OR ({alias}.kind='refund_offset' AND {alias}.primary_role='expense'
                 AND {alias}.secondary_role='refund' AND t.record_type IN ('consumption','refund')))"
@@ -353,8 +371,8 @@ fn eligible(tx: &WorkspaceTx, parameter: usize, refunds: bool) -> String {
     let secondary = "secondary_transaction_id";
     format!(
         "WITH changed AS ({changed}) SELECT {FIELDS}{extra} {SOURCE} {} {} {POSTED} AND {} AND {}",
-        joined("p", primary),
-        joined("s", secondary),
+        joined("p", primary, ""),
+        joined("s", secondary, PENDING_REFUND),
         available(primary),
         available(secondary)
     )
@@ -955,9 +973,10 @@ pub(crate) async fn commit(
                 .map_or(ImportRelationAction::Defer, |d| d.action())
         };
         if confirmed
-            && !joint
-                .requires()
-                .all(|p| action(p) == ImportRelationAction::Accept)
+            && (!joint.pending.is_empty()
+                || !joint
+                    .requires()
+                    .all(|p| action(p) == ImportRelationAction::Accept))
         {
             return Err(FtError::conflict("plan_changed"));
         }
@@ -971,6 +990,7 @@ pub(crate) async fn commit(
             {
                 continue;
             }
+            ids.extend_from_slice(&joint.pending);
             ids.extend(
                 joint
                     .requires()
@@ -1006,9 +1026,9 @@ pub(crate) async fn commit(
     for (ids, confirmed) in groups {
         let group = uuid::Uuid::new_v4().to_string();
         let sql = format!(
-            "UPDATE transaction_relations SET decision_group_id=$1
+            "UPDATE transaction_relations SET decision_group_id=$1, row_revision=row_revision+1
             WHERE workspace_id=$2 AND id IN ({})
-            AND state=$4 AND active AND decision_group_id IS NULL",
+            AND state=$4 AND active AND decision_group_id IS NULL AND row_revision<9223372036854775807",
             changed_ids(tx, 3)
         );
         macro_rules! update {

@@ -26,7 +26,9 @@ impl Suggestions {
         self.joint_by_pair.clear();
         for &index in &self.available_joints {
             let joint = &self.discovery.joints[index];
-            if joint.requires().all(|p| self.action(p) == Action::Accept) {
+            if joint.pending.is_empty()
+                && joint.requires().all(|p| self.action(p) == Action::Accept)
+            {
                 for (offset, refund) in joint.refunds.iter().enumerate() {
                     for &position in &refund.requires {
                         self.joint_by_pair.insert(position, (index, offset));

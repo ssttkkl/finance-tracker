@@ -1697,9 +1697,9 @@ with tempfile.TemporaryDirectory() as temp:
     refund_channels("14", "same", partial=True, conflict=True, joined=False)
     refund_channels("15", "more-refunds", partial=True, joined=False)
 
-    def multiple_refunds(day, *, first=None, ambiguous=False, mismatch=False, defer=0, third=False, reject=False, ignore=False):
+    def multiple_refunds(day, *, first=None, ambiguous=False, mismatch=False, defer=0, earlier=0, prior_state=None, third=False, reject=False, ignore=False):
         party = "春茶" + day
-        when = f"2026-10-{day}"
+        when = ("2027-02-" if earlier else "2026-10-") + day
         wx = Path(temp) / f"multiple-{day}-platform.csv"
         second = 30 if ambiguous else 20
         wx.write_text("微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
@@ -1726,7 +1726,8 @@ with tempfile.TemporaryDirectory() as temp:
             purchase.write_text("".join(lines[:split]))
             wx.write_text("".join(lines[:2]+lines[split:]))
             batches[first] = [[bank],[purchase],[wx]]
-        joined = not (ambiguous or mismatch or defer or ignore)
+        joined = not (ambiguous or mismatch or defer or earlier or ignore)
+        previous_ids = set()
         for files in batches[first]:
             prep = cli("import","prepare",*map(str,files))
             args = [arg for s in prep["sources"] for arg in ("--map",s["ref"]+"="+str(account))]
@@ -1743,7 +1744,7 @@ with tempfile.TemporaryDirectory() as temp:
             assert len(proposals) == refund_count * len(files)
             assert all(p["action"]=="defer" for p in proposals.values())
             choices = [a for key in proposals for a in ("--decide",key+"=accept")]
-            held = defer if files == batches[first][-1] else 0
+            held = defer if files == batches[first][-1] else earlier
             initial = choices[:-2*max(1,held)]
             batch = cli("import","preview","--batch-id",plan["batch_id"],*initial) if initial else plan
             assert not any("payment_mirrors" in p for i in batch["items"] for p in i["relations"])
@@ -1772,9 +1773,31 @@ with tempfile.TemporaryDirectory() as temp:
                 if first is None:
                     interrupt_mirror_write(batch["batch_id"])
                 assert cli("import","review",batch["batch_id"]) == batch
+            if previous_ids and not prior_state:
+                if not held:
+                    assert all(p["action"]=="accept" and p["projection"]["amount"]=="-50" for p in links)
+                interrupt_mirror_write(batch["batch_id"])
+                assert previous_ids == {r for c in suggestions(old) if "accept" in c["allowed_actions"] for r in c["relation_ids"]}
             saved = cli("import","confirm",batch["batch_id"])
             replay = cli("import","confirm",batch["batch_id"])
             assert replay["replayed"] and replay["receipt_id"] == saved["receipt_id"]
+            if earlier and files == batches[first][0]:
+                old = sql(f"SELECT id FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='{party}' AND record_type='consumption'")
+                previous_ids = {r for c in suggestions(old) if "accept" in c["allowed_actions"] for r in c["relation_ids"]}
+                assert len(previous_ids) == earlier
+                if prior_state:
+                    prior_id = int(min(previous_ids))
+                    if prior_state == "stale":
+                        sql(f"UPDATE cash_relation_candidates SET validity='stale' WHERE relation_id={prior_id}")
+                    elif prior_state == "revised":
+                        sql(f"UPDATE cash_transactions SET row_revision=row_revision+1 WHERE id={int(old)}")
+                    elif prior_state == "exhausted":
+                        sql(f"UPDATE transaction_relations SET row_revision=9223372036854775806 WHERE id={prior_id}")
+                    elif prior_state == "grouped":
+                        sql(f"UPDATE transaction_relations SET decision_group_id='existing' WHERE id={prior_id}")
+                    elif prior_state == "rejected":
+                        target = next(c for c in suggestions(old) if str(prior_id) in c["relation_ids"])
+                        save(preview(decide(old,target["suggestion_id"],"ignore")),"reject-old-"+day)
             if merged:
                 assert sql(f"""SELECT count(*) FROM cash_mutation_results
                     WHERE workspace_id='{workspace}' AND receipt_id='{saved["receipt_id"]}'
@@ -1791,7 +1814,12 @@ with tempfile.TemporaryDirectory() as temp:
             detached = preview(decide(anchor, choice["suggestion_id"], "remove"))
             assert save(detached, "remove-multiple-"+day)["summary"]["relations_removed"] == mirror_count
             assert amounts() == [net,net]
-        elif defer and not ignore:
+        elif prior_state:
+            assert sql(f"""SELECT count(*) FROM transaction_relations r
+                JOIN cash_transactions t ON t.id=r.primary_transaction_id AND t.workspace_id=r.workspace_id
+                WHERE t.workspace_id='{workspace}' AND t.counterparty='{party}' AND r.kind='payment_mirror'""") == "0", prior_state
+            assert amounts() == [-100,-100,20,20,30,30]
+        elif (defer or earlier) and not ignore:
             def pending_count():
                 headers = {"Authorization": "Bearer " + token, "x-ft-workspace-id": workspace,
                            "Content-Type": "application/json"}
@@ -1806,8 +1834,8 @@ with tempfile.TemporaryDirectory() as temp:
                 assert response.status == 200, (response.status, body[:120])
                 return json.loads(body)["pending_relation_count"]
             before = amounts()
-            assert pending_count() == (len(before) if first is None else 3), (day,before,pending_count())
-            assert len(before) == 2+defer
+            assert pending_count() == (len(before) if first is None else 1+defer), (day,before,pending_count())
+            assert len(before) == 2+defer+earlier
             aggregate = "string_agg(id::text,',' ORDER BY id)" if pg else "group_concat(id,',')"
             members = sql(f"SELECT {aggregate} FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='{party}'").split(",")
             assert len(members)==6
@@ -1816,7 +1844,8 @@ with tempfile.TemporaryDirectory() as temp:
                 option, = [c for c in suggestions(member) if "accept" in c["allowed_actions"]]
                 return option
             group = pending(anchor)
-            assert len(group["relation_ids"]) == mirror_count + defer, group
+            assert len(group["relation_ids"]) == mirror_count + defer + earlier, group
+            assert previous_ids <= set(group["relation_ids"])
             assert {r["transaction_id"] for r in group["member_refs"]} == set(members)
             assert pending(members[-1])["suggestion_id"] == group["suggestion_id"]
             choice = preview(decide(anchor,group["suggestion_id"],"ignore" if reject else "accept"))
@@ -1844,6 +1873,11 @@ with tempfile.TemporaryDirectory() as temp:
                     JOIN cash_transactions t ON t.id=r.primary_transaction_id AND t.workspace_id=r.workspace_id
                     WHERE t.workspace_id='{workspace}' AND t.counterparty='{party}' AND r.state='draft'""") == str(max(defer-1,0))
 
+    multiple_refunds("01",first="bank",earlier=2,defer=2)
+    multiple_refunds("02",first="platform",earlier=1,defer=1,reject=True)
+    multiple_refunds("03",first="platform",earlier=2)
+    for number, state in enumerate(["stale","revised","grouped","rejected","exhausted"],4):
+        multiple_refunds(f"{number:02}",first="bank",earlier=2,defer=2,prior_state=state)
     multiple_refunds("17")
     multiple_refunds("18",first="bank")
     multiple_refunds("19",first="platform")
@@ -1860,7 +1894,7 @@ with tempfile.TemporaryDirectory() as temp:
     multiple_refunds("25",first="bank-then-one-refund",third=True)
     multiple_refunds("23",first="bank-then-consumption")
 
-    def refunds_after_payment(day, value, *, first=None, pending=False, conflict=False, accept_one=False, ambiguous=False):
+    def refunds_after_payment(day, value, *, first=None, pending=False, wait_first=False, conflict=False, accept_one=False, ambiguous=False):
         when = "2026-11-" + day
         party = "面包房" + day
         wx = Path(temp) / f"after-{day}-wx.csv"
@@ -1899,9 +1933,9 @@ with tempfile.TemporaryDirectory() as temp:
             links = [p for row in plan["items"] for p in row["relations"]]
             last = files == batches[first][-1]
             assert len(links) == len(files) + int(ambiguous and not last) and all(p["kind"]=="refund_offset" for p in links), (day,links)
-            if pending and files == batches[first][-1]:
+            if (pending and last) or (wait_first and not last):
                 assert all(p["action"]=="defer" for p in links)
-                if accept_one:
+                if accept_one and last:
                     plan = cli("import","preview","--batch-id",plan["batch_id"],"--decide",links[0]["suggestion_id"]+"=accept")
             else:
                 choices = [a for p in links for a in ("--decide",p["suggestion_id"]+"=accept")]
@@ -1912,7 +1946,7 @@ with tempfile.TemporaryDirectory() as temp:
                     if ambiguous:
                         expected = -100 + value * (2 + int(last))
                     assert Decimal(link["projection"]["amount"]) == expected, (day,link)
-                    assert len(link.get("payment_mirrors",[])) == int(not conflict and not ambiguous and last)
+                    assert len(link.get("payment_mirrors",[])) == int(not conflict and not ambiguous and last and not wait_first)
             receipt = cli("import","confirm",plan["batch_id"])
             assert cli("import","confirm",plan["batch_id"])["receipt_id"] == receipt["receipt_id"]
         if ambiguous:
@@ -1924,10 +1958,10 @@ with tempfile.TemporaryDirectory() as temp:
             next_return.write_text(wallet_header+f"{when} 10:45:00,退款,{party},面包,收入,30,建设银行储蓄卡(5678),退款成功,late-extra-{day},late-order-{day},\n")
             extra = cli("import","preview",str(next_return),"--account-id",account)
             assert len(extra["items"][0]["relations"]) == int(value <= 70), (day, extra)
-        if pending:
+        if pending or wait_first:
             remaining()
             option, = [s for s in suggestions(returned) if "accept" in s["allowed_actions"]]
-            assert len(option["relation_ids"]) == (2 if first or accept_one else 3), option
+            assert len(option["relation_ids"]) == (2 if (first and not (wait_first and pending)) or accept_one else 3), option
             selected = preview(decide(returned,option["suggestion_id"]))
             assert selected["can_commit"] and Decimal(selected["items"][0]["display"]["amount"]) == value-100
             save(selected,"late-accept-"+day)
@@ -1938,10 +1972,12 @@ with tempfile.TemporaryDirectory() as temp:
             AND id={int(original_id)} AND active AND state='confirmed' AND decision_group_id IS NULL""") == "1"
         if not conflict:
             associated = next(c for c in removals(returned) if len(c["relation_ids"])>1)
-            assert len(associated["relation_ids"]) == (2 if first or accept_one else 3)
+            assert len(associated["relation_ids"]) == (2 if (first and not (wait_first and pending)) or accept_one else 3)
             save(preview(decide(returned,associated["suggestion_id"],"remove")),"late-remove-"+day)
             assert any(c["relation_ids"]==original["relation_ids"] for c in removals(anchor))
 
+    refunds_after_payment("13",70,first="bank",wait_first=True,pending=True)
+    refunds_after_payment("14",70,first="platform",wait_first=True)
     refunds_after_payment("11",20,first="platform",ambiguous=True)
     refunds_after_payment("12",20,first="bank",ambiguous=True)
     refunds_after_payment("01",30)
