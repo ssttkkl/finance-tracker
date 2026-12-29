@@ -646,16 +646,16 @@
       }
     },
     {
-      "name": "relation.decision.invalid",
+      "name": "relation.direct-decision.retired",
       "auth": "primary",
       "method": "POST",
       "path": "/api/v1/cash-relations/1/decision",
       "body": {
-        "decision": "maybe"
+        "decision": "adopt"
       },
       "expect": {
-        "status": 400,
-        "error_code": "relation_decision_invalid"
+        "status": 501,
+        "error_code": "not_migrated"
       }
     },
     {

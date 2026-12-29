@@ -17,10 +17,48 @@ for row in '2023-07-01 10:00:00,转账,银行,转账,支出,500.00,零钱,已支
   { head -2 "$D/refund.csv"; echo "$row"; } > "$D/transfer.csv"
   "$CLI" import run "$D/transfer.csv" --account-id 1 >/dev/null
 done
-curl -fsS -X POST "$B/cash-relations/1/decision" -H "authorization: Bearer $T" -H 'content-type: application/json' -d '{"decision":"adopt"}' >/dev/null
-curl -fsS -X POST "$B/cash-relations/2/decision" -H "authorization: Bearer $T" -H 'content-type: application/json' -d '{"decision":"reject"}' >/dev/null
-curl -sS -X POST "$B/cash-relations/1/decision" -H "authorization: Bearer $T" -H 'content-type: application/json' -d '{"decision":"maybe"}' | expect_error relation_decision_invalid
-curl -sS -X POST "$B/cash-relations/999/decision" -H "authorization: Bearer $T" -H 'content-type: application/json' -d '{"decision":"adopt"}' | expect_error relation_not_found
+for action in adopt reject; do
+  curl -sS -X POST "$B/cash-relations/1/decision" -H "authorization: Bearer $T" \
+    -H 'content-type: application/json' -d "{\"decision\":\"$action\"}" | expect_error not_migrated
+done
+expect_rows "select state from transaction_relations order by id" $'draft\ndraft'
+
+python3 - "$CLI" "$D" <<'PY'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import urllib.request
+
+cli, folder = sys.argv[1:]
+session = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())
+source = Path(folder) / "relation.json"
+
+
+def cash(*args):
+    return json.loads(subprocess.check_output([cli, "cash", *args, "--json"]))
+
+
+for row, action in [("1", "accept"), ("3", "ignore")]:
+    command = dict(intent="maintain_relations", transaction_id=row, expected_revision=1, patch={})
+    source.write_text(json.dumps(command))
+    inspection = cash("edit", "--input", str(source))
+    assert not inspection["can_commit"]
+    item, = inspection["items"]
+    path = f"/api/v1/cash-mutations/plans/{inspection['plan_id']}/items/{item['preview_item_id']}"
+    request = urllib.request.Request(os.environ["FT_SERVER_URL"] + path, headers={
+        "Authorization": "Bearer " + session["token"],
+        "X-FT-Workspace-ID": session["active_workspace_id"],
+    })
+    with urllib.request.urlopen(request, timeout=10) as response:
+        suggestion, = json.load(response)["relation_choices"]
+    command["relation_choices"] = [dict(suggestion_id=suggestion["suggestion_id"], action=action)]
+    source.write_text(json.dumps(command))
+    plan = cash("edit", "--input", str(source))
+    assert plan["can_commit"]
+    cash("commit", plan["plan_id"], "--review", str(plan["plan_revision"]))
+PY
 
 expect_rows "select kind,state,primary_role,secondary_role,applied_amount from transaction_relations order by id" \
     $'refund_offset|confirmed|expense|refund|28\ntransfer_pair|ignored|outgoing|incoming|500'

@@ -18,7 +18,6 @@ mod joint;
 mod mirrors;
 mod orders;
 mod transfers;
-pub use decision::decide;
 pub(crate) use decision::{merge, set_state};
 
 struct Side {

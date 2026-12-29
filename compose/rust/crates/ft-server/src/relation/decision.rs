@@ -1,71 +1,12 @@
 //! 在锁定的工作区内改变关联和条目，成功后只发布一个新版本。
 use super::storage;
-use crate::{
-    state::AppState,
-    workspace_access::{WorkspaceAccess, WorkspaceTx},
-};
+use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 use ft_core::{FtError, FtResult, LedgerTime};
-use serde_json::{json, Value};
 
 pub(crate) mod merge;
 
 fn stale() -> FtError {
     FtError::conflict("relation_candidate_stale")
-}
-
-pub async fn decide(
-    state: &AppState,
-    access: &WorkspaceAccess,
-    relation: i64,
-    decision: &str,
-) -> FtResult<Value> {
-    let target = match decision {
-        "adopt" => "confirmed",
-        "reject" => "ignored",
-        _ => {
-            return Err(FtError::bad_request("relation_decision_invalid")
-                .with_details(json!({"decision":decision})))
-        }
-    };
-    let mut tx = access.begin_write(state).await?;
-    let w = &access.workspace;
-    const LOOKUP:&str="SELECT r.state,r.decided_by,(r.active AND r.decision_group_id IS NULL),
-        (SELECT count(*) FROM cash_relation_candidates c WHERE c.workspace_id=r.workspace_id AND c.relation_id=r.id),
-        (SELECT count(*) FROM cash_relation_candidates c JOIN cash_transactions t
-        ON t.workspace_id=c.workspace_id AND t.id=c.candidate_transaction_id
-        WHERE c.workspace_id=r.workspace_id AND c.relation_id=r.id AND c.validity='valid'
-        AND t.record_origin NOT IN ('manual','manual_transfer') AND t.deleted_at IS NULL AND t.state='posted' AND t.row_revision=c.expected_row_revision
-        AND ((t.id=r.primary_transaction_id AND c.candidate_component_id=r.primary_component_id)
-          OR (t.id=r.secondary_transaction_id AND c.candidate_component_id=r.secondary_component_id)))
-        FROM transaction_relations r WHERE r.workspace_id=$1 AND r.id=$2";
-    macro_rules! lookup {
-        ($db:expr) => {
-            sqlx::query_as::<_, (String, String, bool, i64, i64)>(LOOKUP)
-                .bind(w)
-                .bind(relation)
-                .fetch_optional(&mut **$db)
-                .await
-                .map_err(storage)?
-        };
-    }
-    let (current, actor, active, total, valid) = match &mut tx {
-        WorkspaceTx::Sqlite(db) => lookup!(db),
-        WorkspaceTx::Postgres(db) => lookup!(db),
-    }
-    .ok_or_else(|| FtError::not_found("relation_not_found"))?;
-    if !active {
-        return Err(stale());
-    }
-    if current == target {
-        tx.commit().await?;
-        return Ok(json!({"id":relation,"state":current,"decided_by":actor}));
-    }
-    if current != "draft" || valid != 2 || (target == "confirmed" && total != 2) {
-        return Err(stale());
-    }
-    apply(&mut tx, access, &[(relation, target, &access.user_id)]).await?;
-    tx.publish(w).await?;
-    Ok(json!({"id":relation,"state":target,"decided_by":access.user_id}))
 }
 
 pub(super) async fn apply(

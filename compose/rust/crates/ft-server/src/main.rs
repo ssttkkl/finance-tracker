@@ -1,5 +1,4 @@
-//! ft-server：在线优先账本服务。当前覆盖认证、工作区、账本读取；其余入口以
-//! `501 not_migrated` 明确返回并登记（不做静默 404，也不代理旧实现）。
+//! ft-server 提供在线账本服务。公开入口见 route_inventory，未注册路径返回 501。
 
 mod account;
 mod assistant;
@@ -616,21 +615,6 @@ struct SyncCursorBody {
     account_id: i64,
     source_type: String,
     cursor_value: String,
-}
-
-async fn decide_relation(
-    State(state): State<AppState>,
-    access: WorkspaceAccess,
-    Path(relation_id): Path<i64>,
-    Json(body): Json<Value>,
-) -> ApiResult<Value> {
-    let decision = body
-        .get("decision")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ApiError(FtError::bad_request("relation_decision_invalid")))?;
-    Ok(Json(
-        relation::decide(&state, &access, relation_id, decision).await?,
-    ))
 }
 
 async fn list_members_record(
@@ -1464,10 +1448,6 @@ fn router(state: AppState) -> Router {
         .route(
             "/api/v1/sync-cursors",
             get(list_sync_cursors).put(put_sync_cursor),
-        )
-        .route(
-            "/api/v1/cash-relations/{relation_id}/decision",
-            post(decide_relation),
         )
         .route(
             "/api/v1/investment-funding-relations",

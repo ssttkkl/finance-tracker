@@ -118,7 +118,6 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("POST", "/api/v1/cash-projections/delete-impact"),
     ("POST", "/api/v1/cash-records"),
     ("POST", "/api/v1/cash-records/commands"),
-    ("POST", "/api/v1/cash-relations/{relation_id}/decision"),
     ("POST", "/api/v1/cashflow/transfer/commands"),
     ("POST", "/api/v1/funding-relations/scan"),
     ("POST", "/api/v1/funding-relations/{relation_id}"),

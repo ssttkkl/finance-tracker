@@ -1664,12 +1664,6 @@
   {
    "kind": "http",
    "method": "POST",
-   "path": "/api/v1/cash-relations/{relation_id}/decision",
-   "handler": "decide_relation"
-  },
-  {
-   "kind": "http",
-   "method": "POST",
    "path": "/api/v1/cashflow/transfer/commands",
    "handler": "transfer_command"
   },
@@ -2697,11 +2691,6 @@
    },
    {
     "method": "POST",
-    "path": "/api/v1/cash-relations/{relation_id}/decision",
-    "handler": "decide_relation"
-   },
-   {
-    "method": "POST",
     "path": "/api/v1/cashflow/transfer/commands",
     "handler": "transfer_command"
    },
@@ -3035,10 +3024,6 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-projections/delete-impact"
-   },
-   {
-    "method": "POST",
-    "path": "/api/v1/cash-relations/{relation_id}/decision"
    },
    {
     "method": "POST",

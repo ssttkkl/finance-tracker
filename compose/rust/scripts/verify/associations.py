@@ -448,16 +448,6 @@ with tempfile.TemporaryDirectory() as temp:
         return dict(intent="maintain_relations",transaction_id=str(i),expected_revision=1,patch={},
                     relation_choices=[] if not choice else [dict(suggestion_id=choice, action=action, **extra)])
 
-    def relation_decision(relation, decision):
-        conn=http.client.HTTPConnection(server.hostname,server.port,timeout=10)
-        conn.request("POST",f"/api/v1/cash-relations/{relation}/decision",
-                     json.dumps({"decision":decision}),{"Authorization":"Bearer "+token,
-                     "Content-Type":"application/json","x-ft-workspace-id":workspace})
-        res=conn.getresponse()
-        result=json.loads(res.read())
-        conn.close()
-        return res.status,result
-
     def suggestions(i):
         view = preview(decide(i))
         assert not view["can_commit"]
@@ -932,14 +922,12 @@ with tempfile.TemporaryDirectory() as temp:
             continue
         assert values.keys()=={start+1,start+2}
         if start in (1720,1750):
-            relation=sql(f"SELECT id FROM transaction_relations WHERE secondary_transaction_id={start}")
             sql(f"UPDATE cash_relation_candidates SET validity='stale' WHERE candidate_transaction_id={last}")
-            status,result=relation_decision(relation,"adopt" if start==1720 else "reject")
             if start==1750:
-                assert status==200 and result["state"]=="ignored",status
+                save(preview(decide(start,bound_options()[0],"ignore")),"ignore-stale-option")
                 assert not suggestions(start)
                 continue
-            assert status==409 and "relation_candidate_stale" in str(result),status
+            preview(decide(start,key,candidate_id=values[last]),409)
             sql("UPDATE cash_relation_candidates SET validity='valid' WHERE candidate_transaction_id=1722")
         preview(decide(start,key),409)
         preview(decide(start+1,key,candidate_id=values[start+2]),409)
@@ -1506,10 +1494,8 @@ with tempfile.TemporaryDirectory() as temp:
         "".join(f"{i},消费,人民币,钞,20260922,-28,{200-i*28},消费,茶馆22,bank22-{i}\n" for i in (1,2)))
     assert cli("import","run",str(cards),"--account-id",account)["confirm"]["inserted"]==2
     anchor,key,_,_=mirror_options("茶馆22",False)
-    relation=sql(f"SELECT id FROM transaction_relations WHERE workspace_id='{workspace}' AND primary_transaction_id={anchor}")
-    assert relation_decision(relation,"adopt")[0]==409
-    status,result=relation_decision(relation,"reject")
-    assert status==200 and result["state"]=="ignored",status
+    preview(decide(anchor,key),409)
+    save(preview(decide(anchor,key,"ignore")),"ignore-bank-options")
     assert not suggestions(anchor)
     assert sql(f"""SELECT count(DISTINCT entry_id) FROM cash_entry_members m JOIN cash_transactions t
         ON t.workspace_id=m.workspace_id AND t.id=m.transaction_id

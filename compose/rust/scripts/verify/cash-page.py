@@ -724,32 +724,57 @@ with tempfile.TemporaryDirectory() as temp:
         dest.mkdir(parents=True, exist_ok=True)
         for name, response in [("catalog", catalog()), ("first", first), ("beyond", beyond), ("pending", pending)]:
             (dest / (name + ".json")).write_text(json.dumps(response))
-    # 现有 CLI 不提供关联决定，按真实 HTTP 调用验证写入，再从新查询读取。
-    def decide(relation, decision, status=200):
+    def mutation(path, data=None, key=None, status=200):
         conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
-        conn.request("POST", f"/api/v1/cash-relations/{relation}/decision",
-                     json.dumps({"decision": decision}), {"Authorization": "Bearer " + token,
-                     "Content-Type": "application/json", "x-ft-workspace-id": workspace})
-        res = conn.getresponse()
-        payload = res.read()
+        headers = {"Authorization": "Bearer "+token, "Content-Type":"application/json","x-ft-workspace-id":workspace}
+        if key:
+            headers["Idempotency-Key"] = key
+        conn.request("GET" if data is None else "POST", "/api/v1/cash-mutations/"+path,
+                     None if data is None else json.dumps(data), headers)
+        response = conn.getresponse()
+        body = response.read()
         conn.close()
-        assert res.status == status, (res.status, payload)
-        return json.loads(payload)
+        assert response.status == status, (path, response.status, body[:190])
+        return json.loads(body)
+
+    def relation_input(relation):
+        row = sql(f"SELECT primary_transaction_id FROM transaction_relations WHERE id={relation}")
+        revision = int(sql(f"SELECT row_revision FROM cash_transactions WHERE id={row}"))
+        command = dict(intent="maintain_relations", transaction_id=row, expected_revision=revision, patch={})
+        plan = mutation("plans", command)
+        item, = plan["items"]
+        view = mutation(f"plans/{plan['plan_id']}/items/{item['preview_item_id']}")
+        choice, = view["relation_choices"]
+        return dict(command, relation_choices=[dict(suggestion_id=choice["suggestion_id"], action="accept")])
+
+    def confirm_relation(plan, key, status=200):
+        return mutation(f"plans/{plan['plan_id']}/commit",
+                        dict(expected_plan_revision=plan["plan_revision"]), key, status)
+
+    def finish_relation(relation, action):
+        command = relation_input(relation)
+        command["relation_choices"][0]["action"] = action
+        confirm_relation(mutation("plans", command), "selection-"+str(relation))
+        assert sql(f"SELECT state FROM transaction_relations WHERE id={relation}") == (
+            "ignored" if action == "ignore" else "confirmed")
 
     relation = int(sql("SELECT id FROM transaction_relations"))
     seq = pending["projection_version"]
+    accept = relation_input(relation)
+    ignore = dict(accept, relation_choices=[dict(accept["relation_choices"][0], action="ignore")])
+    selected = mutation("plans", accept)
     sql("UPDATE workspace_memberships SET role='viewer'")
-    decide(relation, "adopt", 403)
+    confirm_relation(selected, "viewer-merge", 403)
     sql("UPDATE workspace_memberships SET role='admin'")
     sql("UPDATE transaction_relations SET decision_group_id='joint'")
-    decide(relation, "adopt", 409)
-    decide(relation, "reject", 409)
+    mutation("plans", accept, status=409)
+    mutation("plans", ignore, status=409)
     sql("UPDATE transaction_relations SET decision_group_id=NULL")
     sql("UPDATE cash_transactions SET record_origin='manual' WHERE record_origin='import'")
-    decide(relation, "adopt", 409)
+    mutation("plans", accept, status=409)
     sql("UPDATE cash_transactions SET record_origin='import' WHERE source_type IS NOT NULL")
     sql("UPDATE cash_relation_candidates SET expected_row_revision=2")
-    decide(relation, "adopt", 409)
+    mutation("plans", accept, status=409)
     sql("UPDATE cash_relation_candidates SET expected_row_revision=1")
     sql("""CREATE FUNCTION abort_merge() RETURNS trigger LANGUAGE plpgsql AS $$
            BEGIN RAISE EXCEPTION 'merge failed'; END; $$;
@@ -758,7 +783,7 @@ with tempfile.TemporaryDirectory() as temp:
         """CREATE TRIGGER abort_merge BEFORE UPDATE ON cash_entry_members
            BEGIN SELECT RAISE(ABORT,'merge failed'); END;""")
     try:
-        decide(relation, "adopt", 503)
+        confirm_relation(selected, "abort-merge", 503)
         assert sql("SELECT state FROM transaction_relations") == "draft"
         assert sql("SELECT count(*) FROM cash_relation_candidates WHERE validity='valid'") == "2"
         assert int(sql("SELECT ledger_seq FROM workspaces")) == seq
@@ -768,12 +793,17 @@ with tempfile.TemporaryDirectory() as temp:
             else "DROP TRIGGER abort_merge;")
     sql("""UPDATE cash_entries SET manual_fields='["note"]',note=id
         WHERE root_transaction_id IN (SELECT candidate_transaction_id FROM cash_relation_candidates)""")
-    assert decide(relation, "adopt", 409)["error"]["code"] == "common_field_conflict"
+    conflict = mutation("plans", accept)
+    assert not conflict["can_commit"]
+    confirm_relation(conflict, "conflicting-notes", 409)
     sql("""UPDATE cash_entries SET note='手工备注' WHERE manual_fields IS NOT NULL AND CAST(manual_fields AS TEXT)<>'[]'""")
+    selected = mutation("plans", accept)
+    rejected = mutation("plans", ignore)
     with ThreadPoolExecutor(max_workers=6) as workers:
-        results = list(workers.map(lambda _: decide(relation, "adopt"), range(6)))
-    assert all(r["state"] == "confirmed" and r == results[0] for r in results)
-    decide(relation, "reject", 409)
+        results = list(workers.map(lambda _: confirm_relation(selected, "merge-refund"), range(6)))
+    assert all(r == results[0] for r in results)
+    assert sql("SELECT state FROM transaction_relations") == "confirmed"
+    confirm_relation(rejected, "late-ignore", 409)
     assert int(sql("SELECT ledger_seq FROM workspaces")) == seq + 1
     page(409, start_index=1, filters={"confirmation_status": "pending"}, expected_snapshot=pending["snapshot"])
     merged = page(start_index=0, limit=20, filters={"hide_zero_amount": "false"})
@@ -915,19 +945,6 @@ with tempfile.TemporaryDirectory() as temp:
     assert "category_id" in json.loads(sql(f"SELECT standalone_manual_fields FROM cash_entry_members WHERE entry_id='{key}'"))
     assert json.loads(sql(f"SELECT standalone_values FROM cash_entry_members WHERE entry_id='{key}'"))["category_id"] is None
 
-    def mutation(path, data=None, key=None, status=200):
-        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
-        headers = {"Authorization": "Bearer "+token, "Content-Type":"application/json","x-ft-workspace-id":workspace}
-        if key:
-            headers["Idempotency-Key"] = key
-        conn.request("GET" if data is None else "POST", "/api/v1/cash-mutations/"+path,
-                     None if data is None else json.dumps(data), headers)
-        response = conn.getresponse()
-        body = response.read()
-        conn.close()
-        assert response.status == status, (path, response.status, body[:190])
-        return json.loads(body)
-
     def check_merged_edit():
         secondary = accepted["secondary_record"]["id"]
         source = record(secondary)
@@ -1041,7 +1058,7 @@ with tempfile.TemporaryDirectory() as temp:
                                   occurred_at="2023-07-01T00:00:00Z",record_type=kind), status=400)
     assert page(start_index=0)["pending_item_count"] == 0
     assert sql("SELECT count(*) FROM transaction_relations WHERE state='draft'") == "0"
-    for pair, action in [(500, "reject"), (600, "adopt")]:
+    for pair, action in [(500, "ignore"), (600, "accept")]:
         bill.write_text(f"""微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
 2023-07-01 08:00:00,转账,银行,转账,支出,{pair}.00,零钱,已支付,T{pair}a,M3,
@@ -1083,13 +1100,13 @@ with tempfile.TemporaryDirectory() as temp:
         before = page(start_index=0, filters={"hide_zero_amount": "false"})
         assert before["pending_item_count"] == 2
         relation = int(sql("SELECT id FROM transaction_relations WHERE state='draft'"))
-        assert decide(relation, action)["state"] == ("ignored" if action == "reject" else "confirmed")
+        finish_relation(relation, action)
         page(409, start_index=0, filters={"hide_zero_amount": "false"}, expected_snapshot=before["snapshot"])
         after = page(start_index=0, limit=20, filters={"hide_zero_amount": "false"})
         assert after["projection_version"] == before["projection_version"] + 1
         assert after["pending_item_count"] == 0
-        assert after["total_count"] == before["total_count"] - (action == "adopt")
-        if action == "adopt":
+        assert after["total_count"] == before["total_count"] - (action == "accept")
+        if action == "accept":
             assert Decimal(sql("SELECT applied_amount FROM transaction_relations WHERE kind='transfer_pair' AND state='confirmed'")) == 0
             transfer = next(i for i in after["items"] if i["composition"] == ["transfer_pair"])
             assert transfer["transfer"]["from_amount"] == "-600"
@@ -2904,7 +2921,7 @@ with tempfile.TemporaryDirectory() as temp:
             assert sql("SELECT note FROM cash_transactions WHERE counterparty='分店' AND record_type='consumption'") == "拿铁"
             sql(f"UPDATE {table} SET {field}={previous} WHERE {where}")
         assert run(updated.replace("拿铁","美式"))["updated"] == 1
-        assert decide(suggestion(),"adopt")["state"] == "confirmed"
+        finish_relation(suggestion(), "accept")
     check_update_refund()
     # 只改账户名，两个入口的未提交预览都失效。已提交的操作仍能按原键恢复。
     def renamed_account_invalidates_previews():
