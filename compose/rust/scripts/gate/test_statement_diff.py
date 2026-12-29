@@ -1,5 +1,6 @@
 """账单差分脚本的隔离与报告边界。"""
 
+from contextlib import closing
 from pathlib import Path
 import runpy
 from unittest.mock import Mock, patch
@@ -26,6 +27,42 @@ class StatementDiffTest(unittest.TestCase):
                 workbook.close()
         self.assertEqual(header, ("卡号", "990000******0000"))
         self.assertEqual(body, [tuple(table.header), tuple(table.rows[0])])
+
+    def test_partial_refunds_need_a_unique_order_and_fit_the_purchase(self):
+        from datetime import datetime, timedelta
+        from decimal import Decimal
+        expectations = runpy.run_path(str(Path(__file__).with_name("make-fixtures-real.py")))["relation_expectations"]
+        def item(order, amount, minute):
+            return dict(order=order, source="alipay", role="expense" if amount.startswith("-") else "refund",
+                        local=datetime(2026, 4, 1) + timedelta(minutes=minute), amount=Decimal(amount),
+                        currency="CNY", counterparty="店", note="")
+        paid = item("order", "-100", 0)
+        one, two = item("order_1", "30.01", 1), item("order*2", "20.02", 2)
+        for batches in ([[paid, one, two]], [[one, two], [paid]], [[paid, one], [two], [one, two]]):
+            pairs, _ = expectations(batches)
+            self.assertCountEqual([p["amount"] for p in pairs], ["30.01", "20.02"])
+        pairs, candidates = expectations([[paid, dict(one, counterparty="平台退款")]])
+        self.assertEqual([p["amount"] for p in candidates], ["30.01"])
+        self.assertEqual(pairs, candidates)
+        for extra in (item("order_3", "50", 3), item("order", "-65", 0)):
+            self.assertEqual(expectations([[paid, extra, one, two]])[0], [])
+        self.assertEqual(expectations([[paid, item("order2_1", "30", 1)]])[0], [])
+        for extra in (item("order_3", "100", 3), item("other", "-30.01", 4)):
+            extra["local"] = paid["local"]
+            self.assertEqual(expectations([[paid, one, item("order_4", "80", 5), extra]]), ([], []))
+
+    def test_partial_refund_amounts_and_state(self):
+        from fixture_mappings import relation_issues
+        def row(amount, kind):
+            return dict(amount=amount, record_type=kind, currency="CNY", account_id=1, source_type="alipay",
+                        counterparty="商户", occurred_at="2026-04-01T12:00:00Z")
+        rows = {1:row("-100","consumption"), 2:row("30","refund"), 3:row("71","refund")}
+        link = dict(id=1, primary_transaction_id=1, secondary_transaction_id=2, primary_role="expense",
+                    secondary_role="refund", kind="refund_offset", state="draft", applied_amount="30")
+        self.assertEqual(relation_issues([link], rows), [])
+        for bad in (dict(link,state="confirmed"),dict(link,applied_amount="10"),dict(link,secondary_role="expense")):
+            self.assertTrue(relation_issues([bad], rows))
+        self.assertTrue(relation_issues([link, dict(link,id=2,secondary_transaction_id=3,applied_amount="71")], rows))
 
     def test_refund_keeps_only_masked_order_evidence(self):
         generator = runpy.run_path(str(Path(__file__).with_name("make-fixtures-full.py")))
@@ -98,7 +135,7 @@ class StatementDiffTest(unittest.TestCase):
         import sqlite3
         import json
         from types import SimpleNamespace
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             db.execute("CREATE TABLE cash_mutation_receipts(id,created_at,operation_kind,result_summary)")
             summary = dict(inserted=2, entries=2, ledger_seq=2, drafts=0)
             db.executemany("INSERT INTO cash_mutation_receipts VALUES(?,?,?,?)", [

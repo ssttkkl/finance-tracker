@@ -104,12 +104,18 @@
       "note": "String",
       "folded_source": "OnlineFoldedSource?"
     },
+    "OnlineMergedRefund": {
+      "relation_id": "String",
+      "expense": "OnlinePlanPeer",
+      "refund": "OnlinePlanPeer"
+    },
     "OnlinePlanRelation": {
       "suggestion_id": "String",
       "kind": "String",
       "action": "String",
       "is_primary": "bool",
-      "peer": "OnlinePlanPeer"
+      "peer": "OnlinePlanPeer",
+      "merged_refund": "OnlineMergedRefund?"
     },
     "OnlinePlanDetail": {
       "session_id": "String",
@@ -126,7 +132,7 @@
       "account_id": "String?",
       "components": "OnlinePlanComponent[]",
       "changes": "OnlineSourceChange[]",
-      "relation": "OnlinePlanRelation?"
+      "relations": "OnlinePlanRelation[]"
     },
     "OnlineSummaryRequest": {
       "session_id": "String",

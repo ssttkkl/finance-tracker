@@ -13,16 +13,22 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 mod decision;
+mod events;
+mod joint;
+mod mirrors;
 mod orders;
 mod transfers;
 pub use decision::decide;
 pub(crate) use decision::{merge, set_state};
 
 struct Side {
+    mirror: Option<i64>,
+    remaining: Option<Amount>,
+    pending_amount: Amount,
     part: Part,
     source: String,
     record_id: String,
-    order: Option<orders::Order>,
+    order: orders::Order,
     revision: i64,
     account_number: String,
     account_attrs: String,
@@ -34,24 +40,18 @@ const DAY: i64 = 86_400_000_000;
 const REFUND_WINDOW: i64 = 30 * DAY;
 const RETURN_WINDOW: i64 = 60 * DAY;
 
-// 这里只处理独立、完整的正式流水，已参与关联或投资划转的组成项不可再用。
-const ELIGIBLE: &str = "SELECT CAST(t.id AS BIGINT), t.row_revision, t.record_type, t.record_subtype,
+const FIELDS: &str = "CAST(t.id AS BIGINT), t.row_revision, t.record_type, t.record_subtype,
     CAST(t.amount AS TEXT), t.counterparty, CAST(t.occurred_at AS TEXT),
     CAST(c.id AS BIGINT), CAST(c.account_id AS BIGINT), c.currency, CAST(c.amount AS TEXT), t.source_type,
-      CASE WHEN t.source_type IN ('wechat','alipay') AND t.record_type IN ('refund','consumption','transfer_reversal') THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
-      t.counterparty_account, CAST(t.counterparty_account_attrs AS TEXT), t.record_id
-    FROM cash_transactions t JOIN cash_transaction_components c
+      CASE WHEN t.record_type IN ('refund','consumption','transfer_reversal') THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
+      t.counterparty_account, CAST(t.counterparty_account_attrs AS TEXT), t.record_id";
+const SOURCE: &str = "FROM cash_transactions t JOIN cash_transaction_components c
       ON c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.ordinal=0
-    JOIN accounts a ON a.workspace_id=t.workspace_id AND a.id=t.account_id AND a.active
-    WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND t.record_origin='import'
+    JOIN accounts a ON a.workspace_id=t.workspace_id AND a.id=t.account_id AND a.active";
+const POSTED: &str = "WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND t.record_origin='import'
       AND t.state='posted' AND t.cash_granularity='atomic' AND t.account_id=c.account_id
       AND upper(c.currency)=upper(t.currency) AND t.amount IS NOT NULL AND c.amount IS NOT NULL
       AND t.occurred_at IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM transaction_relations r WHERE r.workspace_id=t.workspace_id
-          AND r.active AND (r.primary_transaction_id=t.id OR r.secondary_transaction_id=t.id)
-          AND NOT COALESCE((r.state='draft' AND r.created_by='matcher' AND r.decision_source='rule'
-              AND r.decision_group_id IS NULL AND (r.primary_transaction_id IN (SELECT id FROM changed)
-                  OR r.secondary_transaction_id IN (SELECT id FROM changed))), false))
       AND NOT EXISTS (SELECT 1 FROM cash_investment_funding_relations f WHERE f.workspace_id=c.workspace_id
           AND f.cash_transaction_component_id=c.id AND f.status='accepted' AND f.active_slot='active')";
 
@@ -124,7 +124,10 @@ fn decode(row: Row, update: Option<&Incoming<'_>>) -> FtResult<Option<Side>> {
         return Ok(None);
     };
     Ok(Some(Side {
-        order: orders::Order::read(&source, &metadata),
+        mirror: None,
+        remaining: None,
+        pending_amount: Amount::default(),
+        order: orders::Order::read(&metadata),
         source,
         record_id,
         part: Part {
@@ -181,12 +184,19 @@ struct Key {
 }
 
 impl Side {
+    fn event(&self) -> i64 {
+        self.mirror
+            .map_or(self.part.parent, |id| self.part.parent.min(id))
+    }
+
     fn key(&self) -> Option<Key> {
         let negative = self.part.amount.negative();
         let reversal = self.part.record_type == "transfer_reversal";
         let kind = match (self.part.record_type.as_str(), negative) {
             ("consumption" | "investment_out", true) | ("refund", _) => Kind::RefundOffset,
-            ("transfer_reversal", _) if self.source == "wechat" && self.order.is_some() => {
+            ("transfer_reversal", _)
+                if self.source == "wechat" && self.order.transaction.is_some() =>
+            {
                 Kind::RefundOffset
             }
             ("transfer_in" | "withdrawal_in" | "fx_in", false)
@@ -266,7 +276,7 @@ async fn stored(
             "t.id IN (SELECT CAST(value AS BIGINT) FROM json_array_elements_text($2::json))"
         }
     };
-    let sql = format!("{} AND {filter} ORDER BY t.id", eligible(tx, 3));
+    let sql = format!("{} AND {filter} ORDER BY t.id", eligible(tx, 3, false));
     let raw = json!(ids).to_string();
     let changes = json!(replacing).to_string();
     let rows = match tx {
@@ -292,16 +302,73 @@ async fn stored(
 }
 
 // 来源更新会撤下相关的规则建议。读取预览时排除同一批将撤下的边，不修改账本。
-fn eligible(tx: &WorkspaceTx, parameter: usize) -> String {
-    let changed = match tx {
+const RETAINED: &str = "NOT COALESCE((r.state='draft' AND r.created_by='matcher' AND r.decision_source='rule'
+                  AND r.decision_group_id IS NULL AND (r.primary_transaction_id IN (SELECT id FROM changed)
+                      OR r.secondary_transaction_id IN (SELECT id FROM changed))), false)";
+
+fn changed_ids(tx: &WorkspaceTx, parameter: usize) -> String {
+    match tx {
         WorkspaceTx::Sqlite(_) => format!("SELECT value AS id FROM json_each(${parameter})"),
         WorkspaceTx::Postgres(_) => {
             format!("SELECT value::bigint AS id FROM json_array_elements_text(${parameter}::json)")
         }
-    };
-    format!("WITH changed AS ({changed}) {ELIGIBLE}")
+    }
 }
 
+fn eligible(tx: &WorkspaceTx, parameter: usize, refunds: bool) -> String {
+    let changed = changed_ids(tx, parameter);
+    // 两个端点分别使用工作区与流水编号索引，避免按每笔消费遍历工作区的所有关系。
+    let available = |column: &str| {
+        let except = if refunds {
+            "AND (COALESCE(p.id,s.id) IS NULL OR r.id <> COALESCE(p.id,s.id))"
+        } else {
+            ""
+        };
+        format!(
+            "NOT EXISTS (SELECT 1 FROM transaction_relations r
+            WHERE r.workspace_id=t.workspace_id AND r.{column}=t.id AND r.active {except}
+              AND {RETAINED})"
+        )
+    };
+    let joined = |alias: &str, column: &str| {
+        if !refunds {
+            return String::new();
+        }
+        format!(
+            "LEFT JOIN transaction_relations {alias}
+            ON {alias}.workspace_id=t.workspace_id AND {alias}.{column}=t.id
+            AND {alias}.state='confirmed' AND {alias}.active
+            AND (({alias}.kind='payment_mirror' AND t.record_type='consumption')
+              OR ({alias}.kind='refund_offset' AND {alias}.primary_role='expense'
+                AND {alias}.secondary_role='refund' AND t.record_type IN ('consumption','refund')))"
+        )
+    };
+    let extra = if refunds {
+        ", CAST(COALESCE(p.id,s.id) AS BIGINT) AS related_id,
+           COALESCE(p.kind,s.kind) AS related_kind, CAST(COALESCE(p.applied_amount,s.applied_amount) AS TEXT) AS applied"
+    } else {
+        ""
+    };
+    let primary = "primary_transaction_id";
+    let secondary = "secondary_transaction_id";
+    format!(
+        "WITH changed AS ({changed}) SELECT {FIELDS}{extra} {SOURCE} {} {} {POSTED} AND {} AND {}",
+        joined("p", primary),
+        joined("s", secondary),
+        available(primary),
+        available(secondary)
+    )
+}
+
+#[derive(Default)]
+struct Scan {
+    prior: events::Prior,
+    anchors: Anchors,
+    index: Index,
+    peers: events::Peers,
+    history: events::History,
+}
+type Anchors = BTreeMap<i64, (Key, i64)>;
 type Index = BTreeMap<Key, BTreeMap<(i64, i64), Side>>;
 async fn scan(
     tx: &mut WorkspaceTx,
@@ -310,7 +377,7 @@ async fn scan(
     excluded: &std::collections::BTreeSet<i64>,
     replacing: &[i64],
     transfers: &mut transfers::Transfers,
-) -> FtResult<(BTreeMap<i64, (Key, i64)>, Index)> {
+) -> FtResult<Scan> {
     let mut index = Index::new();
     let mut anchors = BTreeMap::new();
     let mut low = i64::MAX;
@@ -333,7 +400,7 @@ async fn scan(
         index.entry(key).or_default();
     }
     if low > high {
-        return Ok((anchors, index));
+        return Ok(Scan::default());
     }
     // 两种落库时间格式允许带时区。数据库粗筛为时区偏移和日期分隔符各多留一天，精确窗口统一在 UTC 下判断。
     let first = LedgerTime::parse_stored_text("0001-01-01T00:00:00Z")?.micros();
@@ -344,33 +411,52 @@ async fn scan(
         WorkspaceTx::Sqlite(_) => "t.occurred_at BETWEEN $3 AND $4",
         WorkspaceTx::Postgres(_) => "t.occurred_at BETWEEN $3::timestamptz AND $4::timestamptz",
     };
+    let refunds = anchors.values().any(|(k, _)| !k.reversal);
     let scopes: std::collections::BTreeSet<_> = index.keys().map(orders::Scope::from).collect();
+    let mut history = events::History::default();
     let sql = format!(
         "{} AND t.id>$2 AND {range} ORDER BY t.id LIMIT 512",
-        eligible(tx, 5)
+        eligible(tx, 5, refunds)
     );
     let changes = json!(replacing).to_string();
     let mut last = 0i64;
     loop {
         macro_rules! page {
-            ($db:expr) => {
-                sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql.as_str()))
+            ($db:expr, $backend:ty) => {
+                sqlx::query::<$backend>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(workspace)
                     .bind(last)
                     .bind(&start)
                     .bind(&end)
                     .bind(&changes)
+                    .try_map(|row| {
+                        use sqlx::{FromRow, Row as _};
+                        let related = if refunds {
+                            row.try_get::<Option<i64>, _>("related_id")?
+                                .map(|id| {
+                                    Ok::<_, sqlx::Error>((
+                                        id,
+                                        row.try_get::<String, _>("related_kind")?,
+                                        row.try_get::<Option<String>, _>("applied")?,
+                                    ))
+                                })
+                                .transpose()?
+                        } else {
+                            None
+                        };
+                        Ok((Row::from_row(&row)?, related))
+                    })
                     .fetch_all(&mut **$db)
                     .await
             };
         }
         let rows = match tx {
-            WorkspaceTx::Sqlite(db) => page!(db),
-            WorkspaceTx::Postgres(db) => page!(db),
+            WorkspaceTx::Sqlite(db) => page!(db, sqlx::Sqlite),
+            WorkspaceTx::Postgres(db) => page!(db, sqlx::Postgres),
         }
         .map_err(storage)?;
         let done = rows.len() < 512;
-        for row in rows {
+        for (row, related) in rows {
             last = row.0;
             if excluded.contains(&last) {
                 continue;
@@ -379,6 +465,12 @@ async fn scan(
                 continue;
             };
             let Some(key) = side.key() else { continue };
+            if let Some((id, kind, applied)) = related {
+                if scopes.contains(&orders::Scope::from(&key)) {
+                    history.collect(id, &kind, applied, side)?;
+                }
+                continue;
+            }
             if key.kind == Kind::TransferPair {
                 transfers.track(side, false);
             } else if scopes.contains(&orders::Scope::from(&key)) {
@@ -392,7 +484,16 @@ async fn scan(
             break;
         }
     }
-    Ok((anchors, index))
+    let peers = history.include_payments(&mut index);
+    let prior =
+        events::previous_expenses(tx, workspace, &start, &end, &index, &anchors, excluded).await?;
+    Ok(Scan {
+        prior,
+        anchors,
+        index,
+        peers,
+        history,
+    })
 }
 
 /// 更新来源后，自动建议必须重新取证。已决定的关联与手工方案保持原样。
@@ -453,6 +554,27 @@ pub(crate) struct Endpoint {
     pub occurred: i64,
 }
 
+impl Endpoint {
+    fn fact(&self, id: i64) -> FtResult<ft_core::cash::projection::Fact> {
+        Ok(ft_core::cash::projection::Fact {
+            id,
+            account: Some(self.account),
+            occurred: Some(LedgerTime::from_micros(self.occurred)?),
+            created: None,
+            amount: Some(Amount::from_fact(&self.amount)?),
+            currency: Some(self.currency.clone()),
+            source: self.source.clone(),
+            source_key: vec![self.source.clone(), self.record_id.clone()],
+            funding: None,
+            aggregate: false,
+            draft: false,
+            attention: false,
+            record_type: self.record_type.clone(),
+            subtype: self.subtype.clone(),
+        })
+    }
+}
+
 impl From<&Side> for Endpoint {
     fn from(side: &Side) -> Self {
         Self {
@@ -472,50 +594,87 @@ impl From<&Side> for Endpoint {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Proof {
+    OriginalOrder,
+    PaymentReference,
+    Merchant,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+enum RefundEvent {
+    Saved,
+    Incoming(i64),
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(crate) struct Proposal {
+    pub event: i64,
+    refund_event: Option<RefundEvent>,
+    remaining: Option<String>,
     pub kind: String,
     pub primary: Endpoint,
     pub secondary: Endpoint,
     roles: (String, String),
-    pub order_verified: bool,
+    proof: Option<Proof>,
 }
 
 impl Proposal {
-    /// 单对独立流水在局部图中用 1、2 标识。正式 ID 只在导入事务内分配。
-    pub(crate) fn projection(&self) -> FtResult<ft_core::cash::projection::Projection> {
-        use ft_core::cash::projection::{self, Fact, Relation};
+    pub(crate) fn verified(&self) -> bool {
+        self.proof.is_some()
+    }
 
-        let member = |id, side: &Endpoint| -> FtResult<Fact> {
-            Ok(Fact {
-                id,
-                account: Some(side.account),
-                occurred: Some(LedgerTime::from_micros(side.occurred)?),
-                created: None,
-                amount: Some(Amount::from_fact(&side.amount)?),
-                currency: Some(side.currency.clone()),
-                source: side.source.clone(),
-                source_key: vec![side.source.clone(), side.record_id.clone()],
-                funding: None,
-                aggregate: false,
-                draft: false,
-                attention: false,
-                record_type: side.record_type.clone(),
-                subtype: side.subtype.clone(),
-            })
-        };
-        let kind = self.kind.parse()?;
-        let facts = [member(1, &self.primary)?, member(2, &self.secondary)?];
-        let edge = Relation {
-            id: 1,
-            kind,
-            primary: 1,
-            secondary: 2,
-            applied: (kind == Kind::RefundOffset)
-                .then(|| facts[1].amount.clone())
-                .flatten(),
-            allocation: None,
-        };
-        let groups = projection::build(&facts, &[edge])?;
+    pub(crate) fn projection(&self) -> FtResult<ft_core::cash::projection::Projection> {
+        Self::project_group(&[self])
+    }
+
+    pub(crate) fn project_group(
+        links: &[&Self],
+    ) -> FtResult<ft_core::cash::projection::Projection> {
+        use ft_core::cash::projection::{self, Relation};
+        let first = links
+            .first()
+            .ok_or_else(|| FtError::conflict("plan_changed"))?;
+        let mut primary = first.primary.fact(1)?;
+        if let Some(amount) = &first.remaining {
+            primary.amount = Some(Amount::from_fact(amount)?);
+        }
+        // 已抵扣的对侧退款已经计入剩余金额。还原本次试算涉及的已抵扣额，
+        // 再让投影按退款事件各算一次，避免重算或把零余额当成新消费。
+        for link in links {
+            if matches!(link.refund_event, Some(RefundEvent::Saved)) {
+                *primary
+                    .amount
+                    .as_mut()
+                    .ok_or_else(|| FtError::conflict("plan_changed"))? -=
+                    &Amount::from_fact(&link.secondary.amount)?;
+            }
+        }
+        let mut facts = vec![primary];
+        let mut edges = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for link in links {
+            if let Some(RefundEvent::Incoming(id)) = link.refund_event {
+                if !seen.insert(id) {
+                    continue;
+                }
+            }
+            let kind = link.kind.parse()?;
+            let id = facts.len() as i64;
+            let fact = link.secondary.fact(id + 1)?;
+            edges.push(Relation {
+                id: id.into(),
+                kind,
+                primary: 1,
+                secondary: id + 1,
+                applied: (kind == Kind::RefundOffset)
+                    .then(|| fact.amount.clone())
+                    .flatten(),
+                allocation: None,
+            });
+            facts.push(fact);
+        }
+        let groups = projection::build(&facts, &edges)?;
         let [group] = groups
             .try_into()
             .map_err(|_| FtError::conflict("plan_changed"))?;
@@ -525,12 +684,21 @@ impl Proposal {
     fn new(kind: &str, primary: &Side, secondary: &Side, roles: (String, String)) -> Self {
         Self {
             kind: kind.into(),
+            event: primary.event(),
+            refund_event: None,
+            remaining: primary.remaining.as_ref().map(ToString::to_string),
             primary: primary.into(),
             secondary: secondary.into(),
             roles,
-            order_verified: false,
+            proof: None,
         }
     }
+}
+
+#[derive(Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Discovery {
+    pub pairs: Vec<Proposal>,
+    pub joints: Vec<joint::Joint>,
 }
 
 pub(crate) async fn preview(
@@ -538,7 +706,7 @@ pub(crate) async fn preview(
     workspace: &str,
     rows: &[Incoming<'_>],
     updates: &BTreeMap<i64, Incoming<'_>>,
-) -> FtResult<Vec<Proposal>> {
+) -> FtResult<Discovery> {
     let ids: Vec<_> = updates.keys().copied().collect();
     let mut sides = Vec::new();
     for row in rows {
@@ -563,14 +731,20 @@ async fn discover(
     mut sides: Vec<Side>,
     exclude: &[i64],
     replacing: &[i64],
-) -> FtResult<Vec<Proposal>> {
+) -> FtResult<Discovery> {
     if sides.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Discovery::default());
     }
     sides.sort_unstable_by_key(|side| side.part.parent);
     let mut ids: Vec<_> = sides.iter().map(|s| s.part.parent).collect();
     let mut transfers = transfers::Transfers::default();
-    let (anchors, mut index) = scan(
+    let Scan {
+        prior,
+        anchors,
+        mut index,
+        peers,
+        history,
+    } = scan(
         tx,
         workspace,
         sides,
@@ -580,7 +754,15 @@ async fn discover(
     )
     .await?;
     let mut created = transfers.suggest(tx, workspace).await?;
-    let preferred = orders::preferred(&index);
+    let mut matches = orders::preferred(&index, &peers, &prior.expenses);
+    let mut refunds = history.refunds(prior);
+    refunds.count_candidates(&index, &peers);
+    matches.take_partial(&mut index, &anchors, &peers, &mut refunds, &mut created);
+    let mut preferred = matches.full;
+    events::unique_refunds(&mut preferred, &peers);
+    created.extend(mirrors::suggest(
+        &mut index, &anchors, &preferred, &peers, &refunds,
+    )?);
     // 普通建议只在商户相同的流水中查找。商户名不参与判断订单是否唯一。
     let mut merchants = BTreeMap::<_, std::collections::BTreeSet<_>>::new();
     for (key, bucket) in &index {
@@ -589,7 +771,12 @@ async fn discover(
         }
         for (position, side) in bucket {
             let name = side.counterparty.trim().to_lowercase();
-            if !name.is_empty() && !preferred.contains_key(&position.1) {
+            if !name.is_empty()
+                && !preferred.contains_key(&position.1)
+                && !peers
+                    .get(&position.1)
+                    .is_some_and(|peer| preferred.contains_key(&peer.1))
+            {
                 merchants
                     .entry((key.clone(), name))
                     .or_default()
@@ -618,8 +805,8 @@ async fn discover(
             continue;
         };
         let name = side.counterparty.trim().to_lowercase();
-        let verified = preferred.get(id);
-        let position = if let Some(&position) = verified {
+        let ordered = preferred.get(id);
+        let position = if let Some(&position) = ordered {
             position
         } else {
             let Some(refs) = merchants.get(&(opposite.clone(), name.clone())) else {
@@ -648,8 +835,10 @@ async fn discover(
             continue;
         };
         let mut proposal = Proposal::new("refund_offset", primary, secondary, edge.roles);
-        proposal.order_verified = verified.is_some();
-        if proposal.order_verified {
+        if ordered.is_some() && orders::supports_original_order(primary) {
+            proposal.proof = Some(Proof::OriginalOrder);
+        }
+        if proposal.verified() {
             proposal.projection()?;
         } else {
             if let Some(refs) = merchants.get_mut(&(key.clone(), name.clone())) {
@@ -659,11 +848,27 @@ async fn discover(
                 refs.remove(&position);
             }
         }
+        if let Some(peer) = peers.get(&primary.part.parent) {
+            if let Some(partner) = bucket.get(peer) {
+                let merchant = partner.counterparty.trim().to_lowercase();
+                if let Some(refs) = merchants.get_mut(&(opposite.clone(), merchant)) {
+                    refs.remove(peer);
+                }
+            }
+        }
+        let a = index.get_mut(key).and_then(|b| b.remove(&(time, *id)));
+        let b = index.get_mut(&opposite).and_then(|b| b.remove(&position));
+        if let (Some(a), Some(b)) = (a, b) {
+            if !peers.contains_key(&a.part.parent) && !peers.contains_key(&b.part.parent) {
+                refunds.add(joint::Origin::Planned(created.len()), a, b);
+            }
+        }
         created.push(proposal);
-        index.get_mut(key).and_then(|b| b.remove(&(time, *id)));
-        index.get_mut(&opposite).and_then(|b| b.remove(&position));
     }
-    Ok(created)
+    Ok(Discovery {
+        pairs: created,
+        joints: refunds.match_channels()?,
+    })
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -687,7 +892,8 @@ pub(crate) async fn commit(
     access: &WorkspaceAccess,
     ids: &[i64],
     new_rows: &BTreeMap<i64, usize>,
-    expected: &[Proposal],
+    expected: &Discovery,
+    active_joints: &std::collections::BTreeSet<usize>,
     decisions: &BTreeMap<usize, Decision>,
 ) -> FtResult<Vec<i64>> {
     let workspace = &access.workspace;
@@ -706,12 +912,12 @@ pub(crate) async fn commit(
         sides.push(side);
     }
     let actual = discover(tx, workspace, sides, ids, &[]).await?;
-    if actual != expected {
+    if &actual != expected {
         return Err(FtError::conflict("plan_changed"));
     }
-    let mut created = Vec::with_capacity(actual.len());
+    let mut created = Vec::with_capacity(actual.pairs.len() + 2 * active_joints.len());
     let mut targets = Vec::with_capacity(decisions.len());
-    for (index, mut proposal) in actual.into_iter().enumerate() {
+    let bind = |mut proposal: Proposal| -> FtResult<Proposal> {
         for end in [&mut proposal.primary, &mut proposal.secondary] {
             if end.transaction < 0 {
                 (end.transaction, end.component) = *bindings
@@ -719,8 +925,12 @@ pub(crate) async fn commit(
                     .ok_or_else(|| FtError::conflict("plan_changed"))?;
             }
         }
+        Ok(proposal)
+    };
+    for (index, proposal) in actual.pairs.into_iter().enumerate() {
+        let proposal = bind(proposal)?;
         let decision = decisions.get(&index).copied();
-        if matches!(decision, Some(Decision::Automatic)) && !proposal.order_verified {
+        if matches!(decision, Some(Decision::Automatic)) && !proposal.verified() {
             return Err(FtError::conflict("plan_changed"));
         }
         let id = persist_relation(tx, workspace, proposal).await?;
@@ -736,7 +946,92 @@ pub(crate) async fn commit(
         }
         created.push(id);
     }
+    let mut groups = Vec::new();
+    for (index, joint) in actual.joints.into_iter().enumerate() {
+        let confirmed = active_joints.contains(&index);
+        let action = |p: usize| {
+            decisions
+                .get(&p)
+                .map_or(ImportRelationAction::Defer, |d| d.action())
+        };
+        if confirmed
+            && !joint
+                .requires()
+                .all(|p| action(p) == ImportRelationAction::Accept)
+        {
+            return Err(FtError::conflict("plan_changed"));
+        }
+        // 消费还没合并时，本次已接受的抵扣独立生效。
+        // 只有未决定的抵扣才和待合并的流水一起留给详情处理。
+        let mut ids = Vec::new();
+        if !confirmed {
+            if joint
+                .requires()
+                .any(|p| action(p) == ImportRelationAction::Ignore)
+            {
+                continue;
+            }
+            ids.extend(
+                joint
+                    .requires()
+                    .filter(|&p| action(p) == ImportRelationAction::Defer)
+                    .map(|p| created[p]),
+            );
+            if ids.is_empty() {
+                if joint.payment.is_none() {
+                    return Err(FtError::conflict("common_field_conflict"));
+                }
+                continue;
+            }
+        } else if joint.payment.is_none() {
+            // 消费之前就已合并。撤销新退款时不能拆开原消费。
+            ids.extend(joint.requires().map(|p| created[p]));
+        }
+        for proposal in joint
+            .payment
+            .into_iter()
+            .chain(joint.refunds.into_iter().map(|r| r.pair))
+            .chain(joint.previous)
+        {
+            let id = persist_relation(tx, workspace, bind(proposal)?).await?;
+            ids.push(id);
+            if confirmed {
+                targets.push((id, "confirmed", "matcher"));
+            }
+            created.push(id);
+        }
+        groups.push((ids, confirmed));
+    }
     decision::apply(tx, access, &targets).await?;
+    for (ids, confirmed) in groups {
+        let group = uuid::Uuid::new_v4().to_string();
+        let sql = format!(
+            "UPDATE transaction_relations SET decision_group_id=$1
+            WHERE workspace_id=$2 AND id IN ({})
+            AND state=$4 AND active AND decision_group_id IS NULL",
+            changed_ids(tx, 3)
+        );
+        macro_rules! update {
+            ($db:expr) => {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(group)
+                    .bind(workspace)
+                    .bind(json!(ids).to_string())
+                    .bind(if confirmed { "confirmed" } else { "draft" })
+                    .execute(&mut **$db)
+                    .await
+                    .map_err(storage)?
+                    .rows_affected()
+            };
+        }
+        let affected = match tx {
+            WorkspaceTx::Sqlite(db) => update!(db),
+            WorkspaceTx::Postgres(db) => update!(db),
+        };
+        if affected != ids.len() as u64 {
+            return Err(FtError::conflict("plan_changed"));
+        }
+    }
     Ok(created)
 }
 
@@ -750,12 +1045,17 @@ async fn persist_relation(
         primary,
         secondary,
         roles: (primary_role, secondary_role),
-        order_verified,
+        proof,
+        ..
     } = proposal;
-    let amount = Amount::from_fact(&primary.amount)?.magnitude().to_string();
+    let amount = if kind == "refund_offset" {
+        secondary.amount.clone()
+    } else {
+        Amount::from_fact(&primary.amount)?.magnitude().to_string()
+    };
     let evidence = json!({
         "rule": kind,
-        "order_verified":order_verified,
+        "proof":proof,
         "amount": &amount,
         "gap_days": (secondary.occurred-primary.occurred) / DAY,
     })

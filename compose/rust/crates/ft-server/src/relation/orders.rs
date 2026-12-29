@@ -1,49 +1,60 @@
 //! 按账户、币种和退回类型查找唯一订单，再检查金额。
-use super::{Index, Side, REFUND_WINDOW, RETURN_WINDOW};
+use super::{graph, Amount, Index, Kind, Proposal, Side, REFUND_WINDOW, RETURN_WINDOW};
 use ft_import::identity::valid_provider_id;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub(super) struct Order {
-    scope: Option<String>,
-    transaction: String,
-    merchant: Option<String>,
+    pub(super) scope: Option<String>,
+    pub(super) transaction: Option<String>,
+    pub(super) merchant: Option<String>,
+    pub(super) method: Option<String>,
+    pub(super) owner: Option<String>,
+    pub(super) conflicting: bool,
 }
 
 impl Order {
-    pub(super) fn read(source: &str, meta: &Value) -> Option<Self> {
-        if !matches!(source, "wechat" | "alipay") {
-            return None;
-        }
+    pub(super) fn read(meta: &Value) -> Self {
         let number = |name: &str| {
             meta[name]
                 .as_str()
                 .and_then(valid_provider_id)
                 .map(str::to_owned)
         };
-        let scope = number("platform_scope");
-        if source == "alipay" && scope.is_none() {
-            return None;
-        }
-        Some(Self {
-            scope,
-            transaction: number("txn_id")?,
+        Self {
+            scope: number("platform_scope"),
+            transaction: number("txn_id"),
             merchant: number("merchant_order_id"),
-        })
+            method: number("payment_method"),
+            owner: number("_source_account_identifier"),
+            conflicting: meta["payment_id_conflict"].as_bool().unwrap_or(false),
+        }
     }
 }
 
 type Position = (i64, i64);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Number {
+pub(super) enum Number {
     Order,
     IncomingTransaction,
     OutgoingTransaction,
 }
-type Reference<'a> = (&'a str, Option<&'a str>, Number, &'a str);
+pub(super) type Reference<'a> = (&'a str, Option<&'a str>, Number, &'a str);
 
-fn references(side: &Side) -> Vec<Reference<'_>> {
-    let Some(order) = &side.order else {
+pub(super) fn supports_original_order(side: &Side) -> bool {
+    matches!(side.source.as_str(), "wechat" | "alipay")
+}
+
+pub(super) fn references(side: &Side) -> Vec<Reference<'_>> {
+    let order = &side.order;
+    // 银行的商户单号能帮助找到消费，但未明确引用原交易，只能建议。
+    if !supports_original_order(side) {
+        return match (order.owner.as_deref(), order.merchant.as_deref()) {
+            (Some(owner), Some(id)) => vec![(&side.source, Some(owner), Number::Order, id)],
+            _ => Vec::new(),
+        };
+    }
+    let Some(transaction) = order.transaction.as_deref() else {
         return Vec::new();
     };
     let source = side.source.as_str();
@@ -53,7 +64,9 @@ fn references(side: &Side) -> Vec<Reference<'_>> {
     } else {
         order.scope.as_deref()
     };
-    let transaction = order.transaction.as_str();
+    if source == "alipay" && scope.is_none() {
+        return Vec::new();
+    }
     if side.part.record_type == "transfer_reversal" {
         // 商户单号必须引用对侧交易单号。两边只写了相同商户单号不足以证明退回。
         let (own, peer) = if side.part.amount.negative() {
@@ -156,11 +169,101 @@ fn unique(side: &Side, peers: &Lookup<'_>) -> Option<Position> {
     matched
 }
 
+#[derive(Default)]
+pub(super) struct Matches {
+    reserved: std::collections::BTreeSet<i64>,
+    pub full: BTreeMap<i64, Position>,
+    partial: BTreeMap<i64, (Amount, Vec<Proposal>)>,
+    shared: std::collections::BTreeSet<i64>,
+}
+
+impl Matches {
+    pub fn take_partial(
+        &mut self,
+        index: &mut Index,
+        anchors: &super::Anchors,
+        peers: &super::events::Peers,
+        refunds: &mut super::joint::Refunds,
+        suggestions: &mut Vec<Proposal>,
+    ) {
+        let mut reserved = std::mem::take(&mut self.reserved);
+        let mut channels = BTreeMap::new();
+        for (expense, (mut net, mut group)) in std::mem::take(&mut self.partial) {
+            if self.shared.contains(&expense) {
+                // 原订单唯一的单笔全额退款仍走原来的自动判断。
+                if group.len() == 1 && net.is_zero() && group[0].remaining.is_none() {
+                    group.clear();
+                }
+                group.retain(|p| anchors.contains_key(&p.secondary.transaction));
+                let later =
+                    refunds.match_later(&mut group, index, anchors, suggestions.len(), &mut net);
+                if net.negative() || net.is_zero() {
+                    refunds.later.extend(later);
+                }
+            }
+            if group.is_empty() && (net.negative() || net.is_zero()) {
+                continue;
+            }
+            reserved.insert(expense);
+            if let Some(&(_, peer)) = peers.get(&expense) {
+                reserved.insert(peer);
+            }
+            for link in &group {
+                reserved.insert(link.secondary.transaction);
+            }
+            if net.negative() || net.is_zero() {
+                let count = group.len();
+                let mut selected = Vec::new();
+                for link in group {
+                    let refund = link.secondary.transaction;
+                    if !anchors.contains_key(&link.primary.transaction)
+                        && !anchors.contains_key(&refund)
+                    {
+                        continue;
+                    }
+                    if !self.shared.contains(&expense) {
+                        selected.push((refund, suggestions.len()));
+                    }
+                    suggestions.push(link);
+                }
+                if selected.len() == count {
+                    channels.insert(expense, selected);
+                }
+            }
+        }
+        // 有明确原订单时，不再按商户和等额寻找另一笔消费。
+        if reserved.is_empty() {
+            return;
+        }
+        refunds.retain_expenses(|id| !reserved.contains(id) || channels.contains_key(id));
+        let mut removed = BTreeMap::new();
+        for rows in index.values_mut() {
+            for ((_, id), side) in rows.extract_if(.., |(_, id), _| reserved.contains(id)) {
+                removed.insert(id, side);
+            }
+        }
+        for (expense, selected) in channels {
+            let rows = selected
+                .into_iter()
+                .map(|(id, pos)| Some((super::joint::Origin::Planned(pos), removed.remove(&id)?)))
+                .collect::<Option<Vec<_>>>();
+            if let Some(rows) = rows {
+                if let Some(paid) = removed.remove(&expense) {
+                    refunds.add_channel(paid, rows);
+                } else {
+                    refunds.extend(expense, rows);
+                }
+            }
+        }
+    }
+}
+
 fn match_orders(
     expenses: &Bucket,
     refunds: &Bucket,
     reversal: bool,
-    pairs: &mut BTreeMap<i64, Position>,
+    peers: &super::events::Peers,
+    pairs: &mut Matches,
 ) {
     let precedes = |expense: i64, refund: i64| expense < refund || (!reversal && expense == refund);
     // 顺序扫描，只查退款发生前的消费。索引键只由消费产生。
@@ -174,8 +277,45 @@ fn match_orders(
             }
         }
         if let Some(expense) = unique(side, &orders) {
-            if expenses[&expense].part.amount.magnitude() == side.part.amount {
+            let paid = expenses[&expense];
+            let total = paid.part.amount.magnitude();
+            if total == side.part.amount && paid.remaining.is_none() {
                 candidates.insert(*refund, expense);
+            }
+            if reversal
+                || paid.order.conflicting
+                || side.order.conflicting
+                || paid.order.scope != side.order.scope
+            {
+                continue;
+            }
+            let (net, proposals) = pairs.partial.entry(paid.event()).or_insert_with(|| {
+                let mut balance = paid.remaining.as_ref().unwrap_or(&paid.part.amount).clone();
+                balance += &paid.pending_amount;
+                (balance, Vec::new())
+            });
+            *net += &side.part.amount;
+            if total < side.part.amount || paid.remaining.is_some() {
+                pairs.reserved.insert(refund.1);
+            }
+            if paid.mirror.is_some() {
+                pairs.shared.insert(paid.event());
+            }
+            if total > side.part.amount || (total == side.part.amount && paid.mirror.is_some()) {
+                if let Ok(edge) = graph::propose(Kind::RefundOffset, &paid.part, &side.part) {
+                    proposals.push(Proposal::new("refund_offset", paid, side, edge.roles));
+                }
+            }
+        }
+    }
+    for (position, side) in refunds {
+        if let Some(expense) = candidates.get(position) {
+            if pairs
+                .partial
+                .get(&expenses[expense].event())
+                .is_some_and(|(net, _)| !net.negative() && !net.is_zero())
+            {
+                pairs.reserved.insert(side.part.parent);
             }
         }
     }
@@ -196,23 +336,25 @@ fn match_orders(
                 }
             }
         }
+        if !supports_original_order(side) && !peers.contains_key(&expense.1) {
+            continue;
+        }
         let Some(refund) = unique(side, &orders) else {
             continue;
         };
-        let same_source = side
-            .order
-            .as_ref()
-            .zip(refunds.get(&refund).and_then(|peer| peer.order.as_ref()))
-            .is_some_and(|(a, b)| a.scope == b.scope);
-        if same_source && candidates.get(&refund) == Some(expense) {
-            pairs.insert(refund.1, *expense);
-            pairs.insert(expense.1, refund);
+        let compatible = !side.order.conflicting
+            && refunds.get(&refund).is_some_and(|peer| {
+                !peer.order.conflicting && side.order.scope == peer.order.scope
+            });
+        if compatible && candidates.get(&refund) == Some(expense) {
+            pairs.full.insert(refund.1, *expense);
+            pairs.full.insert(expense.1, refund);
         }
     }
 }
 
-pub(super) fn preferred(index: &Index) -> BTreeMap<i64, Position> {
-    let mut pairs = BTreeMap::new();
+pub(super) fn preferred(index: &Index, peers: &super::events::Peers, prior: &[Side]) -> Matches {
+    let mut pairs = Matches::default();
     let mut scopes = BTreeMap::<Scope, Orders>::new();
     for (key, rows) in index {
         let group = scopes.entry(Scope::from(key)).or_default();
@@ -223,9 +365,24 @@ pub(super) fn preferred(index: &Index) -> BTreeMap<i64, Position> {
         };
         bucket.extend(rows.iter().map(|(&position, side)| (position, side)));
     }
+    for expense in prior.iter().filter(|expense| expense.remaining.is_some()) {
+        if let Some(key) = expense.key() {
+            if let Some(group) = scopes.get_mut(&Scope::from(&key)) {
+                group
+                    .expenses
+                    .insert((expense.occurred.micros(), expense.part.parent), expense);
+            }
+        }
+    }
     for (scope, group) in scopes {
         if !group.expenses.is_empty() && !group.refunds.is_empty() {
-            match_orders(&group.expenses, &group.refunds, scope.reversal, &mut pairs);
+            match_orders(
+                &group.expenses,
+                &group.refunds,
+                scope.reversal,
+                peers,
+                &mut pairs,
+            );
         }
     }
     pairs
@@ -280,11 +437,11 @@ mod tests {
         for i in 3..1003 {
             insert(&mut index, side(i, &format!("{i}{suffix}1"), "26"));
         }
-        let pairs = preferred(&index);
+        let pairs = preferred(&index, &BTreeMap::new(), &[]).full;
         assert_eq!(pairs.len(), 2);
         assert_eq!(pairs[&1].1, 2);
         insert(&mut index, side(1003, "purchase*2", "26"));
-        let pairs = preferred(&index);
+        let pairs = preferred(&index, &BTreeMap::new(), &[]).full;
         assert!(pairs.is_empty());
     }
 }

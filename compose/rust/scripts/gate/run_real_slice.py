@@ -7,8 +7,7 @@
 3. 微信 XLSX：3 份文件互为覆盖（同一交易单号必须去重），含「无秒」时间；
 4. 时间：账单本地墙钟（Asia/Shanghai）必须转成 UTC 落库。
 
-数据是脱敏真实切片：`交易对方`/`备注`/`金额`/`日期` 保持原值，所以关系配对
-（同一对方 + 等额 + 反向 + 时间窗）按真实语义触发。
+切片保留订单间的引用。消费与部分退款按每笔实际退款额验证，转账检查同币种等额和时间窗。
 
 用法：run_real_slice.py <服务端根 URL> <工作目录> [fixture 目录]
 退出码非 0 表示断言失败。
@@ -168,7 +167,7 @@ def main():
 
     allowed = {"transfer_pair", "refund_offset"}
     issues = relation_issues(relations, by_id)
-    check("消费退款同对方，原路退回已抵扣，转账满足短窗口，金额等额反向", not issues, "；".join(issues[:3]))
+    check("消费退款逐笔检查抵扣额，原路退回全额抵扣，转账在短窗口内等额反向", not issues, "；".join(issues[:3]))
     check("关系种类在登记集合内", {relation.get("kind") for relation in relations} <= allowed,
           str(sorted({relation.get("kind") for relation in relations})))
 

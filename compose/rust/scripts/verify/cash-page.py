@@ -621,8 +621,8 @@ with tempfile.TemporaryDirectory() as temp:
         preview = preview_files(files)
         assert cli("import", "review", preview["batch_id"])["items"] == preview["items"]
         assert sql("SELECT count(*) FROM transaction_relations") == before
-        pair = preview["items"][0]["relation"]
-        assert all(item["relation"] == pair for item in preview["items"])
+        pair = preview["items"][0]["relations"][0]
+        assert all(item["relations"][0] == pair for item in preview["items"])
         assert pair["kind"] == kind and pair["action"] == "defer" and pair["suggestion_id"]
         assert {item["row_ref"] for item in preview["items"]} == {
             member["row_ref"] for member in pair["members"] if "row_ref" in member}
@@ -1038,14 +1038,14 @@ with tempfile.TemporaryDirectory() as temp:
             inbound.write_text("\n".join((header, columns, incoming.replace("2023-07-02 09:00:00", time))) + "\n")
         incoming_at("2023-07-04 08:00:01")
         outside = preview_files([str(bill),str(inbound)])
-        assert outside["total"] == 2 and all("relation" not in item for item in outside["items"])
+        assert outside["total"] == 2 and all(not item["relations"] for item in outside["items"])
         incoming_at("2023-07-04 08:00:00")
         preview_pair([str(bill),str(inbound)], "transfer_pair")
         cli("import", "run", str(bill), "--account-id", account)
         sql("UPDATE cash_transactions SET row_revision=3 WHERE id=(SELECT max(id) FROM cash_transactions)")
         bill.write_text("\n".join((header, columns, incoming)) + "\n")
         preview = preview_pair([str(bill)], "transfer_pair")
-        existing, = [m["transaction_id"] for m in preview["items"][0]["relation"]["members"] if "transaction_id" in m]
+        existing, = [m["transaction_id"] for m in preview["items"][0]["relations"][0]["members"] if "transaction_id" in m]
         assert existing == sql("SELECT max(id) FROM cash_transactions")
         # 独立验证对侧变化的重验路径，保持账本版本不变。
         before = sql("SELECT ledger_seq FROM workspaces")
@@ -2489,8 +2489,8 @@ with tempfile.TemporaryDirectory() as temp:
             assert current["issue_codes"] == ["relation_pending"] and "relation" not in current
             item = detail(preview,current)
             assert item["planned_action"] == "create_posted"
-            peer = item["relation"]["peer"]
-            assert item["relation"]["kind"] == "refund_offset" and item["relation"]["action"] == "defer"
+            peer = item["relations"][0]["peer"]
+            assert item["relations"][0]["kind"] == "refund_offset" and item["relations"][0]["action"] == "defer"
             other = next(row for row in rows if row != current)
             assert peer["row_ref"] == other["row_ref"] and peer["occurred_at"] == other["occurred_at"]
             assert peer["account_id"] == account and Decimal(peer["amount"]) == -Decimal(current["amount"])
@@ -2501,6 +2501,29 @@ with tempfile.TemporaryDirectory() as temp:
         assert related["total_count"] == related["pending_relation_count"] == 2
         assert len(related["items"]) == 1
         assert sql("SELECT count(*) FROM cash_transaction_issues WHERE code='relation_pending'") == "0"
+
+        partials = """2025-02-20 08:00:00,商户消费,书店,图书,支出,100,零钱,已支付,split-payment,split-order,
+2025-02-21 08:00:00,退款,书店,退款,收入,30,零钱,退款成功,split-one,split-order,
+2025-02-22 08:00:00,退款,书店,退款,收入,20,零钱,退款成功,split-two,split-order,
+"""
+        session = import_call("batches", {})["batch_id"]
+        view = add_file("partial-refunds", 1, session=session, payload=(header+partials).encode())
+        plan = import_call("plans",dict(session_id=session,expected_session_revision=view["session_revision"],
+            account_selections=[target(s,account) for s in view["source_accounts"]]))
+        rows = online_page(plan,limit=3,confirmation_status="pending")["items"]
+        assert len(rows) == 3 and all(r["statistics_eligible"] and r["net_amount"] is None for r in rows)
+        payment, = [row for row in rows if Decimal(row["amount"]) < 0]
+        links = detail(plan,payment)["relations"]
+        assert len(links) == 2 and all(link["action"] == "defer" and link["is_primary"] for link in links)
+        for row in rows:
+            if row != payment:
+                edge, = detail(plan,row)["relations"]
+                assert edge["peer"]["row_ref"] == payment["row_ref"]
+                assert [link["suggestion_id"] for link in links if link["peer"]["row_ref"] == row["row_ref"]] == [edge["suggestion_id"]]
+        saved = submit(plan,"partial-refunds")
+        assert saved == submit(plan,"partial-refunds") and saved["posted_count"] == 3
+        assert pending_batch(saved["receipt_id"])["pending_relation_count"] == 3
+        assert [item["outcome"] for item in results(saved,kind="relation",limit=5)["items"]] == ["draft","draft"]
 
         # 已确认关系必须同时改变预览、提交收据及账本，不改变两行来源金额。
         def verify_offset(label, text):
@@ -2519,7 +2542,7 @@ with tempfile.TemporaryDirectory() as temp:
             item, = page["items"]
             assert not item["statistics_eligible"] and not item["issue_codes"]
             assert item["net_amount"] == "0" and Decimal(item["amount"]) < 0
-            relation = detail(plan, item)["relation"]
+            relation = detail(plan, item)["relations"][0]
             assert relation["action"] == "accept" and relation["kind"] == "refund_offset"
             assert Decimal(item["amount"]) == -Decimal(relation["peer"]["amount"])
             receipt = submit(plan, label)
@@ -2536,6 +2559,76 @@ with tempfile.TemporaryDirectory() as temp:
             "2026-01-31 19:00:00,微信红包,朋友,红包,支出,71,零钱,已退回,auto-c,auto-d,\n"
             "2026-02-01 13:00:00,红包退回,朋友,红包,收入,71,零钱,已退回,auto-d,auto-c,\n")
 
+        def mirror_plan(day, merchant, confirmed):
+            session = import_call("batches", {})["batch_id"]
+            wx = header + f"2026-04-{day} 09:00:00,商户消费,青茶,饮品,支出,28,建设银行储蓄卡(5678),已支付,mirror-{day},store-{day},\n"
+            bank = ("卡号：6222020012345678\n序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n"
+                    f"1,消费,人民币,钞,2026-04-{day},-28,100,消费,{merchant}\n")
+            add_file("platform", 1, session=session, payload=wx.encode())
+            view = add_file("bank", 2, session=session, payload=bank.encode())
+            plan = import_call("plans", dict(session_id=session, expected_session_revision=view["session_revision"],
+                account_selections=[target(s, account) for s in view["source_accounts"]]))
+            totals = summary(plan)
+            assert totals["posted_count"] == 2 and totals["folded_count"] == int(confirmed), totals
+            page = online_page(plan, limit=2)
+            assert page["total_count"] == (1 if confirmed else 2)
+            assert totals["all"]["months"][0]["currencies"][0]["expense"] == ("-28" if confirmed else "-56")
+            for item in page["items"]:
+                link = detail(plan, item)["relations"][0]
+                assert link["kind"] == "payment_mirror" and link["action"] == ("accept" if confirmed else "defer")
+                assert item["statistics_eligible"] and (item["net_amount"] is None) != confirmed
+                assert Decimal(item["amount"]) == Decimal(link["peer"]["amount"]) == -28
+                if confirmed:
+                    assert link["peer"]["folded_source"]["source_payload"] and Decimal(item["net_amount"]) == -28
+            receipt = submit(plan, "mirror-" + day)
+            assert receipt == submit(plan, "mirror-" + day)
+            assert pending_batch(receipt["receipt_id"])["pending_relation_count"] == (0 if confirmed else 2)
+
+        mirror_plan("10", "青茶", True)
+        mirror_plan("11", "聚合支付", False)
+
+        bank_file = Path(temp) / "paid-and-returned.csv"
+        bank_file.write_text("卡号：6222020012345678\n序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n"
+                             "1,消费,人民币,钞,2026-04-04,-83,100,消费,书社\n"
+                             "2,退款,人民币,钞,2026-04-04,83,183,退款,书社\n")
+        initial = cli("import","preview",str(bank_file),"--account-id",account)
+        choice = initial["items"][0]["relations"][0]["suggestion_id"]
+        accepted = cli("import","preview","--batch-id",initial["batch_id"],"--decide",choice+"=accept")
+        cli("import","confirm",accepted["batch_id"])
+        sql("""UPDATE cash_entries SET manual_fields='["note"]', note='银行备注'
+               WHERE root_transaction_id IN (SELECT id FROM cash_transactions
+               WHERE counterparty='书社' AND source_type='ccb_debit' AND amount='-83')""")
+        session = import_call("batches", {})["batch_id"]
+        platform = header + ("2026-04-04 10:00:00,商户消费,书社,书,支出,83,建设银行储蓄卡(5678),已支付,wx-p,order-83,\n"
+                             "2026-04-04 11:00:00,退款,书社,退货,收入,83,建设银行储蓄卡(5678),退款成功,wx-r,order-83,\n")
+        view = add_file("both",1,session=session,payload=platform.encode())
+        body = dict(session_id=session, account_selections=[target(s,account) for s in view["source_accounts"]])
+        together = import_call("plans",dict(body,expected_session_revision=view["session_revision"]))
+
+        def edit_note(plan, note):
+            item, = online_page(plan,limit=2)["items"]
+            edit = detail(plan,item)["entry"]["edit_ref"]
+            return import_call("plans",dict(body,entry_choices=[dict(edit_ref=edit,patch=dict(note=note))],
+                previous_plan_id=plan["plan_id"],expected_session_revision=plan["session_revision"]))
+
+        separate = edit_note(together, "平台备注")
+        single, = online_page(separate,limit=2)["items"]
+        link = detail(separate,single)["relations"][0]
+        assert link["action"] == "accept" and link["merged_refund"] is None
+        together = edit_note(separate, "银行备注")
+        item, = online_page(together,limit=2)["items"]
+        assert item["net_amount"] == "0"
+        link = detail(together,item)["relations"][0]
+        merged = link["merged_refund"]
+        assert [merged[k]["note"] for k in ("expense","refund")] == ["消费","退款"], merged
+        assert [Decimal(merged[k]["amount"]) for k in ("expense","refund")] == [-83,83]
+        assert all(merged[k]["transaction_id"] and merged[k]["account_id"]==account for k in ("expense","refund"))
+        saved = submit(together,"merge-channel-refunds")
+        assert submit(together,"merge-channel-refunds")==saved
+        effects = results(saved,kind="relation",limit=5)["items"]
+        assert len(effects)==3 and all(e["outcome"]=="confirmed" for e in effects)
+        assert record(merged["expense"]["transaction_id"])["entry"]["fields"]["note"] == "银行备注"
+
         def manual_conflict(label, existing):
             paid = f"2026-02-16 10:00:00,商户消费,{label},书,支出,32,零钱,已支付,{label}1,{label},\n"
             returned = f"2026-02-17 10:00:00,退款,{label},退货,收入,32,零钱,已退款,{label}2,{label},\n"
@@ -2548,8 +2641,8 @@ with tempfile.TemporaryDirectory() as temp:
                 item, = online_page(plan, limit=2)["items"]
                 info = detail(plan, item)
                 edits = [dict(edit_ref=info["entry"]["edit_ref"], patch=dict(note=item["amount"]))]
-                if info["relation"]:
-                    peer = info["relation"]["peer"]
+                if info["relations"]:
+                    peer = info["relations"][0]["peer"]
                     if peer["row_ref"]:
                         source = peer["folded_source"]
                         assert source["source_payload"] and source["edit_ref"] != info["entry"]["edit_ref"]
@@ -2560,7 +2653,7 @@ with tempfile.TemporaryDirectory() as temp:
                     plan = import_call("plans", dict(body, entry_choices=edits[1:], previous_plan_id=plan["plan_id"],
                                                    expected_session_revision=plan["session_revision"]))
                     combined, = online_page(plan, limit=2)["items"]
-                    peer = detail(plan, combined)["relation"]["peer"]
+                    peer = detail(plan, combined)["relations"][0]["peer"]
                     assert peer["note"] == peer["amount"] and peer["folded_source"]["source_note"] == "退货"
                 return import_call("plans", dict(body, entry_choices=edits, previous_plan_id=plan["plan_id"],
                                                  expected_session_revision=plan["session_revision"]))
@@ -2570,7 +2663,7 @@ with tempfile.TemporaryDirectory() as temp:
             plan = with_notes(label, returned if existing else paid + returned)
             assert summary(plan)["pending"]["count"] == (1 if existing else 2), summary(plan)
             for item in online_page(plan, limit=2)["items"]:
-                assert item["statistics_eligible"] and detail(plan, item)["relation"]["action"] == "defer"
+                assert item["statistics_eligible"] and detail(plan, item)["relations"][0]["action"] == "defer"
             saved = submit(plan, label)
             assert results(saved, kind="relation")["items"][0]["outcome"] == "draft"
 
@@ -2588,7 +2681,7 @@ with tempfile.TemporaryDirectory() as temp:
         preview = import_call("plans",dict(session_id=session,expected_session_revision=view["session_revision"],
             account_selections=[target(s,account) for s in view["source_accounts"]]))
         current, = online_page(preview,limit=2,confirmation_status="pending")["items"]
-        peer = detail(preview,current)["relation"]["peer"]
+        peer = detail(preview,current)["relations"][0]["peer"]
         assert peer["transaction_id"].isdigit() and peer["row_ref"] is None
         assert peer["counterparty"] == "花店" and peer["note"] == "图书" and peer["account_id"] == account
         detail(preview,current,status=403,scoped=False)
@@ -2622,7 +2715,7 @@ with tempfile.TemporaryDirectory() as temp:
         before, seq = counts(), sql(f"SELECT ledger_seq FROM workspaces WHERE id='{workspace}'")
         first = preview_files([str(file)])
         batch = first["batch_id"]
-        a,b,c,d = [i["relation"]["suggestion_id"] for i in first["items"][::2]]
+        a,b,c,d = [i["relations"][0]["suggestion_id"] for i in first["items"][::2]]
         for bad in [[a,"accept"],dict(suggestion_id=a,action={"accept":None}),
                     dict(suggestion_id=a,action="accept",transaction_id="123")]:
             import_call(f"batches/{batch}/preview",dict(reselect=True,relation_choices=[bad]),400)
@@ -2641,7 +2734,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert final == cli("import","review",batch)
         actions = {a:"accept", b:"ignore", c:"defer", d:"accept"}
         for row in final["items"]:
-            proposal = row["relation"]
+            proposal = row["relations"][0]
             assert proposal["action"] == actions[proposal["suggestion_id"]]
             if proposal["action"] == "accept":
                 assert proposal["projection"] == {"economic_type":"expense","amount":"0","currency":"CNY"}
@@ -2678,8 +2771,8 @@ with tempfile.TemporaryDirectory() as temp:
         assert int(sql(f"SELECT ledger_seq FROM workspaces WHERE id='{workspace}'")) == int(seq)+1
         file.write_text(header + pair("cc",35).replace("图书","新书").replace("书店,退款","书店,退书"), encoding="utf-8")
         one, two = preview_files([str(file)]), preview_files([str(file)])
-        old = one["items"][0]["relation"]["suggestion_id"]
-        current = two["items"][0]["relation"]["suggestion_id"]
+        old = one["items"][0]["relations"][0]["suggestion_id"]
+        current = two["items"][0]["relations"][0]["suggestion_id"]
         assert current != old
         rejected("preview","--batch-id",two["batch_id"],"--decide",old+"=accept")
         assert two == cli("import","review",two["batch_id"])
@@ -2687,9 +2780,9 @@ with tempfile.TemporaryDirectory() as temp:
             "2025-03-13 09:00:00,转账,本人,转账,支出,39.00,零钱,已支付,move01,X1,\n"
             "2025-03-14 09:00:00,转账,本人,转账,收入,39.00,零钱,已收款,move02,X2,\n", encoding="utf-8")
         transfer = preview_pair([str(file)],"transfer_pair")
-        suggestion = transfer["items"][0]["relation"]["suggestion_id"]
+        suggestion = transfer["items"][0]["relations"][0]["suggestion_id"]
         accepted = decide(transfer["batch_id"],suggestion,"accept")
-        assert accepted["items"][0]["relation"]["projection"] == {
+        assert accepted["items"][0]["relations"][0]["projection"] == {
             "economic_type":"internal_transfer","amount":"0","currency":"CNY"}
         receipt = cli("import","confirm",accepted["batch_id"])
         assert results(receipt,kind="relation")["items"][0]["outcome"] == "confirmed"
@@ -2710,7 +2803,7 @@ with tempfile.TemporaryDirectory() as temp:
             file.write_text(header + update + extra, encoding="utf-8")
             initial = preview_files([str(file)])
             change, = [row for row in initial["items"] if "changes" in row]
-            relation = change["relation"]
+            relation = change["relations"][0]
             assert relation["action"] == "defer" and "projection" not in relation
             assert "保留手填" not in str(relation)
             key = initial["batch_id"]
@@ -2727,7 +2820,7 @@ with tempfile.TemporaryDirectory() as temp:
             sql(f"UPDATE cash_entries SET note='保留手填' WHERE root_transaction_id={refund}")
             file.write_text(header + update.replace("书单", "书刊"), encoding="utf-8")
             fresh = preview_files([str(file)])
-            choice = fresh["items"][0]["relation"]
+            choice = fresh["items"][0]["relations"][0]
             assert "conflict_fields" not in choice
             accepted = decide(fresh["batch_id"], choice["suggestion_id"], "accept")
             saved = cli("import","confirm",accepted["batch_id"])
@@ -2763,7 +2856,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert changed["issue_codes"] == ["relation_pending"]
         assert detail(preview,changed)["planned_action"] == "update_posted"
         plan = preview_files([str(path),str(other)])
-        assert plan["items"][0]["relation"] == plan["items"][1]["relation"]
+        assert plan["items"][0]["relations"][0] == plan["items"][1]["relations"][0]
         saved = cli("import","confirm",plan["batch_id"])
         assert saved["inserted"] == saved["updated"] == 1
         receipt_id = saved["receipt_id"]

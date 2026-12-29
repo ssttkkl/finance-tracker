@@ -53,23 +53,23 @@ impl Candidates {
 pub(crate) async fn import_conflicts(
     tx: &mut WorkspaceTx,
     w: &str,
-    pairs: &[crate::relation::Proposal],
-    mut entries: BTreeMap<i64, (Vec<String>, Value)>,
+    groups: impl Iterator<Item = Vec<i64>>,
+    entries: &mut BTreeMap<i64, (Vec<String>, Value)>,
 ) -> FtResult<BTreeMap<usize, Vec<String>>> {
-    let check: Vec<_> = pairs
-        .iter()
+    let check: Vec<_> = groups
         .enumerate()
-        .filter_map(|(index, pair)| {
-            let ids = [pair.primary.transaction, pair.secondary.transaction];
-            ids.iter()
-                .all(|id| *id > 0 || entries.contains_key(id))
-                .then_some((index, ids))
+        .filter_map(|(index, members)| {
+            let ids: Vec<_> = members
+                .into_iter()
+                .filter(|id| *id > 0 || entries.contains_key(id))
+                .collect();
+            (ids.len() >= 2).then_some((index, ids))
         })
         .collect();
     let ids: Vec<_> = check
         .iter()
-        .flat_map(|(_, ids)| *ids)
-        .filter(|id| *id > 0)
+        .flat_map(|(_, ids)| ids.iter().copied())
+        .filter(|id| *id > 0 && !entries.contains_key(id))
         .collect();
     let mut conflicts = BTreeMap::new();
     let filter = match tx {

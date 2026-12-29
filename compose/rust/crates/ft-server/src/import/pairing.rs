@@ -1,7 +1,9 @@
 //! 导入计划中的关联。来源行引用只在会话内使用，不向调用方暴露图的内部编号。
 use super::{AppState, Entry, Outcome, PlannedRow, WorkspaceAccess};
 use crate::relation::{self, Decision, Incoming, Proposal};
-use ft_contracts::cash_ledger::{OnlineFoldedSource, OnlinePlanPeer, OnlinePlanRelation};
+use ft_contracts::cash_ledger::{
+    OnlineFoldedSource, OnlineMergedRefund, OnlinePlanPeer, OnlinePlanRelation,
+};
 use ft_contracts::{ImportRelationAction as Action, ImportRelationChoice};
 use ft_core::{json::canonical_digest, FtError, FtResult, LedgerTime};
 use serde_json::{json, Value};
@@ -9,13 +11,42 @@ use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Suggestions {
-    pub pairs: Vec<Proposal>,
+    pub discovery: relation::Discovery,
+    available_joints: std::collections::BTreeSet<usize>,
+    joint_by_pair: BTreeMap<usize, (usize, usize)>,
+    first_pair: BTreeMap<usize, usize>,
     pub decisions: BTreeMap<usize, Decision>,
     conflicts: BTreeMap<usize, Vec<String>>,
-    by_row: BTreeMap<usize, (usize, Option<usize>)>,
+    by_row: BTreeMap<usize, Vec<(usize, Option<usize>)>>,
+    refund_nets: BTreeMap<i64, String>,
 }
 
 impl Suggestions {
+    fn select_joints(&mut self) {
+        self.joint_by_pair.clear();
+        for &index in &self.available_joints {
+            let joint = &self.discovery.joints[index];
+            if joint.requires().all(|p| self.action(p) == Action::Accept) {
+                for (offset, refund) in joint.refunds.iter().enumerate() {
+                    for &position in &refund.requires {
+                        self.joint_by_pair.insert(position, (index, offset));
+                    }
+                }
+            }
+        }
+        // 预览按来源行分页。共同生效的历史关联随本组首项返回，不按金额排序。
+        self.first_pair.clear();
+        for &(position, _) in self.by_row.values().flatten() {
+            if let Some(&(index, _)) = self.joint_by_pair.get(&position) {
+                self.first_pair.entry(index).or_insert(position);
+            }
+        }
+    }
+
+    pub(super) fn active_joints(&self) -> std::collections::BTreeSet<usize> {
+        self.first_pair.keys().copied().collect()
+    }
+
     fn action(&self, position: usize) -> Action {
         self.decisions
             .get(&position)
@@ -25,20 +56,25 @@ impl Suggestions {
     }
 
     pub(super) fn pending(&self, index: usize) -> bool {
-        self.by_row
-            .get(&index)
-            .is_some_and(|&(position, _)| self.action(position) == Action::Defer)
+        self.by_row.get(&index).is_some_and(|refs| {
+            refs.iter()
+                .any(|&(position, _)| self.action(position) == Action::Defer)
+        })
     }
 
-    pub(super) fn offset(&self, index: usize) -> Option<&Proposal> {
-        let &(position, _) = self.by_row.get(&index)?;
-        let pair = &self.pairs[position];
-        (self.action(position) == Action::Accept && pair.kind == "refund_offset").then_some(pair)
+    pub(super) fn accepted(&self, index: usize) -> Option<&Proposal> {
+        let &[(position, _)] = self.by_row.get(&index)?.as_slice() else {
+            return None;
+        };
+        let pair = &self.discovery.pairs[position];
+        (self.action(position) == Action::Accept
+            && matches!(pair.kind.as_str(), "refund_offset" | "payment_mirror"))
+        .then_some(pair)
     }
 
     // 只折叠同批两条新增流水。账单更新有独立的操作，跨批到达的退款也要可见。
     pub(super) fn folded(&self, index: usize) -> bool {
-        self.offset(index).is_some_and(|pair| {
+        self.accepted(index).is_some_and(|pair| {
             pair.primary.transaction < 0
                 && pair.secondary.transaction == relation::planned_id(index)
         })
@@ -90,8 +126,8 @@ pub(super) async fn prepare(
     if version != seq {
         return Err(FtError::conflict("plan_changed"));
     }
-    let pairs = relation::preview(&mut tx, &access.workspace, &rows, &updates).await?;
-    let manual = edits
+    let discovery = relation::preview(&mut tx, &access.workspace, &rows, &updates).await?;
+    let mut manual = edits
         .iter()
         .filter(|(_, edit)| !edit.manual.is_empty())
         .map(|(index, edit)| {
@@ -101,13 +137,34 @@ pub(super) async fn prepare(
             )
         })
         .collect();
-    let conflicts =
-        relation::merge::import_conflicts(&mut tx, &access.workspace, &pairs, manual).await?;
+    let members = |pair: &Proposal| [pair.primary.transaction, pair.secondary.transaction];
+    let pairs = &discovery.pairs;
+    let conflicts = relation::merge::import_conflicts(
+        &mut tx,
+        &access.workspace,
+        pairs.iter().map(|pair| members(pair).to_vec()),
+        &mut manual,
+    )
+    .await?;
+    let groups = discovery.joints.iter().map(|joint| {
+        joint
+            .payment
+            .iter()
+            .chain(joint.refunds.iter().map(|r| &r.pair))
+            .chain(&joint.previous)
+            .flat_map(members)
+            .collect()
+    });
+    let blocked =
+        relation::merge::import_conflicts(&mut tx, &access.workspace, groups, &mut manual).await?;
+    let available_joints = (0..discovery.joints.len())
+        .filter(|index| !blocked.contains_key(index))
+        .collect();
     tx.commit().await?;
     let mut by_row = BTreeMap::new();
     let mut decisions = BTreeMap::new();
     for (position, pair) in pairs.iter().enumerate() {
-        if pair.order_verified && !conflicts.contains_key(&position) {
+        if pair.verified() && !conflicts.contains_key(&position) {
             decisions.insert(position, Decision::Automatic);
         }
         for (endpoint, peer) in [
@@ -115,18 +172,27 @@ pub(super) async fn prepare(
             (&pair.secondary, &pair.primary),
         ] {
             if let Some(index) = indices.get(&endpoint.transaction) {
-                by_row.insert(*index, (position, indices.get(&peer.transaction).copied()));
+                by_row
+                    .entry(*index)
+                    .or_insert_with(Vec::new)
+                    .push((position, indices.get(&peer.transaction).copied()));
             }
         }
     }
-    Arc::get_mut(&mut entry.plan)
-        .ok_or_else(|| FtError::internal("import_plan_failed"))?
-        .relations = Suggestions {
-        pairs,
+    let mut suggestions = Suggestions {
+        discovery,
+        available_joints,
+        joint_by_pair: BTreeMap::new(),
+        first_pair: BTreeMap::new(),
         by_row,
+        refund_nets: BTreeMap::new(),
         conflicts,
         decisions,
     };
+    suggestions.select_joints();
+    Arc::get_mut(&mut entry.plan)
+        .ok_or_else(|| FtError::internal("import_plan_failed"))?
+        .relations = suggestions;
     Ok(())
 }
 
@@ -146,14 +212,17 @@ fn references(entry: &Entry, session: &str, pair: &Proposal) -> (String, [Value;
     (canonical_digest(&json!([session, members, pair])), members)
 }
 
-pub(super) fn choose(
+pub(super) async fn choose(
+    state: &AppState,
+    access: &WorkspaceAccess,
     entry: &mut Entry,
     session: &str,
     previous: &Suggestions,
     choices: Vec<ImportRelationChoice>,
 ) -> FtResult<()> {
     let invalid = || FtError::bad_request("plan_input_invalid");
-    if entry.plan.relations.pairs != previous.pairs
+    if entry.plan.relations.discovery != previous.discovery
+        || entry.plan.relations.available_joints != previous.available_joints
         || entry.plan.relations.conflicts != previous.conflicts
     {
         return Err(FtError::conflict("plan_changed"));
@@ -168,7 +237,7 @@ pub(super) fn choose(
         }
     }
     let mut decisions = previous.decisions.clone();
-    for (index, pair) in previous.pairs.iter().enumerate() {
+    for (index, pair) in previous.discovery.pairs.iter().enumerate() {
         if requested.is_empty() {
             break;
         }
@@ -185,10 +254,48 @@ pub(super) fn choose(
     if !requested.is_empty() {
         return Err(invalid());
     }
-    Arc::get_mut(&mut entry.plan)
+    let suggestions = &mut Arc::get_mut(&mut entry.plan)
         .ok_or_else(|| FtError::internal("import_plan_failed"))?
-        .relations
-        .decisions = decisions;
+        .relations;
+    suggestions.decisions = decisions;
+    suggestions.select_joints();
+    let mut groups = BTreeMap::new();
+    for (pos, pair) in suggestions.discovery.pairs.iter().enumerate() {
+        if pair.kind == "refund_offset" && suggestions.action(pos) == Action::Accept {
+            groups.entry(pair.event).or_insert_with(Vec::new).push(pair);
+        }
+    }
+    groups.retain(|_, links| links.len() > 1);
+    if !groups.is_empty() {
+        let members = groups.values().map(|links| {
+            links
+                .iter()
+                .flat_map(|p| [p.primary.transaction, p.secondary.transaction])
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        });
+        let (mut tx, _) = access.begin_read(state).await?;
+        if !relation::merge::import_conflicts(
+            &mut tx,
+            &access.workspace,
+            members,
+            &mut BTreeMap::new(),
+        )
+        .await?
+        .is_empty()
+        {
+            return Err(FtError::conflict("common_field_conflict"));
+        }
+        tx.commit().await?;
+        for (id, links) in groups {
+            let group = Proposal::project_group(&links)?;
+            let net = group
+                .amount
+                .ok_or_else(|| FtError::conflict("plan_changed"))?;
+            suggestions.refund_nets.insert(id, net.to_string());
+        }
+    }
     Ok(())
 }
 
@@ -199,27 +306,44 @@ pub(super) fn describe(
     item: &mut Value,
 ) -> FtResult<()> {
     let suggestions = &entry.plan.relations;
-    let Some(&(position, _)) = suggestions.by_row.get(&planned.index) else {
-        return Ok(());
-    };
-    let action = suggestions.action(position);
-    let pair = &suggestions.pairs[position];
-    let (id, members) = references(entry, session, pair);
-    item["row_ref"] = json!(super::pages::refs(entry, session, planned.index).0);
-    item["relation"] = json!({
-        "suggestion_id":id, "kind":pair.kind, "action":action, "members":members
-    });
-    if let Some(fields) = suggestions.conflicts.get(&position) {
-        item["relation"]["conflict_fields"] = json!(fields);
+    let mut relations = Vec::new();
+    if let Some(positions) = suggestions.by_row.get(&planned.index) {
+        item["row_ref"] = json!(super::pages::refs(entry, session, planned.index).0);
+        for &(position, _) in positions {
+            let action = suggestions.action(position);
+            let pair = &suggestions.discovery.pairs[position];
+            let (id, members) = references(entry, session, pair);
+            let mut value = json!({
+                "suggestion_id":id, "kind":pair.kind, "action":action, "members":members
+            });
+            if let Some(&(index, offset)) = suggestions.joint_by_pair.get(&position) {
+                let joint = &suggestions.discovery.joints[index];
+                let links = joint.payment.iter().chain([&joint.refunds[offset].pair]);
+                let previous = if suggestions.first_pair.get(&index) == Some(&position) {
+                    joint.previous.as_slice()
+                } else {
+                    &[]
+                };
+                value["payment_mirrors"] = json!(links
+                    .chain(previous)
+                    .map(|link| references(entry, session, link).1)
+                    .collect::<Vec<_>>());
+            }
+            if let Some(fields) = suggestions.conflicts.get(&position) {
+                value["conflict_fields"] = json!(fields);
+            }
+            if action == Action::Accept {
+                let group = pair.projection()?;
+                value["projection"] = json!({
+                    "economic_type":group.economic,
+                    "amount":suggestions.refund_nets.get(&pair.event).cloned().or_else(|| group.amount.as_ref().map(ToString::to_string)),
+                    "currency":pair.primary.currency,
+                });
+            }
+            relations.push(value);
+        }
     }
-    if action == Action::Accept {
-        let group = pair.projection()?;
-        item["relation"]["projection"] = json!({
-            "economic_type":group.economic,
-            "amount":group.amount.as_ref().map(ToString::to_string),
-            "currency":pair.primary.currency,
-        });
-    }
+    item["relations"] = Value::Array(relations);
     Ok(())
 }
 
@@ -229,97 +353,170 @@ pub(super) async fn detail(
     entry: &Entry,
     session: &str,
     planned: &PlannedRow,
-) -> FtResult<Option<OnlinePlanRelation>> {
+) -> FtResult<Vec<OnlinePlanRelation>> {
     let suggestions = &entry.plan.relations;
-    let Some(&(position, peer_index)) = suggestions.by_row.get(&planned.index) else {
-        return Ok(None);
-    };
-    let changed = || FtError::conflict("plan_changed");
-    let pair = suggestions.pairs.get(position).ok_or_else(changed)?;
+    let mut links = Vec::new();
+    let mut ids = std::collections::BTreeSet::new();
     let transaction = planned.update.as_ref().map_or_else(
         || relation::planned_id(planned.index),
         |update| update.transaction,
     );
-    let is_primary = pair.primary.transaction == transaction;
-    let peer = if is_primary {
-        &pair.secondary
-    } else {
-        &pair.primary
-    };
-    let mut folded_source = None;
-    let (row_ref, transaction_id, counterparty, note) = if let Some(index) = peer_index {
-        let position = entry
-            .plan
-            .rows
-            .binary_search_by_key(&index, |p| p.index)
-            .map_err(|_| changed())?;
-        let other = &entry.plan.rows[position];
-        let (_, raw) = entry.row(&entry.data.scan.lines[index]);
-        let fields = super::pages::display_fields(entry, other);
-        let row = super::pages::refs(entry, session, index).0;
-        if suggestions.folded(index) {
-            folded_source = Some(OnlineFoldedSource {
-                edit_ref: super::edits::reference(session, &row, other),
-                source_note: raw.note.clone(),
-                source_counterparty: raw.counterparty.clone(),
-                source_payload: serde_json::from_str(raw.original.json()?)
-                    .map_err(|_| changed())?,
-            });
-        }
-        (
-            Some(row),
-            None,
-            fields
-                .map_or(&raw.counterparty, |e| &e.counterparty)
-                .clone(),
-            fields.map_or(&raw.note, |e| &e.note).clone(),
-        )
-    } else {
-        // 已在账本里的对侧只在打开详情时按当前工作区和原修订读取。
-        const SQL: &str = "SELECT e.counterparty, e.note FROM cash_transactions t
-            JOIN cash_entry_members m ON m.workspace_id=t.workspace_id AND m.transaction_id=t.id
-            JOIN cash_entries e ON e.workspace_id=m.workspace_id AND e.id=m.entry_id
-            WHERE t.workspace_id=$1 AND t.id=$2 AND t.row_revision=$3 AND t.deleted_at IS NULL";
-        let (mut tx, _) = access.begin_read(state).await?;
-        macro_rules! read {
-            ($db:expr) => {
-                sqlx::query_as::<_, (String, String)>(SQL)
-                    .bind(&access.workspace)
-                    .bind(peer.transaction)
-                    .bind(peer.revision)
-                    .fetch_optional(&mut **$db)
-                    .await
-                    .map_err(super::storage)?
-                    .ok_or_else(changed)?
-            };
-        }
-        let (party, note) = match &mut tx {
-            super::WorkspaceTx::Sqlite(db) => read!(db),
-            super::WorkspaceTx::Postgres(db) => read!(db),
+    let changed = || FtError::conflict("plan_changed");
+    let mut selected = Vec::new();
+    for &(position, peer_index) in suggestions.by_row.get(&planned.index).into_iter().flatten() {
+        let pair = suggestions
+            .discovery
+            .pairs
+            .get(position)
+            .ok_or_else(changed)?;
+        let is_primary = pair.primary.transaction == transaction;
+        let peer = if is_primary {
+            &pair.secondary
+        } else {
+            &pair.primary
         };
-        tx.commit().await?;
-        (None, Some(peer.transaction.to_string()), party, note)
-    };
-    Ok(Some(OnlinePlanRelation {
-        suggestion_id: references(entry, session, pair).0,
-        kind: pair.kind.clone(),
-        action: match suggestions.action(position) {
-            Action::Accept => "accept",
-            Action::Defer => "defer",
-            Action::Ignore => return Ok(None),
+        if peer_index.is_none() {
+            ids.insert(peer.transaction);
         }
-        .into(),
-        is_primary,
-        peer: OnlinePlanPeer {
-            folded_source,
-            row_ref,
-            transaction_id,
-            counterparty,
-            note,
-            account_id: peer.account.to_string(),
-            currency: peer.currency.clone(),
-            amount: peer.amount.clone(),
-            occurred_at: super::pages::preview_time(LedgerTime::from_micros(peer.occurred)?),
-        },
-    }))
+        let merged = if let Some(&(index, offset)) = suggestions.joint_by_pair.get(&position) {
+            let joint = &suggestions.discovery.joints[index];
+            let relation_id = joint.refunds[offset].saved_relation.ok_or_else(changed)?;
+            let (paid, returned) = (
+                joint.payment.as_ref().ok_or_else(changed)?,
+                &joint.refunds[offset].pair,
+            );
+            let (expense, refund) = if paid.primary.transaction == pair.primary.transaction {
+                (&paid.secondary, &returned.secondary)
+            } else {
+                (&paid.primary, &returned.primary)
+            };
+            ids.extend([expense.transaction, refund.transaction]);
+            Some((relation_id, expense, refund))
+        } else {
+            None
+        };
+        selected.push((position, pair, is_primary, peer, peer_index, merged));
+    }
+    let saved = saved_members(state, access, ids).await?;
+    for (position, pair, is_primary, peer, peer_index, merged) in selected {
+        let peer = if let Some(index) = peer_index {
+            let mut folded_source = None;
+            let position = entry
+                .plan
+                .rows
+                .binary_search_by_key(&index, |p| p.index)
+                .map_err(|_| changed())?;
+            let other = &entry.plan.rows[position];
+            let (_, raw) = entry.row(&entry.data.scan.lines[index]);
+            let fields = super::pages::display_fields(entry, other);
+            let row = super::pages::refs(entry, session, index).0;
+            if suggestions.folded(index) {
+                folded_source = Some(OnlineFoldedSource {
+                    edit_ref: super::edits::reference(session, &row, other),
+                    source_note: raw.note.clone(),
+                    source_counterparty: raw.counterparty.clone(),
+                    source_payload: serde_json::from_str(raw.original.json()?)
+                        .map_err(|_| changed())?,
+                });
+            }
+            OnlinePlanPeer {
+                folded_source,
+                row_ref: Some(row),
+                transaction_id: None,
+                counterparty: fields
+                    .map_or(&raw.counterparty, |e| &e.counterparty)
+                    .clone(),
+                note: fields.map_or(&raw.note, |e| &e.note).clone(),
+                account_id: peer.account.to_string(),
+                currency: peer.currency.clone(),
+                amount: peer.amount.clone(),
+                occurred_at: super::pages::preview_time(LedgerTime::from_micros(peer.occurred)?),
+            }
+        } else {
+            saved_member(&saved, peer)?
+        };
+        let merged_refund = if let Some((id, expense, refund)) = merged {
+            Some(OnlineMergedRefund {
+                relation_id: id.to_string(),
+                expense: saved_member(&saved, expense)?,
+                refund: saved_member(&saved, refund)?,
+            })
+        } else {
+            None
+        };
+        links.push(OnlinePlanRelation {
+            suggestion_id: references(entry, session, pair).0,
+            kind: pair.kind.clone(),
+            action: match suggestions.action(position) {
+                Action::Accept => "accept",
+                Action::Defer => "defer",
+                Action::Ignore => continue,
+            }
+            .into(),
+            is_primary,
+            merged_refund,
+            peer,
+        });
+    }
+    Ok(links)
+}
+
+type SavedMembers = BTreeMap<(i64, i64), (String, String)>;
+
+async fn saved_members(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    ids: std::collections::BTreeSet<i64>,
+) -> FtResult<SavedMembers> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let (mut tx, _) = access.begin_read(state).await?;
+    let filter = match &tx {
+        super::WorkspaceTx::Sqlite(_) => "SELECT value FROM json_each($2)",
+        super::WorkspaceTx::Postgres(_) => {
+            "SELECT CAST(value AS BIGINT) FROM json_array_elements_text($2::json)"
+        }
+    };
+    let sql = format!(
+        "SELECT CAST(id AS BIGINT), row_revision, counterparty, note FROM cash_transactions
+        WHERE workspace_id=$1 AND id IN ({filter}) AND deleted_at IS NULL"
+    );
+    macro_rules! read {
+        ($db:expr) => {
+            sqlx::query_as::<_, (i64, i64, String, String)>(sqlx::AssertSqlSafe(sql))
+                .bind(&access.workspace)
+                .bind(json!(ids).to_string())
+                .fetch_all(&mut **$db)
+                .await
+                .map_err(super::storage)?
+        };
+    }
+    let rows = match &mut tx {
+        super::WorkspaceTx::Sqlite(db) => read!(db),
+        super::WorkspaceTx::Postgres(db) => read!(db),
+    };
+    tx.commit().await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, rev, party, note)| ((id, rev), (party, note)))
+        .collect())
+}
+
+fn saved_member(saved: &SavedMembers, peer: &relation::Endpoint) -> FtResult<OnlinePlanPeer> {
+    let (party, note) = saved
+        .get(&(peer.transaction, peer.revision))
+        .cloned()
+        .ok_or_else(|| FtError::conflict("plan_changed"))?;
+    Ok(OnlinePlanPeer {
+        row_ref: None,
+        transaction_id: Some(peer.transaction.to_string()),
+        folded_source: None,
+        counterparty: party,
+        note,
+        account_id: peer.account.to_string(),
+        currency: peer.currency.clone(),
+        amount: peer.amount.clone(),
+        occurred_at: super::pages::preview_time(LedgerTime::from_micros(peer.occurred)?),
+    })
 }

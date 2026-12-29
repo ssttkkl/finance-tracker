@@ -89,6 +89,7 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                     localizedText(if (suggestionsOnly) "cash_detail_suggestion" else "copy_f46e36d281"), associationExpanded,
                     onClick = { associationExpanded = !associationExpanded },
                     modifier = Modifier.testTag("cash.import.associations-toggle")) {
+                    val peers = detail.relationMembers.associateBy { ImportMemberRef(it.rowRef, it.transactionId) }
                     val grouped = relationEffects.flatMap { it.members }.toSet() + relationChoices.flatMap { it.members }
                     val ungroupedMembers = detail.members.filterNot { ImportMemberRef(it.rowRef, it.transactionId) in grouped }
                     if (ungroupedMembers.size > 1) {
@@ -96,8 +97,10 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                         ungroupedMembers.forEach { CashImportMemberSummary(it, accounts) }
                     }
                     relationEffects.forEach { effect ->
-                        Text(cashRelationTypeLabel(effect.kind, options), style = MaterialTheme.typography.titleSmall)
-                        CashImportRelationMembers(effect.members, detail.relationMembers + detail.members, accounts)
+                        val title = if (effect.effect == "merge") localizedText("cash_import_merge_saved_refund")
+                            else cashRelationTypeLabel(effect.kind, options)
+                        Text(title, style = MaterialTheme.typography.titleSmall)
+                        CashImportRelationMembers(effect.members, peers + detail.members.associateBy { ImportMemberRef(it.rowRef, it.transactionId) }, accounts)
                     }
                     relationChoices.forEach { group ->
                         Column(Modifier.fillMaxWidth().testTag("cash.import.relation-${group.suggestionId}"),
@@ -108,7 +111,7 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                                 style = MaterialTheme.typography.bodyMedium)
                             group.code?.let { code -> cashRelationErrorText(code)?.let { Text(it, color = MaterialTheme.colorScheme.error) } }
                             if (group.candidates.isEmpty()) {
-                                CashImportRelationMembers(group.members, detail.relationMembers, accounts)
+                                CashImportRelationMembers(group.members, peers, accounts)
                             } else {
                                 group.candidates.forEachIndexed { index, candidate ->
                                     if (index > 0) HorizontalDivider()
@@ -117,7 +120,7 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                                         Text(localizedText("cash_relation_candidate_label"), style = MaterialTheme.typography.labelLarge,
                                             color = MaterialTheme.colorScheme.primary)
                                         candidate.code?.let { code -> cashRelationErrorText(code)?.let { Text(it, color = MaterialTheme.colorScheme.error) } }
-                                        CashImportRelationMembers(candidate.members, detail.relationMembers, accounts)
+                                        CashImportRelationMembers(candidate.members, peers, accounts)
                                     }
                                 }
                             }
@@ -177,16 +180,15 @@ private fun CashImportDisclosure(title: String, expanded: Boolean, onClick: () -
 }
 
 @Composable
-private fun CashImportRelationMembers(refs: List<ImportMemberRef>, members: List<ImportMemberDetail>, accounts: List<Account>) {
+private fun CashImportRelationMembers(refs: List<ImportMemberRef>, members: Map<ImportMemberRef, ImportMemberDetail>, accounts: List<Account>) {
     val actual = importRelationMembers(refs, members)
     if (actual == null) Text(localizedText("cash_import_member_missing"), color = MaterialTheme.colorScheme.error)
     else actual.forEach { CashImportMemberSummary(it, accounts) }
 }
 
-internal fun importRelationMembers(refs: List<ImportMemberRef>, members: List<ImportMemberDetail>): List<ImportMemberDetail>? {
+internal fun importRelationMembers(refs: List<ImportMemberRef>, members: Map<ImportMemberRef, ImportMemberDetail>): List<ImportMemberDetail>? {
     if (refs.isEmpty() || refs.any { it.rowRef == null && it.transactionId == null }) return null
-    val byReference = members.associateBy { ImportMemberRef(it.rowRef, it.transactionId) }
-    return refs.map { byReference[it] ?: return null }
+    return refs.map { members[it] ?: return null }
 }
 
 @Composable

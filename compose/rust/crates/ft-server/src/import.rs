@@ -1070,11 +1070,14 @@ pub async fn preview(
     pairing::prepare(state, access, seq, &mut entry, &BTreeMap::new()).await?;
     if let Some((previous, choices)) = choices {
         pairing::choose(
+            state,
+            access,
             &mut entry,
             batch_session(&batch)?,
             &previous.relations,
             choices,
-        )?;
+        )
+        .await?;
     }
     let id = uuid::Uuid::new_v4().to_string();
     let page = page(&entry, batch_session(&batch)?, &id, 0, limit)?;
@@ -1527,7 +1530,8 @@ async fn confirm_plan(
         access,
         &touched,
         &new_rows,
-        &suggestions.pairs,
+        &suggestions.discovery,
+        &suggestions.active_joints(),
         &suggestions.decisions,
     )
     .await

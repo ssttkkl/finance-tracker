@@ -94,32 +94,69 @@ class OnlineCashLedgerTest {
             "category_id":null},
             "source_note":"来源说明","source_counterparty":"原交易方",
             "entry":{"edit_ref":"edit","editable_fields":["note"],"counterparty_account":"","counterparty_account_attrs":[],"note":"餐费","counterparty":"店","category_id":null},
-            "relation":null,"changes":[],"planned_action":"create_posted","allowed_actions":["apply","defer"],"editable_fields":[],"source_type":"wechat","source_payload":{"订单":"0001"},
+            "relations":[],"changes":[],"planned_action":"create_posted","allowed_actions":["apply","defer"],"editable_fields":[],"source_type":"wechat","source_payload":{"订单":"0001"},
             "account_id":"42","components":[{"source_account_ref":"src","ordinal":0,"label":"零钱","account_id":"42",
             "amount":"-3","currency":"CNY"}]}"""
         suspend fun read(body:String) = CashLedgerCalls { ClientHttpResponse(200,body) }.onlinePlanDetail("t","w",request)
         assertEquals("edit",read(json).entry.editRef)
         val pending = json.replace("confirmed", "pending").replace(""""issue_codes":[]""", """"issue_codes":["relation_pending"]""")
-        val peer = """{"suggestion_id":"pair","kind":"refund_offset","action":"defer","is_primary":true,
+        val peer = """{"suggestion_id":"pair","kind":"refund_offset","action":"defer","is_primary":true,"merged_refund":null,
             "peer":{"folded_source":null,"row_ref":"other","transaction_id":null,"account_id":"42","currency":"CNY",
             "amount":"3","occurred_at":"2026-01-03T01:00:00Z","counterparty":"店","note":""}}"""
-        val linked = pending.replace(""""relation":null""", """"relation":$peer""")
+        val linked = pending.replace(""""relations":[]""", """"relations":[$peer]""")
+        val partial = peer.replace(""""amount":"3"""", """"amount":"1"""")
+        val second = partial.replace("pair", "pair2").replace("other", "other2")
+        val multiple = linked.replace(peer, "$partial,$second")
+        assertEquals(2, read(multiple).relations.size)
+        for (bad in listOf(multiple.replace("pair2","pair"), multiple.replace("other2","other"),
+            multiple.replace("refund_offset","transfer_pair"), multiple.replace("defer","accept"))) {
+            assertFailsWith<ClientOperationFailure> { read(bad) }
+        }
         val excluded = json.replace(""""statistics_eligible":true""", """"statistics_eligible":false""")
         assertFailsWith<ClientOperationFailure> { read(excluded) }
         val accepted = excluded.replace(""""net_amount":null""", """"net_amount":"0"""")
-            .replace(""""relation":null""", """"relation":${peer.replace("defer","accept")}""")
+            .replace(""""relations":[]""", """"relations":[${peer.replace("defer","accept")}]""")
         val source = """{"edit_ref":"edit2","source_note":"退货","source_counterparty":"商店","source_payload":{"订单":"0002"}}"""
         val combined = accepted.replace(""""folded_source":null""", """"folded_source":$source""")
-        assertEquals("edit2", read(combined).relation?.peer?.foldedSource?.editRef)
+        assertEquals("edit2", read(combined).relations.single().peer?.foldedSource?.editRef)
+        val expense = """{"folded_source":null,"row_ref":null,"transaction_id":"91","account_id":"42",
+            "amount":"-3","currency":"CNY","occurred_at":"2026-01-03T00:00:00Z","counterparty":"店","note":""}"""
+        val refund = expense.replace("91","92").replace("-3","3")
+        val merged = """{"relation_id":"90","expense":$expense,"refund":$refund}"""
+        fun joint(body: String, value: String) = body.replace(""""merged_refund":null""", """"merged_refund":$value""")
+        assertEquals("90", read(joint(combined, merged)).relations.single().mergedRefund?.relationId)
+        for (bad in listOf(merged.replace("91","92"), merged.replace("42","43"),
+            merged.replace("CNY","USD"), merged.replace("-3","-4"))) {
+            assertFailsWith<ClientOperationFailure> { read(joint(combined, bad)) }
+        }
+        val peerFields = """"account_id":"42","currency":"CNY""""
+        for (bad in listOf(peerFields.replace("42","43"), peerFields.replace("CNY","USD"))) {
+            assertFailsWith<ClientOperationFailure> { read(joint(combined.replace(peerFields, bad), merged)) }
+        }
+        assertFailsWith<ClientOperationFailure> { read(joint(linked, merged)) }
+        val mirror = combined.replace("refund_offset", "payment_mirror").replace(""""amount":"3"""", """"amount":"-3"""")
+            .replace(""""net_amount":"0"""", """"net_amount":"-3"""")
+            .replace(""""statistics_eligible":false""", """"statistics_eligible":true""")
+        assertEquals("payment_mirror", read(mirror).relations.single().kind)
+        assertEquals("payment_mirror", read(mirror.replace(""""net_amount":"-3"""", """"net_amount":"-3.00"""")).relations.single().kind)
+        for (bad in listOf(mirror.replace(""""net_amount":"-3"""", """"net_amount":"-99""""),
+            mirror.replace(""""net_amount":"-3"""", """"net_amount":"-0""""),
+            mirror.replace(""""amount":"-3","occurred_at"""", """"amount":"-4","occurred_at""""),
+            mirror.replaceFirst(""""account_id":"42"""", """"account_id":"77""""),
+            mirror.replace("consumption", "transfer_out"))) {
+            assertFailsWith<ClientOperationFailure> { read(bad) }
+        }
+        assertFailsWith<ClientOperationFailure> { read(mirror.replace(""""amount":"-3"""", """"amount":"3"""")) }
+        assertFailsWith<ClientOperationFailure> { read(mirror.replace(""""net_amount":"-3"""", """"net_amount":"0"""")) }
         assertFailsWith<ClientOperationFailure> { read(combined.replace("edit2","edit")) }
         assertFailsWith<ClientOperationFailure> { read(combined.replace("accept","defer")) }
-        assertEquals("accept", read(accepted).relation?.action)
+        assertEquals("accept", read(accepted).relations.single().action)
         assertFailsWith<ClientOperationFailure> { read(accepted.replace(""""net_amount":"0"""", """"net_amount":"1"""")) }
         assertFailsWith<ClientOperationFailure> { read(accepted.replace(""""net_amount":"0"""", """"net_amount":null""")) }
         assertFailsWith<ClientOperationFailure> { read(accepted.replace("confirmed","pending")) }
         assertFailsWith<ClientOperationFailure> { read(accepted.replace("refund_offset","transfer_pair")) }
         assertFailsWith<ClientOperationFailure> { read(accepted.replace("accept","defer")) }
-        assertEquals("other", read(linked).relation?.peer?.rowRef)
+        assertEquals("other", read(linked).relations.single().peer?.rowRef)
         for (bad in listOf(pending, linked.replace("pending\"", "confirmed\""),
             linked.replace("other", "r"), linked.replace("other", " "),
             linked.replace(""""transaction_id":null""", """"transaction_id":"42""""),

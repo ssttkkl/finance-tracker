@@ -1,0 +1,112 @@
+//! 银行与支付平台记录同一笔消费。先检查同日候选是否唯一，再比较商户和交易编号。
+use super::{graph, Index, Key, Kind, Proof, Proposal, Side};
+use ft_core::FtResult;
+use ft_import::identity::valid_provider_id;
+use std::collections::BTreeMap;
+
+pub(super) fn proof(platform: &Side, bank: &Side) -> Option<Proof> {
+    if platform.order.conflicting
+        || bank.order.conflicting
+        || !ft_import::funding::matches_payment_card(
+            platform.order.method.as_deref()?,
+            &bank.source,
+            bank.order.owner.as_deref()?,
+        )
+    {
+        return None;
+    }
+    let mut matched = false;
+    for (left, right) in [
+        (&platform.order.transaction, &bank.order.transaction),
+        (&platform.order.merchant, &bank.order.merchant),
+    ] {
+        if let (Some(a), Some(b)) = (left, right) {
+            if a != b {
+                return None;
+            }
+            matched = true;
+        }
+    }
+    if matched {
+        return Some(Proof::PaymentReference);
+    }
+    let merchant = valid_provider_id(&platform.counterparty)?;
+    merchant
+        .eq_ignore_ascii_case(bank.counterparty.trim())
+        .then_some(Proof::Merchant)
+}
+
+#[derive(Default)]
+struct Day<'a> {
+    platforms: Vec<&'a Side>,
+    banks: Vec<&'a Side>,
+}
+
+type Position = (i64, i64);
+
+pub(super) fn suggest(
+    index: &mut Index,
+    anchors: &BTreeMap<i64, (Key, i64)>,
+    orders: &BTreeMap<i64, Position>,
+    peers: &super::events::Peers,
+    refunds: &super::joint::Refunds,
+) -> FtResult<Vec<Proposal>> {
+    let mut result = Vec::new();
+    for (key, bucket) in index {
+        if !key.negative || key.reversal {
+            continue;
+        }
+        let mut days = BTreeMap::<_, Day>::new();
+        for side in bucket
+            .values()
+            .filter(|s| s.part.record_type == "consumption" && !peers.contains_key(&s.part.parent))
+        {
+            let day = days.entry(side.occurred.local_date()).or_default();
+            match side.source.as_str() {
+                "alipay" | "wechat" => day.platforms.push(side),
+                "ccb_debit" | "icbc_credit" | "icbc_debit" | "icbc_asia" => day.banks.push(side),
+                _ => {}
+            }
+        }
+        let touched = |side: &Side| anchors.contains_key(&side.part.parent);
+        let mut occupied = Vec::new();
+        for Day {
+            mut platforms,
+            mut banks,
+        } in days.into_values()
+        {
+            if platforms.is_empty() || banks.is_empty() {
+                continue;
+            }
+            for rows in [&mut platforms, &mut banks] {
+                rows.retain(|row| !orders.contains_key(&row.part.parent));
+                // 只用稳定来源标识排列建议，不能用它确定自动合并。
+                rows.sort_unstable_by_key(|row| (!touched(row), row.occurred, &row.record_id));
+            }
+            for (platform, bank) in platforms.into_iter().zip(banks) {
+                if !touched(platform) && !touched(bank) {
+                    continue;
+                }
+                let Ok(edge) = graph::propose(Kind::PaymentMirror, &platform.part, &bank.part)
+                else {
+                    continue;
+                };
+                let mut pair = Proposal::new("payment_mirror", platform, bank, edge.roles);
+                if refunds.unique(platform) && refunds.unique(bank) {
+                    pair.proof = proof(platform, bank);
+                }
+                if pair.verified() {
+                    pair.projection()?;
+                }
+                for row in [platform, bank] {
+                    occupied.push((row.occurred.micros(), row.part.parent));
+                }
+                result.push(pair);
+            }
+        }
+        for position in occupied {
+            bucket.remove(&position);
+        }
+    }
+    Ok(result)
+}

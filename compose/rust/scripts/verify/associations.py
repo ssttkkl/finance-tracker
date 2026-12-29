@@ -1196,10 +1196,10 @@ with tempfile.TemporaryDirectory() as temp:
                      "2026-04-12 08:00:00,商户消费,文具店,笔,支出,48,零钱,已支付,m01,mm1,\n"
                      "2026-04-12 08:10:00,退款,文具店,退货,收入,48,零钱,退款成功,m02,mm1,\n")
     selected = cli("import", "preview", str(order), "--account-id", account)
-    pair = selected["items"][0]["relation"]
+    pair = selected["items"][0]["relations"][0]
     assert pair["action"] == "accept" and Decimal(pair["projection"]["amount"]) == 0
     deferred = cli("import", "preview", "--batch-id", selected["batch_id"], "--decide", pair["suggestion_id"] + "=defer")
-    assert all(row["relation"]["action"] == "defer" for row in deferred["items"])
+    assert all(row["relations"][0]["action"] == "defer" for row in deferred["items"])
     cli("import", "confirm", deferred["batch_id"])
     assert sql("""SELECT r.state FROM transaction_relations r JOIN cash_transactions t
         ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id WHERE t.counterparty='文具店' AND r.active""") == "draft"
@@ -1294,6 +1294,94 @@ with tempfile.TemporaryDirectory() as temp:
     cli("account","create","--name","转入账户")
     account = sql("SELECT id FROM accounts WHERE name='转出账户'")
     card = sql("SELECT id FROM accounts WHERE name='转入账户'")
+    def partial_refunds(name, amounts, accept, expected, reverse=False):
+        paid = f"2026-07-20 09:00:00,商户消费,{name},书,支出,100,零钱,已支付,p-{name},o-{name},"
+        refunds = [f"2026-07-21 09:00:{i:02},退款,{name},退,收入,{value},零钱,退款成功,r-{name}-{i},o-{name},"
+                   for i,value in enumerate(amounts)]
+        if reverse:
+            import_rows(name+"-refunds",refunds,account)
+            refunds = []
+        path = Path(temp) / (name+".csv")
+        path.write_text("微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+                        + "\n".join([paid]+refunds)+"\n")
+        first = cli("import","preview",str(path),"--account-id",account)
+        rows = first["items"]
+        assert len(rows) == 1+len(refunds)
+        pending = rows[0]["relations"]
+        assert len(pending) == len(amounts) and all(p["action"]=="defer" for p in pending), pending
+        assert len({p["suggestion_id"] for p in pending}) == len(amounts)
+        assert all(row["relations"]==[pending[i]] for i,row in enumerate(rows[1:]))
+        plan = first
+        if accept:
+            args = [a for p in pending[:accept] for a in ("--decide",p["suggestion_id"]+"=accept")]
+            plan = cli("import","preview","--batch-id",first["batch_id"],*args)
+            assert cli("import","review",plan["batch_id"]) == plan
+            for row in plan["items"]:
+                for relation in row["relations"]:
+                    if relation["action"]=="accept":
+                        assert relation["projection"]["amount"] == expected, relation
+                    else:
+                        assert "projection" not in relation
+        receipt = cli("import","confirm",plan["batch_id"])
+        assert receipt["inserted"] == len(rows)
+        links = sql(f"""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+            ON r.workspace_id=t.workspace_id AND r.secondary_transaction_id=t.id
+            WHERE t.workspace_id='{workspace}' AND t.counterparty='{name}' AND r.active
+            AND r.kind='refund_offset' AND CAST(r.applied_amount AS NUMERIC)=CAST(t.amount AS NUMERIC)""")
+        assert int(links) == len(amounts)
+        result = cli("cash","list","--start-index","0","--hide-zero-amount","false",
+                     "--timezone","Asia/Shanghai","--date-from","2026-07-20","--date-to","2026-07-21","--json")
+        values = [Decimal(i["amount"]) for i in result["page"]["items"] if i["counterparty"]==name]
+        assert sorted(values) == sorted(map(Decimal,[expected]+amounts[accept:])), values
+        assert cli("import","run",str(path),"--account-id",account)["confirm"]["inserted"] == 0
+
+    partial_refunds("单笔部分", ["12.01"], 1, "-87.99")
+    partial_refunds("多笔部分", ["30.01","20.02"], 2, "-49.97")
+    partial_refunds("全部退完", ["30.01","69.99"], 2, "0")
+    partial_refunds("暂未处理", ["19","19"], 0, "-100")
+    partial_refunds("确认第一笔", ["30","20"], 1, "-70")
+    partial_refunds("原单后到", ["30","40"], 2, "-30", reverse=True)
+
+    def later_partial(label, amount, expected, origin="单笔部分"):
+        bill = Path(temp) / (label+".csv")
+        bill.write_text("微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+                        f"2026-07-22 09:00:00,退款,{origin},退,收入,{amount},零钱,退款成功,{label},o-{origin},\n")
+        plan = cli("import","preview",str(bill),"--account-id",account)
+        links = plan["items"][0]["relations"]
+        if expected is None:
+            assert not links, links
+            return
+        link, = links
+        assert link["action"] == "defer"
+        chosen = cli("import","preview","--batch-id",plan["batch_id"],"--decide",link["suggestion_id"]+"=accept")
+        assert chosen["items"][0]["relations"][0]["projection"]["amount"] == expected
+        assert cli("import","confirm",chosen["batch_id"])["inserted"] == 1
+
+    partial_refunds("更新退款", ["60"], 0, "-100")
+    import_rows("更新退款备注", ["2026-07-21 09:00:00,退款,更新退款,书款退回,收入,60,零钱,退款成功,r-更新退款-0,o-更新退款,"],account)
+    assert sql(f"""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+        ON r.workspace_id=t.workspace_id AND r.secondary_transaction_id=t.id
+        WHERE t.workspace_id='{workspace}' AND t.note='书款退回' AND r.active AND r.state='draft'""") == "1"
+
+    later_partial("超过余额","88",None)
+    later_partial("再次退回","30.99","-57")
+    later_partial("余额退完","57","0")
+    later_partial("没有余额","1",None)
+    later_partial("新增退款","20","-80","暂未处理")
+    later_partial("包含待确认后超额","43",None,"暂未处理")
+    later_partial("包含待确认后刚好退完","42","-38","暂未处理")
+    for label, amounts in [("超过原额", ["120"]), ("部分与全额", ["30","100"]), ("多笔超额", ["40","61"])]:
+        paid = f"2026-07-23 10:00:00,商户消费,{label},书,支出,100,零钱,已支付,{label}a,{label}ord,"
+        rows = [paid] + [
+            f"2026-07-24 10:00:00,退款,{label},退,收入,{amount},零钱,退款成功,{label}r{i},{label}ord,"
+            for i, amount in enumerate(amounts)]
+        if len(amounts)==1:
+            rows.append(f"2026-07-23 11:00:00,商户消费,{label},书,支出,120,零钱,已支付,{label}b,{label}other,")
+        import_rows(label,rows,account)
+        assert sql(f"""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+            ON r.workspace_id=t.workspace_id AND r.secondary_transaction_id=t.id
+            WHERE t.workspace_id='{workspace}' AND t.counterparty='{label}' AND r.active""") == "0", label
+
     bank_header = "序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n"
     def bank_import(name, rows, chosen):
         path = Path(temp) / (name + ".csv")
@@ -1316,6 +1404,619 @@ with tempfile.TemporaryDirectory() as temp:
     receipt = cli("import","run",str(shared_order),"--account-id",account)["confirm"]
     assert receipt["inserted"] == 2
     assert cli("import","run",str(shared_order),"--account-id",account)["confirm"]["inserted"] == 0
+
+    def mirror(day, bank_first, party, state, *, proof="", other_day=None, other_account=None, count=1,
+               method="建设银行储蓄卡(5678)", alias="", partial=False):
+        label = "mirror-" + day
+        when = "2026-09-" + day
+        merchant = "茶馆" + day
+        wx = [f"{when} 00:01:0{i},商户消费,{merchant},茶水,支出,28,{method},已支付,tx-{day}-{i},mo-{day}-{i}," for i in range(count)]
+        if partial:
+            wx.append(f"{when} 01:01:00,退款,{merchant},退款,收入,7,{method},退款成功,refund-{day},mo-{day}-0,")
+        bank = Path(temp) / f"{label}-bank.csv"
+        bank.write_text("卡号：6222020012345678\n" + bank_header.rstrip() + ",商户单号,商家订单号\n" +
+                        f"1,消费,人民币,钞,{other_day or when},-28,100,消费,{party},{proof},{alias}\n")
+        def upload():
+            return cli("import", "run", str(bank), "--account-id", other_account or account)["confirm"]
+        if bank_first:
+            upload()
+        import_rows(label, wx, account)
+        if not bank_first:
+            upload()
+        actual = sql(f"""SELECT coalesce(max(r.state),'') FROM transaction_relations r JOIN cash_transactions t
+            ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id
+            WHERE t.counterparty='{merchant}' AND r.kind='payment_mirror' AND r.active""")
+        assert actual == state, (day, actual)
+        assert upload()["inserted"] == 0
+        if state == "confirmed":
+            args = ("--timezone","Asia/Shanghai","--date-from",when,"--date-to",when,"--json")
+            summary = cli("cash","summary",*args)["months"]
+            assert summary[0]["currencies"][0]["expense"] == "-28", summary
+            page = cli("cash","list","--start-index","0",*args)["page"]
+            assert page["total_count"] == 1, (page["total_count"], len(page["items"]))
+
+    mirror("01", True, "茶馆01", "confirmed")
+    mirror("02", False, "茶馆02", "confirmed")
+    mirror("03", True, "平台收单", "draft")
+    mirror("04", False, "平台收单", "confirmed", proof="mo-04-0")
+    mirror("05", True, "茶馆05", "draft", count=2)
+
+    def mirrored_return(day, label, amount, expected, *, defer=False):
+        path = Path(temp) / f"return-{day}-{label}.csv"
+        path.write_text("微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+                        f"2026-09-{day} 08:00:00,退款,茶馆{day},退,收入,{amount},建设银行储蓄卡(5678),退款成功,back-{day}-{label},mo-{day}-0,\n")
+        plan = cli("import","preview",str(path),"--account-id",account)
+        row, = plan["items"]
+        if expected is None:
+            assert not row["relations"], row["relations"]
+            return
+        link, = row["relations"]
+        assert link["kind"] == "refund_offset" and link["action"] == "defer"
+        if not defer:
+            plan = cli("import","preview","--batch-id",plan["batch_id"],"--decide",link["suggestion_id"]+"=accept")
+            assert plan["items"][0]["relations"][0]["projection"]["amount"] == expected
+        receipt = cli("import","confirm",plan["batch_id"])
+        replay = cli("import","confirm",plan["batch_id"])
+        assert replay["receipt_id"] == receipt["receipt_id"] and replay["replayed"], replay
+        dates = ("--timezone","Asia/Shanghai","--date-from","2026-09-"+day,"--date-to","2026-09-"+day,"--json")
+        result = cli("cash","list","--start-index","0","--hide-zero-amount","false",*dates)["page"]
+        assert [Decimal(i["amount"]) for i in result["items"] if Decimal(i["amount"]) <= 0] == [Decimal(expected)], result
+
+    # 先收到银行卡退款，下一份微信账单使用同一额度。
+    mirror("30", False, "茶馆30", "confirmed", proof="mo-30-0")
+    first_bank = Path(temp) / "first-card-return.csv"
+    first_bank.write_text("卡号：6222020012345678\n" + bank_header.rstrip() + ",商户单号\n"
+                          "1,退款,人民币,钞,20260930,7,300,退款,茶馆30,mo-30-0\n")
+    bank_plan = cli("import","preview",str(first_bank),"--account-id",account)
+    link, = bank_plan["items"][0]["relations"]
+    assert link["action"]=="defer"
+    selected = cli("import","preview","--batch-id",bank_plan["batch_id"],"--decide",link["suggestion_id"]+"=accept")
+    assert selected["items"][0]["relations"][0]["projection"]["amount"] == "-21"
+    cli("import","confirm",selected["batch_id"])
+    mirrored_return("30","overflow","22",None)
+    mirrored_return("30","balance","21","0")
+    mirror("28", True, "茶馆28", "confirmed")
+    mirrored_return("28","first","7.01","-20.99")
+    mirrored_return("28","over","21",None)
+    mirrored_return("28","second","20.99","0")
+    mirror("29", False, "茶馆29", "confirmed")
+    mirrored_return("29","pending","10","-28",defer=True)
+    mirrored_return("29","over","18.01",None)
+    mirrored_return("29","second","18","-10")
+    # 已有退款的消费仍参与唯一性检查。不能自动把银行流水归到另一笔同额消费。
+    mirror("25", True, "茶馆25", "draft", count=2, partial=True)
+    mirror("26", False, "茶馆26", "draft", count=2, partial=True)
+    import_rows("ordered-wallet", [
+        f"2026-09-27 11:00:0{i},商户消费,茶馆27,茶水,支出,28,建设银行储蓄卡(5678),已支付,ordered-{i},tea-{i},"
+        for i in range(2)],account)
+    for i in range(2):
+        bank = Path(temp) / f"ordered-bank-{i}.csv"
+        bank.write_text("卡号：6222020012345678\n" + bank_header.rstrip() + ",交易流水号\n" +
+            f"1,消费,人民币,钞,20260927,-28,{200-i*28},消费,茶馆27,bank-tea-{i}\n")
+        assert cli("import","run",str(bank),"--account-id",account)["confirm"]["inserted"] == 1
+    ordered_counts = sql(f"""SELECT count(*) || ':' || sum(CASE WHEN r.state='confirmed' THEN 1 ELSE 0 END)
+        FROM transaction_relations r JOIN cash_transactions t
+        ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id
+        WHERE t.workspace_id='{workspace}' AND t.counterparty='茶馆27' AND r.active
+          AND r.kind='payment_mirror'""")
+    assert ordered_counts == "2:0", ordered_counts
+    mirror("06", False, "茶馆06", "", other_account=card)
+    mirror("07", False, "茶馆07", "", other_day="2026-09-08")
+    mirror("09", True, "茶馆09", "draft", proof="different")
+    mirror("10", True, "茶馆10", "draft", proof="mo-10-0", alias="conflict")
+    mirror("11", False, "茶馆11", "draft", method="零钱")
+    mirror("12", True, "茶馆12", "draft", method="建设银行储蓄卡(7777)")
+    mirror("13", False, "茶馆13", "draft", method="工商银行储蓄卡(5678)")
+    mirror("14", False, "茶馆14", "draft", method="建设银行储蓄卡")
+    mirror("15", True, "其他", "confirmed", proof="mo-15-0", alias="mo-15-0")
+
+    # 已合并的 31 元微信消费仍有可退额度，不能从原订单唯一性检查中消失。
+    import_rows("occupied-wechat", [
+        "2026-09-15 10:00:00,商户消费,书店,笔,支出,31,建设银行储蓄卡(5678),已支付,old-sale,reused-order,",
+    ], account)
+    old_bank = Path(temp) / "occupied-bank.csv"
+    old_bank.write_text("卡号：6222020012345678\n" + bank_header +
+                        "1,消费,人民币,钞,2026-09-15,-31,200,消费,书店\n")
+    assert cli("import","run",str(old_bank),"--account-id",account)["confirm"]["inserted"] == 1
+    assert sql("""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+        ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id
+        WHERE t.counterparty='书店' AND t.amount='-31' AND r.active AND r.kind='payment_mirror'
+            AND r.state='confirmed'""") == "1"
+    import_rows("occupied-order", [
+        "2026-09-16 10:00:00,商户消费,订单重用,手袋,支出,100,建设银行储蓄卡(5678),已支付,new-sale,reused-order,",
+        "2026-09-16 11:00:00,退款,订单重用,退款,收入,100,建设银行储蓄卡(5678),退款成功,new-return,reused-order,",
+    ], account)
+    assert sql("""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+        ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id
+        WHERE t.counterparty='订单重用' AND r.active AND r.state='confirmed'""") == "0"
+
+    def later_refund(day, party, order, expected):
+        name = "later-" + day
+        import_rows(name, [
+            f"2026-09-{day} 10:00:00,退款,{party},退款,收入,28,建设银行储蓄卡(5678),退款成功,{name},{order},"
+        ], account)
+        actual = sql(f"""SELECT coalesce(max(a.source_type || ':' || r.state),'') FROM transaction_relations r
+            JOIN cash_transactions a ON a.workspace_id=r.workspace_id AND a.id=r.primary_transaction_id
+            JOIN cash_transactions b ON b.workspace_id=r.workspace_id AND b.id=r.secondary_transaction_id
+            WHERE b.counterparty='{party}' AND r.kind='refund_offset' AND r.active""")
+        assert actual == expected, (day, actual)
+
+    later_refund("16", "原单退回", "mo-01-0", "wechat:confirmed")
+    dates = ("--timezone","Asia/Shanghai","--date-from","2026-09-01","--date-to","2026-09-01","--json")
+    amounts = cli("cash","summary",*dates)["months"]
+    assert all(Decimal(item["expense"]) == Decimal(item["income"]) == 0
+               for month in amounts for item in month["currencies"]), amounts
+    assert cli("cash","list","--start-index","0",*dates)["page"]["total_count"] == 0
+    paid = cli("cash","list","--start-index","0","--hide-zero-amount","false",*dates)["page"]
+    assert paid["total_count"] == 1 and Decimal(paid["items"][0]["amount"]) == 0, paid
+    later_refund("17", "茶馆01", "mo-01-0", "")
+    later_refund("18", "平台收单", "/", "ccb_debit:draft")
+    path = Path(temp) / "bank-refund.csv"
+    path.write_text("卡号：6222020012345678\n" + bank_header.rstrip() + ",商户单号\n"
+                    "1,退款,人民币,钞,20260919,28,128,原路退款,9527/银行退货,mo-15-0\n")
+    bank_plan = cli("import","preview",str(path),"--account-id",account)
+    assert bank_plan["items"] and bank_plan["items"][0]["relations"][0].get("action") == "defer", bank_plan
+    cli("import","confirm",bank_plan["batch_id"])
+
+    mirror("20", True, "门店", "confirmed", proof="mo-20-0")
+    import_rows("two-refunds", [
+        "2026-09-21 08:00:00,退款,门店,退货,收入,28,建设银行储蓄卡(5678),退款成功,two-a,/,",
+        "2026-09-21 08:01:00,退款,茶馆20,退货,收入,28,建设银行储蓄卡(5678),退款成功,two-b,/,",
+    ], account)
+    assert sql("""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+        ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id
+        WHERE t.counterparty IN ('门店','茶馆20') AND r.kind='refund_offset' AND r.active""") == "1"
+
+    def interrupt_mirror_write(batch):
+        def totals():
+            return [sql("SELECT count(*) FROM "+table+" WHERE workspace_id='"+workspace+"'")
+                    for table in ("cash_transactions","cash_entry_members","cash_entries",
+                                  "transaction_relations","cash_mutation_receipts","cash_mutation_results")]
+        before = totals()
+        sql("""CREATE FUNCTION stop_refund() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'refund mirror'; END $$;
+                CREATE TRIGGER stop_refund BEFORE INSERT ON transaction_relations
+                FOR EACH ROW WHEN (NEW.kind='payment_mirror' AND NEW.primary_role='refund')
+                EXECUTE FUNCTION stop_refund();""" if pg else
+            """CREATE TRIGGER stop_refund BEFORE INSERT ON transaction_relations
+                WHEN NEW.kind='payment_mirror' AND NEW.primary_role='refund'
+                BEGIN SELECT RAISE(ABORT,'refund mirror'); END;""")
+        try:
+            rejected = subprocess.run(["target/debug/ft-cli","--server",base,"import","confirm",batch],
+                                      text=True,capture_output=True,timeout=15)
+            assert rejected.returncode != 0 and totals() == before
+        finally:
+            sql("DROP TRIGGER stop_refund ON transaction_relations; DROP FUNCTION stop_refund()" if pg
+                else "DROP TRIGGER stop_refund")
+
+    def refund_channels(day, order, *, joined=True, different=False, accept_bank=True,
+                        extra=False, partial=False, mismatch=False, conflict=False):
+        party = "茶社" + day
+        when = f"2026-10-{day}"
+        amount = int(day) + 80
+        returned = 13 if partial else amount
+        wx = Path(temp) / f"pair-{day}-platform.csv"
+        wx.write_text("微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+                      f"{when} 09:30:00,商户消费,{party},商品,支出,{amount},建设银行储蓄卡(5678),已支付,pay-{day},shop-{day},\n"
+                      f"{when} 09:31:00,退款,{party},退款,收入,{returned},建设银行储蓄卡(5678),退款成功,refund-{day},shop-{day},\n")
+        bank = Path(temp) / f"pair-{day}-bank.csv"
+        reference = (",different-" if conflict else ",shop-") + day if partial else ""
+        header = bank_header.rstrip() + ",商户单号\n" if partial else bank_header
+        bank.write_text("卡号：6222020012345678\n" + header +
+                        f"1,消费,人民币,钞,{when},-{amount},200,消费,{party}{reference}\n"
+                        f"2,退款,人民币,钞,{when},{returned + int(mismatch)},300,退款,{party}{reference}\n")
+        if different:
+            wx.write_text(wx.read_text().replace(f"退款,{party},", "退款,其他商户,"))
+        if extra:
+            with wx.open("a") as f:
+                f.write(f"{when} 09:35:00,商户消费,{party},茶,支出,{amount},建设银行储蓄卡(5678),已支付,extra-{day},other-{day},\n")
+        batches = {"bank":[[bank],[wx]], "platform":[[wx],[bank]], "same":[[bank,wx]]}
+        if order == "more-refunds":
+            later = Path(temp) / f"pair-{day}-later.csv"
+            later.write_text("卡号：6222020012345678\n" + header +
+                             f"1,退款,人民币,钞,2026-10-16,10,300,退款,{party}{reference}\n")
+            batches[order] = [[bank],[wx,later]]
+        if order == "refund-first":
+            lines = wx.read_text().splitlines(keepends=True)
+            pending = Path(temp) / f"pair-{day}-refund.csv"
+            pending.write_text("".join(lines[:2]+lines[3:]))
+            wx.write_text("".join(lines[:3]))
+            batches[order] = [[bank],[pending],[wx]]
+        for docs in batches[order]:
+            args = [str(p) for p in docs]
+            if len(docs) == 1:
+                args += ["--account-id",account]
+            else:
+                prepared = cli("import","prepare",*args)
+                args = ["--preparation-id",prepared["preparation_id"]]
+                for group in prepared["sources"]:
+                    args += ["--map",group["ref"]+"="+str(account)]
+            plan = cli("import","preview",*args)
+            if any(row["source_type"]=="ccb_debit" for row in plan["items"]):
+                bank_pair = next(i["relations"][0] for i in plan["items"] if i["source_type"]=="ccb_debit")
+                assert bank_pair["kind"] == "refund_offset" and bank_pair["action"] == "defer"
+                assert not any(i["relations"][0].get("payment_mirrors") for i in plan["items"])
+                if accept_bank:
+                    plan = cli("import","preview","--batch-id",plan["batch_id"],
+                               "--decide",bank_pair["suggestion_id"]+"=accept")
+            if partial and wx in docs:
+                platform = next(i["relations"][0] for i in plan["items"] if i["source_type"]=="wechat")
+                assert platform["kind"] == "refund_offset" and platform["action"] == "defer"
+                assert "payment_mirrors" not in platform
+                plan = cli("import","preview","--batch-id",plan["batch_id"],
+                           "--decide",platform["suggestion_id"]+"=accept")
+            if order=="same" and joined:
+                interrupt_mirror_write(plan["batch_id"])
+                assert cli("import","review",plan["batch_id"]) == plan
+            confirmed = cli("import","confirm",plan["batch_id"])
+        counts = sql(f"""SELECT count(*) || ':' || count(distinct r.decision_group_id)
+            FROM transaction_relations r JOIN cash_transactions t
+            ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id
+            JOIN cash_transactions b ON b.workspace_id=r.workspace_id AND b.id=r.secondary_transaction_id
+            WHERE t.workspace_id='{workspace}' AND b.counterparty='{party}'
+            AND r.kind='payment_mirror' AND r.active AND r.state='confirmed'""")
+        assert counts == ("2:1" if joined else "0:0"), (order, counts)
+        for item in plan["items"]:
+            links = [link for pair in item["relations"] for link in pair.get("payment_mirrors", [])]
+            assert len(links) == (2 if joined else 0)
+            if joined:
+                assert len({tuple(ref.items()) for link in links for ref in link}) == 4
+        if joined:
+            assert sql(f"""SELECT count(*) FROM cash_mutation_results
+                WHERE workspace_id='{workspace}' AND receipt_id='{confirmed["receipt_id"]}'
+                AND result_kind='relation' AND outcome='confirmed'""") == str(4 if order=="same" else 3)
+            dates = ("--timezone","Asia/Shanghai","--date-from",when,"--date-to",when,"--json")
+            result = cli("cash","list","--start-index","0","--hide-zero-amount","false",*dates)["page"]
+            assert result["total_count"] == 1 and Decimal(result["items"][0]["amount"]) == returned - amount, result
+        for doc in [wx,bank]:
+            assert cli("import","run",str(doc),"--account-id",account)["confirm"]["inserted"] == 0
+
+        if order == "same" and joined:
+            anchor = sql(f"SELECT id FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='{party}' AND source_type='wechat' AND record_type='consumption'")
+            choice = next(it for it in removals(anchor) if it["kind"] == "payment_mirror")
+            assert len(choice["relation_ids"]) == 2
+            detached = preview(decide(anchor, choice["suggestion_id"], "remove"))
+            assert save(detached, "remove-payment-mirrors-"+day)["summary"]["relations_removed"] == 2
+            restored = cli("cash","list","--start-index","0","--hide-zero-amount","false",*dates)["page"]
+            assert restored["total_count"] == 2 and all(Decimal(i["amount"]) == returned - amount for i in restored["items"])
+
+    refund_channels("01", "bank")
+    refund_channels("02", "platform")
+    refund_channels("03", "same")
+    refund_channels("04", "bank", different=True, joined=False)
+    refund_channels("05", "platform", accept_bank=False, joined=False)
+    refund_channels("06", "bank", extra=True, joined=False)
+    refund_channels("07", "refund-first")
+    refund_channels("08", "same", partial=True)
+    refund_channels("09", "bank", partial=True)
+    refund_channels("10", "platform", partial=True)
+    refund_channels("11", "bank", partial=True, mismatch=True, joined=False)
+    refund_channels("12", "platform", partial=True, accept_bank=False, joined=False)
+    # 两边退款商户不同，支付凭证相同仍可合并。凭证冲突时相同商户也不能合并。
+    refund_channels("13", "bank", partial=True, different=True)
+    refund_channels("14", "same", partial=True, conflict=True, joined=False)
+    refund_channels("15", "more-refunds", partial=True, joined=False)
+
+    def multiple_refunds(day, *, first=None, ambiguous=False, mismatch=False, defer=0, third=False, reject=False, ignore=False):
+        party = "春茶" + day
+        when = f"2026-10-{day}"
+        wx = Path(temp) / f"multiple-{day}-platform.csv"
+        second = 30 if ambiguous else 20
+        wx.write_text("微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+                      f"{when} 09:30:00,商户消费,{party},商品,支出,100,建设银行储蓄卡(5678),已支付,m-pay-{day},m-shop-{day},\n"
+                      f"{when} 09:31:00,退款,{party},退款,收入,30,建设银行储蓄卡(5678),退款成功,m-a-{day},m-shop-{day},\n"
+                      f"{when} 09:32:00,退款,{party},退款,收入,{second},建设银行储蓄卡(5678),退款成功,m-b-{day},m-shop-{day},\n")
+        bank = Path(temp) / f"multiple-{day}-bank.csv"
+        bank.write_text("卡号：6222020012345678\n" + bank_header.rstrip() + ",商户单号\n"
+                        f"1,消费,人民币,钞,{when},-100,200,消费,{party},m-shop-{day}\n"
+                        f"2,退款,人民币,钞,{when},{second+int(mismatch)},220,退款,{party},m-shop-{day}\n"
+                        f"3,退款,人民币,钞,{when},30,250,退款,{party},m-shop-{day}\n")
+        if third:
+            with wx.open("a") as out:
+                out.write(f"{when} 09:33:00,退款,{party},退款,收入,10,建设银行储蓄卡(5678),退款成功,m-c-{day},m-shop-{day},\n")
+            with bank.open("a") as out:
+                out.write(f"4,退款,人民币,钞,{when},10,260,退款,{party},m-shop-{day}\n")
+        mirror_count = 4 if third else 3
+        net = -40 if third else -50
+        batches = {None:[[wx,bank]], "bank":[[bank],[wx]], "platform":[[wx],[bank]]}
+        if first in ("bank-then-consumption", "bank-then-one-refund"):
+            lines = wx.read_text().splitlines(keepends=True)
+            purchase = Path(temp) / f"purchase-{day}.csv"
+            split = 3 if first == "bank-then-consumption" else 4
+            purchase.write_text("".join(lines[:split]))
+            wx.write_text("".join(lines[:2]+lines[split:]))
+            batches[first] = [[bank],[purchase],[wx]]
+        joined = not (ambiguous or mismatch or defer or ignore)
+        for files in batches[first]:
+            prep = cli("import","prepare",*map(str,files))
+            args = [arg for s in prep["sources"] for arg in ("--map",s["ref"]+"="+str(account))]
+            plan = cli("import","preview","--preparation-id",prep["preparation_id"],*args)
+            proposals = {p["suggestion_id"]:p for i in plan["items"] for p in i["relations"]}
+            if first == "bank-then-consumption" and files == [purchase]:
+                assert not proposals
+                cli("import","confirm",plan["batch_id"])
+                continue
+            split_refund = first == "bank-then-one-refund" and files != [bank]
+            refund_count = mirror_count - 1
+            if split_refund:
+                refund_count = 1 if files == [purchase] else refund_count - 1
+            assert len(proposals) == refund_count * len(files)
+            assert all(p["action"]=="defer" for p in proposals.values())
+            choices = [a for key in proposals for a in ("--decide",key+"=accept")]
+            held = defer if files == batches[first][-1] else 0
+            initial = choices[:-2*max(1,held)]
+            batch = cli("import","preview","--batch-id",plan["batch_id"],*initial) if initial else plan
+            assert not any("payment_mirrors" in p for i in batch["items"] for p in i["relations"])
+            if ignore:
+                choices[-1] = choices[-1].replace("=accept","=ignore")
+            if not held or ignore:
+                batch = cli("import","preview","--batch-id",batch["batch_id"],*choices[-2:])
+            merged = joined and files == batches[first][-1]
+            links = [p for i in batch["items"] for p in i["relations"]]
+            mirrors = {json.dumps(m,sort_keys=True) for p in links for m in p.get("payment_mirrors",[])}
+            assert len(mirrors) == (mirror_count if merged else 0), (day,len(mirrors))
+            if merged:
+                amounts_by_ref = {row["row_ref"]:Decimal(row["amount"]) for row in batch["items"]}
+                def amount_of(ref):
+                    if "row_ref" in ref:
+                        return amounts_by_ref[ref["row_ref"]]
+                    return Decimal(sql(f"SELECT amount FROM cash_transactions WHERE workspace_id='{workspace}' AND id={int(ref['transaction_id'])}"))
+                first_page = cli("import","review",batch["batch_id"],"--limit","1")
+                assert first_page["items"] == batch["items"][:1]
+                for index, link in enumerate(links):
+                    assert link["projection"]["amount"] == str(net)
+                    payment, refund, *previous = link["payment_mirrors"]
+                    assert [amount_of(r) for r in payment] == [-100,-100]
+                    assert [amount_of(r) for r in refund] == [amount_of(link["members"][1])]*2
+                    assert [[amount_of(r) for r in pair] for pair in previous] == ([[30,30]] if split_refund and index == 0 else [])
+                if first is None:
+                    interrupt_mirror_write(batch["batch_id"])
+                assert cli("import","review",batch["batch_id"]) == batch
+            saved = cli("import","confirm",batch["batch_id"])
+            replay = cli("import","confirm",batch["batch_id"])
+            assert replay["replayed"] and replay["receipt_id"] == saved["receipt_id"]
+            if merged:
+                assert sql(f"""SELECT count(*) FROM cash_mutation_results
+                    WHERE workspace_id='{workspace}' AND receipt_id='{saved["receipt_id"]}'
+                    AND result_kind='relation' AND outcome='confirmed'""") == str(len(proposals)+mirror_count)
+        def amounts():
+            page = cli("cash","list","--start-index","0","--timezone","Asia/Shanghai","--date-from",when,
+                       "--date-to",when,"--json")["page"]
+            return sorted(Decimal(row["amount"]) for row in page["items"])
+        if joined:
+            assert amounts() == [net]
+            anchor = sql(f"SELECT id FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='{party}' AND source_type='wechat' AND record_type='consumption'")
+            choice = next(it for it in removals(anchor) if it["kind"]=="payment_mirror")
+            assert len(choice["relation_ids"]) == mirror_count
+            detached = preview(decide(anchor, choice["suggestion_id"], "remove"))
+            assert save(detached, "remove-multiple-"+day)["summary"]["relations_removed"] == mirror_count
+            assert amounts() == [net,net]
+        elif defer and not ignore:
+            def pending_count():
+                headers = {"Authorization": "Bearer " + token, "x-ft-workspace-id": workspace,
+                           "Content-Type": "application/json"}
+                filters = {"confirmation_status":"pending", "hide_zero_amount":"false",
+                           "import_receipt_id":saved["receipt_id"]}
+                conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+                conn.request("POST", "/api/v1/cash-ledger/page",
+                             json.dumps({"timezone":"Asia/Shanghai", "filters":filters, "limit":1}), headers)
+                response = conn.getresponse()
+                body = response.read()
+                conn.close()
+                assert response.status == 200, (response.status, body[:120])
+                return json.loads(body)["pending_relation_count"]
+            before = amounts()
+            assert pending_count() == (len(before) if first is None else 3), (day,before,pending_count())
+            assert len(before) == 2+defer
+            aggregate = "string_agg(id::text,',' ORDER BY id)" if pg else "group_concat(id,',')"
+            members = sql(f"SELECT {aggregate} FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='{party}'").split(",")
+            assert len(members)==6
+            anchor=members[0]
+            def pending(member):
+                option, = [c for c in suggestions(member) if "accept" in c["allowed_actions"]]
+                return option
+            group = pending(anchor)
+            assert len(group["relation_ids"]) == mirror_count + defer, group
+            assert {r["transaction_id"] for r in group["member_refs"]} == set(members)
+            assert pending(members[-1])["suggestion_id"] == group["suggestion_id"]
+            choice = preview(decide(anchor,group["suggestion_id"],"ignore" if reject else "accept"))
+            if not reject:
+                assert len(choice["items"])==1 and Decimal(choice["items"][0]["display"]["amount"])==net
+            assert choice["can_commit"] and amounts()==before
+            key = "deferred-joint-"+day
+            if defer == 4 and not reject:
+                fail_receipt(choice,key)
+                assert amounts()==before and pending(anchor)==group
+            receipt = save(choice,key)
+            assert save(choice,key)==receipt
+            assert pending_count() == 0
+            if not reject:
+                assert amounts()==[net]
+                undo = next(c for c in removals(anchor) if set(c["relation_ids"])==set(group["relation_ids"]))
+                save(preview(decide(anchor,undo["suggestion_id"],"remove")),key+"-undo")
+            assert amounts()==before
+        else:
+            assert len(amounts()) >= 2
+            anchor = sql(f"SELECT id FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='{party}' AND source_type='wechat' AND record_type='consumption'")
+            assert not any(len(c["relation_ids"])>1 for c in suggestions(anchor))
+            if ignore:
+                assert sql(f"""SELECT count(*) FROM transaction_relations r
+                    JOIN cash_transactions t ON t.id=r.primary_transaction_id AND t.workspace_id=r.workspace_id
+                    WHERE t.workspace_id='{workspace}' AND t.counterparty='{party}' AND r.state='draft'""") == str(max(defer-1,0))
+
+    multiple_refunds("17")
+    multiple_refunds("18",first="bank")
+    multiple_refunds("19",first="platform")
+    multiple_refunds("20",ambiguous=True)
+    multiple_refunds("21",mismatch=True)
+    multiple_refunds("22",defer=1)
+    multiple_refunds("26",defer=4)
+    multiple_refunds("27",defer=4,reject=True)
+    multiple_refunds("28",defer=2,first="bank")
+    multiple_refunds("29",defer=2,first="platform",reject=True)
+    multiple_refunds("30",ignore=True)
+    multiple_refunds("31",defer=2,ignore=True)
+    multiple_refunds("24",first="bank-then-one-refund")
+    multiple_refunds("25",first="bank-then-one-refund",third=True)
+    multiple_refunds("23",first="bank-then-consumption")
+
+    def refunds_after_payment(day, value, *, first=None, pending=False, conflict=False, accept_one=False, ambiguous=False):
+        when = "2026-11-" + day
+        party = "面包房" + day
+        wx = Path(temp) / f"after-{day}-wx.csv"
+        bank = Path(temp) / f"after-{day}-bank.csv"
+        wallet_header = "微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+        card_header = "卡号：6222020012345678\n"+bank_header.rstrip()+",商户单号,交易单号\n"
+        wx.write_text(wallet_header+f"{when} 10:00:00,商户消费,{party},面包,支出,100,建设银行储蓄卡(5678),已支付,late-pay-{day},late-order-{day},\n")
+        bank.write_text(card_header+f"1,消费,人民币,钞,{when},-100,200,面包,{party},late-order-{day},late-pay-{day}\n")
+        for doc in [wx,bank]:
+            cli("import","run",str(doc),"--account-id",account)
+        def amount(expected):
+            page=cli("cash","list","--start-index","0","--timezone","Asia/Shanghai","--date-from",when,
+                     "--date-to",when,"--hide-zero-amount","false","--json")["page"]
+            assert page["total_count"] == 1 and Decimal(page["items"][0]["amount"]) == expected, (day,page)
+        amount(-100)
+        def transaction(kind,source):
+            return sql(f"SELECT id FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='{party}' AND record_type='{kind}' AND source_type='{source}'")
+        anchor = transaction("consumption","wechat")
+        original, = removals(anchor)
+        wx.write_text(wallet_header+f"{when} 10:20:00,退款,{party},面包,收入,{value},建设银行储蓄卡(5678),退款成功,late-return-{day},late-order-{day},\n")
+        reference = "other" if conflict else "late-return"
+        bank.write_text(card_header+f"1,退款,人民币,钞,{when},{value},300,退款,{party},late-order-{day},{reference}-{day}\n")
+        if ambiguous:
+            bank.write_text(bank.read_text().replace(",交易单号",",交易流水号"))
+            if first == "platform":
+                with wx.open("a") as out:
+                    out.write(f"{when} 10:25:00,退款,{party},面包,收入,{value},建设银行储蓄卡(5678),退款成功,extra-return-{day},late-order-{day},\n")
+            else:
+                with bank.open("a") as out:
+                    out.write(f"2,退款,人民币,钞,{when},{value},320,退款,{party},late-order-{day},extra-id-{day}\n")
+        batches = {None:[[wx,bank]], "bank":[[bank],[wx]], "platform":[[wx],[bank]]}
+        for files in batches[first]:
+            prep = cli("import","prepare",*map(str,files))
+            args = [arg for s in prep["sources"] for arg in ("--map",s["ref"]+"="+str(account))]
+            plan = cli("import","preview","--preparation-id",prep["preparation_id"],*args)
+            links = [p for row in plan["items"] for p in row["relations"]]
+            last = files == batches[first][-1]
+            assert len(links) == len(files) + int(ambiguous and not last) and all(p["kind"]=="refund_offset" for p in links), (day,links)
+            if pending and files == batches[first][-1]:
+                assert all(p["action"]=="defer" for p in links)
+                if accept_one:
+                    plan = cli("import","preview","--batch-id",plan["batch_id"],"--decide",links[0]["suggestion_id"]+"=accept")
+            else:
+                choices = [a for p in links for a in ("--decide",p["suggestion_id"]+"=accept")]
+                plan = cli("import","preview","--batch-id",plan["batch_id"],*choices)
+                links = [p for row in plan["items"] for p in row["relations"]]
+                for link in links:
+                    expected = -100 + value * (2 if conflict else 1)
+                    if ambiguous:
+                        expected = -100 + value * (2 + int(last))
+                    assert Decimal(link["projection"]["amount"]) == expected, (day,link)
+                    assert len(link.get("payment_mirrors",[])) == int(not conflict and not ambiguous and last)
+            receipt = cli("import","confirm",plan["batch_id"])
+            assert cli("import","confirm",plan["batch_id"])["receipt_id"] == receipt["receipt_id"]
+        if ambiguous:
+            amount(-100 + value * 3)
+            return
+        returned = transaction("refund","wechat")
+        def remaining():
+            next_return=Path(temp)/f"remaining-{day}.csv"
+            next_return.write_text(wallet_header+f"{when} 10:45:00,退款,{party},面包,收入,30,建设银行储蓄卡(5678),退款成功,late-extra-{day},late-order-{day},\n")
+            extra = cli("import","preview",str(next_return),"--account-id",account)
+            assert len(extra["items"][0]["relations"]) == int(value <= 70), (day, extra)
+        if pending:
+            remaining()
+            option, = [s for s in suggestions(returned) if "accept" in s["allowed_actions"]]
+            assert len(option["relation_ids"]) == (2 if first or accept_one else 3), option
+            selected = preview(decide(returned,option["suggestion_id"]))
+            assert selected["can_commit"] and Decimal(selected["items"][0]["display"]["amount"]) == value-100
+            save(selected,"late-accept-"+day)
+        amount(-100 + value * (2 if conflict else 1))
+        remaining()
+        original_id, = original["relation_ids"]
+        assert sql(f"""SELECT count(*) FROM transaction_relations WHERE workspace_id='{workspace}'
+            AND id={int(original_id)} AND active AND state='confirmed' AND decision_group_id IS NULL""") == "1"
+        if not conflict:
+            associated = next(c for c in removals(returned) if len(c["relation_ids"])>1)
+            assert len(associated["relation_ids"]) == (2 if first or accept_one else 3)
+            save(preview(decide(returned,associated["suggestion_id"],"remove")),"late-remove-"+day)
+            assert any(c["relation_ids"]==original["relation_ids"] for c in removals(anchor))
+
+    refunds_after_payment("11",20,first="platform",ambiguous=True)
+    refunds_after_payment("12",20,first="bank",ambiguous=True)
+    refunds_after_payment("01",30)
+    refunds_after_payment("02",70)
+    refunds_after_payment("03",70,first="platform")
+    refunds_after_payment("04",30,first="bank")
+    refunds_after_payment("05",30,conflict=True)
+    refunds_after_payment("06",70,pending=True)
+    refunds_after_payment("07",100)
+    refunds_after_payment("08",70,pending=True,accept_one=True)
+    refunds_after_payment("09",100,first="platform")
+    refunds_after_payment("10",70,first="bank",pending=True)
+
+    def follow_up(day, name, amounts, expected):
+        documents = []
+        platform, bank_amount = amounts
+        if platform:
+            wx = Path(temp) / f"{name}-platform.csv"
+            wx.write_text("微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+                          f"2026-10-{day} 11:00:00,退款,茶社{day},退款,收入,{platform},建设银行储蓄卡(5678),退款成功,{name},shop-{day},\n")
+            documents.append(str(wx))
+        if bank_amount:
+            bank = Path(temp) / f"{name}-bank.csv"
+            bank.write_text("卡号：6222020012345678\n" + bank_header.rstrip() + ",商户单号,交易流水号\n" +
+                            f"1,退款,人民币,钞,2026-10-{day},{bank_amount},300,退款,茶社{day},shop-{day},{name}-rr\n")
+            documents.append(str(bank))
+        prepared = cli("import","prepare",*documents)
+        mappings = [arg for group in prepared["sources"] for arg in ("--map",group["ref"]+"="+str(account))]
+        plan = cli("import","preview","--preparation-id",prepared["preparation_id"],*mappings)
+        assert len(plan["items"]) == len(documents)
+        suggestions = [p for row in plan["items"] for p in row["relations"]]
+        if expected is None:
+            assert not suggestions, suggestions
+            return
+        assert len(suggestions)==len(documents) and all(p["action"]=="defer" for p in suggestions), suggestions
+        choices = [arg for p in suggestions for arg in ("--decide",p["suggestion_id"]+"=accept")]
+        selected = cli("import","preview","--batch-id",plan["batch_id"],*choices)
+        for row in selected["items"]:
+            link, = row["relations"]
+            assert link["projection"]["amount"]==expected, link
+        cli("import","confirm",selected["batch_id"])
+        dates = ("--timezone","Asia/Shanghai","--date-from","2026-10-"+day,"--date-to","2026-10-"+day,"--json")
+        results = cli("cash","list","--start-index","0","--hide-zero-amount","false",*dates)["page"]
+        assert results["total_count"]==1 and Decimal(results["items"][0]["amount"])==Decimal(expected), results
+
+    # 两边合并的 13 只扣一次。随后两笔独立退款共同占用剩下的 66。
+    follow_up("09","after-merged", (10,None), "-66")
+    follow_up("09","joint-overflow", (40,30), None)
+    follow_up("09","joint-partial", (20,21), "-25")
+    follow_up("09","remaining", (25,None), "0")
+
+    # 已合并的消费收到原订单退款时，不能借同日另一笔平台消费重复合并。
+    other = Path(temp) / "separate-bank-refund.csv"
+    other.write_text("卡号：6222020012345678\n" + bank_header.rstrip() + ",交易流水号\n" +
+                     "1,商户消费,人民币,钞,2026-09-02,-28,200,茶水,茶馆02,tx-02-0\n"
+                     "2,退款,人民币,钞,2026-09-02,28,228,退款,茶馆02,last-refund\n")
+    bank = cli("import","preview",str(other),"--account-id",account)
+    assert bank["items"] and bank["items"][0]["relations"], bank
+    refund = bank["items"][0]["relations"][0]
+    assert refund["kind"] == "refund_offset"
+    decision = cli("import","preview","--batch-id",bank["batch_id"],
+                   "--decide",refund["suggestion_id"]+"=accept")
+    cli("import","confirm",decision["batch_id"])
+    import_rows("other-payment", [
+        "2026-09-02 10:00:00,商户消费,另一家,茶,支出,28,建设银行储蓄卡(5678),已支付,unrelated,other,",
+    ], account)
+    last = Path(temp) / "last-refund.csv"
+    last.write_text("微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+                    "2026-09-02 11:00:00,退款,茶馆02,退款,收入,28,建设银行储蓄卡(5678),退款成功,last-refund,mo-02-0,\n")
+    plan = cli("import","preview",str(last),"--account-id",account)
+    assert plan["items"][0]["relations"], plan
+    refund = plan["items"][0]["relations"][0]
+    assert refund["kind"] == "refund_offset" and refund["action"] == "accept"
+    assert "payment_mirrors" not in refund, refund
+    cli("import","confirm",plan["batch_id"])
 
     unknown = ["1,业务办理,人民币,钞,2026-08-01,-12,200,消费,未分类商家"]
     assert bank_import("unspecified", unknown, account)["drafts"] == 1

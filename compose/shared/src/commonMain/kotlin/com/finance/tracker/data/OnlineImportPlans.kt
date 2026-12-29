@@ -107,6 +107,19 @@ private fun projected(row: OnlinePlanRowDto): ImportProjectedItem {
         fileRef = row.fileRef, isUpdate = row.isUpdate, netAmount = row.netAmount)
 }
 
+private fun OnlinePlanPeerDto.summary(action: String): ImportMemberDetail {
+    val peerFields = buildJsonObject {
+        put("account_id", accountId)
+        put("amount", amount)
+        put("currency", currency)
+        put("occurred_at", occurredAt)
+        put("counterparty", counterparty)
+        put("note", note)
+    }
+    return ImportMemberDetail(rowRef, transactionId, action, peerFields.toStructuredObject(),
+        editableFields = emptyList(), allowedActions = emptyList(), rowRevision = null)
+}
+
 internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selected: ImportProjectedItem): ImportItemDetail {
     val detail = planRequest { token, workspace ->
         onlinePlanDetail(token, workspace, OnlineDetailRequestDto(plan.sessionId, plan.planId, selected.itemId))
@@ -146,18 +159,8 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
     val entry = ImportEntryFields(common.toStructuredObject(), detail.entry.editableFields, detail.entry.editRef)
     val current = ImportItemDetail(selected.itemId, listOf(member), changes, selected.attentionReasons,
         emptyList(), emptyList(), entry)
-    val relation = detail.relation ?: return current
-    val peer = relation.peer
-    val peerFields = buildJsonObject {
-        put("account_id", peer.accountId)
-        put("amount", peer.amount)
-        put("currency", peer.currency)
-        put("occurred_at", peer.occurredAt)
-        put("counterparty", peer.counterparty)
-        put("note", peer.note)
-    }
-    val other = ImportMemberDetail(peer.rowRef, peer.transactionId, relation.action, peerFields.toStructuredObject(),
-        editableFields = emptyList(), allowedActions = emptyList(), rowRevision = null)
+    val relations = detail.relations
+    if (relations.isEmpty()) return current
     val projectedFields = buildJsonObject {
         put("account_id", detail.accountId)
         put("components", Json.encodeToJsonElement(detail.components))
@@ -169,10 +172,17 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
     }
     val selectedMember = member.copy(fields = projectedFields.toStructuredObject(),
         editableFields = emptyList(), allowedActions = emptyList())
-    val members = if (relation.isPrimary) listOf(selectedMember, other) else listOf(other, selectedMember)
-    val option = ImportPairOption(relation.suggestionId, relation.kind, relation.action, candidateId = null,
-        candidates = emptyList(), members = members.map { ImportMemberRef(it.rowRef, it.transactionId) },
-        allowedActions = emptyList(), code = null)
+    val others = relations.map { it.peer.summary(it.action) }
+    val options = relations.zip(others) { relation, other ->
+        val pair = if (relation.isPrimary) listOf(selectedMember, other) else listOf(other, selectedMember)
+        ImportPairOption(relation.suggestionId, relation.kind, relation.action, candidateId = null,
+            candidates = emptyList(), members = pair.map { ImportMemberRef(it.rowRef, it.transactionId) },
+            allowedActions = emptyList(), code = null)
+    }
+    val members = if (relations.first().isPrimary) listOf(selectedMember) + others else others + selectedMember
+    val linked = current.copy(relationChoices = options, relationMembers = members)
+    val relation = relations.singleOrNull() ?: return linked
+    val peer = relation.peer
     val sources = peer.foldedSource?.let { source ->
         val original = buildJsonObject {
             put("account_id", peer.accountId)
@@ -183,9 +193,14 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
             put("note", source.sourceNote)
             put("source_payload", source.sourcePayload)
         }
-        listOf(member, other.copy(fields = original.toStructuredObject()))
+        listOf(member, others.single().copy(fields = original.toStructuredObject()))
     } ?: current.members
-    return current.copy(members = sources, relationChoices = listOf(option), relationMembers = members)
+    val result = linked.copy(members = sources)
+    val saved = relation.mergedRefund ?: return result
+    val existing = listOf(saved.expense.summary("merge"), saved.refund.summary("merge"))
+    val effect = ImportPairEffect(saved.relationId, relation.kind, "merge",
+        existing.map { ImportMemberRef(it.rowRef, it.transactionId) }, null)
+    return result.copy(relationEffects = listOf(effect), relationMembers = members + existing)
 }
 
 internal fun OnlineImportContextDto.toOnlineImportContext(names: Map<String,String>): ImportContext {

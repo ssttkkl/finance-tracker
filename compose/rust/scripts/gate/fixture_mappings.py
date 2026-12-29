@@ -67,6 +67,7 @@ def relation_issues(relations, by_id):
         return datetime.fromisoformat(norm_time(row["occurred_at"]).replace("Z", "+00:00"))
 
     issues = []
+    refunded = Counter()
     for relation in relations:
         primary = by_id.get(relation.get("primary_transaction_id"))
         secondary = by_id.get(relation.get("secondary_transaction_id"))
@@ -89,8 +90,21 @@ def relation_issues(relations, by_id):
                 issues.append("原路退回的角色、状态、币种或时间不符")
         elif primary["counterparty"].strip().lower() != secondary["counterparty"].strip().lower():
             issues.append("关系 %s 对方不一致" % relation.get("id"))
-        if abs(Decimal(str(primary["amount"]))) != abs(Decimal(str(secondary["amount"]))):
+        debit = Decimal(str(primary["amount"]))
+        credit = Decimal(str(secondary["amount"]))
+        if relation["kind"] == "refund_offset" and "transfer_reversal" not in (primary["record_type"], secondary["record_type"]):
+            if (primary["account_id"] != secondary["account_id"] or primary["currency"] != secondary["currency"]
+                    or not timedelta() <= instant(secondary) - instant(primary) <= timedelta(days=30)
+                    or (relation["primary_role"], relation["secondary_role"]) != ("expense", "refund")
+                    or not debit < 0 < credit or Decimal(str(relation["applied_amount"] or 0)) != credit):
+                issues.append("退款端点或抵扣金额不符")
+            if credit < -debit and relation["state"] != "draft":
+                issues.append("部分退款未经确认即抵扣")
+            refunded[relation["primary_transaction_id"]] += credit
+            if refunded[relation["primary_transaction_id"]] > -debit:
+                issues.append("同一消费退款合计超额")
+        elif abs(debit) != abs(credit):
             issues.append("关系 %s 金额不等" % relation.get("id"))
-        if (Decimal(str(primary["amount"])) < 0) == (Decimal(str(secondary["amount"])) < 0):
+        if (debit < 0) == (credit < 0):
             issues.append("关系 %s 符号未反向" % relation.get("id"))
     return issues

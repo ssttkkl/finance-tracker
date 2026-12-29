@@ -161,11 +161,19 @@ pub(super) fn preview_time(time: LedgerTime) -> String {
     format!("{}+00:00", time.sqlite_text())
 }
 
-// 已全额抵扣的两端保留来源行，不再各自计入对应月份。
+// 同批支付只累计代表项。对侧已在账本时，补充来源不增加支出。
 fn eligible(entry: &Entry, planned: &super::PlannedRow) -> bool {
     !planned.assigned.draft
         && planned.update.is_none()
-        && entry.plan.relations.offset(planned.index).is_none()
+        && entry
+            .plan
+            .relations
+            .accepted(planned.index)
+            .is_none_or(|pair| {
+                pair.kind == "payment_mirror"
+                    && pair.primary.transaction < 0
+                    && pair.secondary.transaction < 0
+            })
 }
 
 fn row(
@@ -214,12 +222,16 @@ fn row(
         net_amount: entry
             .plan
             .relations
-            .offset(planned.index)
+            .accepted(planned.index)
             .filter(|_| planned.update.is_none())
             .map(|pair| {
                 pair.projection()?
                     .amount
-                    .filter(Amount::is_zero)
+                    .filter(|amount| match pair.kind.as_str() {
+                        "payment_mirror" => amount.negative(),
+                        "refund_offset" => amount.is_zero(),
+                        _ => false,
+                    })
                     .ok_or_else(changed)
             })
             .transpose()?
@@ -455,11 +467,11 @@ pub(crate) async fn online_plan_detail(
             })
             .clone(),
     };
-    let relation =
+    let relations =
         super::pairing::detail(&state, &access, &entry, &input.session_id, planned).await?;
     access.recheck_editability(&state, writable).await?;
     Ok(Json(OnlinePlanDetail {
-        relation,
+        relations,
         changes: planned
             .update
             .as_ref()

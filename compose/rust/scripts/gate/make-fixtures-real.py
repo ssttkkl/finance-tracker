@@ -2,8 +2,7 @@
 """把脱敏后的真实账单切片装进门禁：身份字段改写、金额/日期/对方语义保持原值。
 
 脱敏口径（按用户要求）：只处理**身份相关**内容——账户标识、卡号、邮箱、订单号、对方假名；
-`交易对方`、`备注`、`金额`、`日期` 的取值保持不变，所以关系配对（同一对方 + 等额 + 反向 +
-时间窗）仍按真实语义触发。
+保留金额、日期、备注与订单间的引用关系，以便独立验证整笔退回、部分退款及转账建议。
 
 来源：`compose/client-operations/src/jvmTest/resources/cash-import-slice/`
 （已做过身份匿名化的真实切片）。本脚本做三件事：
@@ -420,8 +419,42 @@ def wechat_returns(entries):
             yield debit, credit
 
 
+def order_refund_groups(entries):
+    """该语料各平台仅一个来源账户，按原始订单列独立判断部分退款。"""
+    from collections import defaultdict
+    payments = defaultdict(list)
+    refunds = []
+    for row in entries:
+        source = row["source"]
+        if source not in ("wechat", "alipay"):
+            continue
+        if row["role"] == "expense" and row["amount"] < 0:
+            number = row["merchant_order"] if source == "wechat" else row["order"]
+            if number not in ("", "/", "-"):
+                payments[source, number].append(row)
+        if row["role"] == "refund" and row["amount"] > 0:
+            refunds.append(row)
+
+    groups = defaultdict(list)
+    for credit in refunds:
+        source = credit["source"]
+        transaction = credit["order"]
+        if source == "wechat":
+            references = {credit["merchant_order"], transaction}
+        else:
+            references = {transaction[:i] for i, char in enumerate(transaction)
+                          if char in "_*" and 0 < i < len(transaction) - 1}
+        original = [debit for number in references for debit in payments.get((source, number), ())
+                    if debit.get("currency", "CNY") == credit.get("currency", "CNY")
+                    and timedelta() <= credit["local"] - debit["local"] <= timedelta(days=30)]
+        if len(original) == 1:
+            debit, = original
+            groups[source, debit["order"]].append((debit, credit))
+    return groups.values()
+
+
 def relation_expectations(batches):
-    """按上传顺序选取时间最近的可用对侧。测试账本每个渠道对应一个账户。"""
+    """测试账本每个渠道对应一个账户。先保留同单部分退款，再按类型和时间窗检查其余关联。"""
     from collections import defaultdict
     buckets = defaultdict(list)
     paired = set()
@@ -440,16 +473,43 @@ def relation_expectations(batches):
         party, amount = group(entry)
         return (None if entry["role"] == "transfer" else party, amount, entry.get("currency", "CNY"))
 
+    unique_orders = {}
+    for batch in batches:
+        for row in batch:
+            if row["source"] in ("alipay", "wechat"):
+                unique_orders.setdefault((row["source"], row["order"], identity(row)), row)
+    excluded = set()
+    partials = []
+    for matches in order_refund_groups(unique_orders.values()):
+        total = -matches[0][0]["amount"]
+        if sum(credit["amount"] for _, credit in matches) > total:
+            excluded.update(identity(row) for match in matches for row in match)
+        else:
+            partials.extend((debit, credit) for debit, credit in matches if credit["amount"] < total)
+
+    for debit, credit in partials:
+        party = group(debit)[0]
+        delay = credit["local"] - debit["local"]
+        amount = credit["amount"]
+        pair = dict(counterparty=party, amount=canonical(amount),
+                    gap_days=delay.days + int(bool(delay.seconds or delay.microseconds)), expected_kind="refund_offset",
+                    negative_at=utc_of(debit["local"]), positive_at=utc_of(credit["local"]))
+        pairs.append(pair)
+        candidates[group(credit), debit["local"], credit["local"]] = pair
+        paired.update((identity(debit), identity(credit)))
+
     for batch in batches:
         transfers = {}
         for entry in batch:
+            if identity(entry) in excluded:
+                continue
             if entry["role"] == "reversal":
                 reversals.setdefault(entry["order"], entry)
             elif entry["role"] and entry["amount"] and identity(entry) not in seen:
                 seen.add(identity(entry))
                 buckets[bucket(entry)].append(entry)
         for entry in batch:
-            if not entry["role"] or entry["role"] == "reversal" or not entry["amount"]:
+            if not entry["role"] or entry["role"] == "reversal" or not entry["amount"] or identity(entry) in excluded:
                 continue
             party, amount = group(entry)
             possible = []
@@ -471,7 +531,7 @@ def relation_expectations(batches):
                 pair = dict(counterparty=party, amount=canonical(amount),
                             gap_days=delay.days + int(bool(delay.seconds or delay.microseconds)), expected_kind=kind,
                             negative_at=utc_of(debit["local"]), positive_at=utc_of(credit["local"]))
-                candidates[party, amount, debit["local"], credit["local"]] = pair
+                candidates[group(debit), debit["local"], credit["local"]] = pair
                 if kind == "transfer_pair":
                     same_name = bool(party) and party == group(credit)[0]
                     transfers[identity(debit), identity(credit)] = (delay, not same_name, pair)
@@ -492,13 +552,13 @@ def relation_expectations(batches):
                     gap_days=delay.days + int(bool(delay.seconds or delay.microseconds)), expected_kind="refund_offset",
                     negative_at=utc_of(debit["local"]), positive_at=utc_of(credit["local"]))
         pairs.append(pair)
-        candidates[party, amount, debit["local"], credit["local"]] = pair
+        candidates[group(debit), debit["local"], credit["local"]] = pair
     # 按语料中对方与金额首次出现的顺序列出所有合格备选。
     order = {}
     for batch in batches:
         for entry in batch:
             order.setdefault(group(entry), len(order))
-    return pairs, sorted(candidates.values(), key=lambda pair: order[pair["counterparty"], Decimal(pair["amount"])])
+    return pairs, [candidates[key] for key in sorted(candidates, key=lambda key: order[key[0]])]
 
 
 def main():

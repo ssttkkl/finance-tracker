@@ -139,12 +139,20 @@ data class OnlinePlanPeerDto(
 )
 
 @Serializable
+data class OnlineMergedRefundDto(
+    @SerialName("relation_id") val relationId: String,
+    val expense: OnlinePlanPeerDto,
+    val refund: OnlinePlanPeerDto,
+)
+
+@Serializable
 data class OnlinePlanRelationDto(
     @SerialName("suggestion_id") val suggestionId: String,
     val kind: String,
     val action: String,
     @SerialName("is_primary") val isPrimary: Boolean,
     val peer: OnlinePlanPeerDto,
+    @SerialName("merged_refund") val mergedRefund: OnlineMergedRefundDto?,
 )
 
 @Serializable
@@ -163,7 +171,7 @@ data class OnlinePlanDetailDto(
     @SerialName("account_id") val accountId: String?,
     val components: List<OnlinePlanComponentDto>,
     val changes: List<OnlineSourceChangeDto>,
-    val relation: OnlinePlanRelationDto?,
+    val relations: List<OnlinePlanRelationDto>,
 )
 
 @Serializable

@@ -116,6 +116,41 @@ fn normalize_method(text: &str) -> Option<String> {
     }
 }
 
+/// 平台支付方式必须明确银行和卡尾号。用户选中的内部账户不能替代银行账单的本方身份。
+pub fn matches_payment_card(method: &str, source: &str, owner: &str) -> bool {
+    let Some(label) = normalize_method(method) else {
+        return false;
+    };
+    let Some((bank, tail)) = label
+        .strip_suffix(')')
+        .and_then(|label| label.rsplit_once('('))
+    else {
+        return false;
+    };
+    let Some(number) = card_number(owner) else {
+        return false;
+    };
+    if !number.ends_with(tail) {
+        return false;
+    }
+    let (name, credit) = if let Some(name) = bank.strip_suffix("信用卡") {
+        (name, Some(true))
+    } else if let Some(name) = bank
+        .strip_suffix("储蓄卡")
+        .or_else(|| bank.strip_suffix("借记卡"))
+    {
+        (name, Some(false))
+    } else {
+        (bank, None)
+    };
+    match source {
+        "ccb_debit" => matches!(name, "建设银行" | "建行") && credit != Some(true),
+        "icbc_debit" => matches!(name, "工商银行" | "工行") && credit != Some(true),
+        "icbc_credit" => matches!(name, "工商银行" | "工行") && credit != Some(false),
+        _ => false,
+    }
+}
+
 fn method_parts(row: &ParsedRow) -> FtResult<Vec<(String, Option<String>)>> {
     static MONEY: OnceLock<regex_lite::Regex> = OnceLock::new();
     let money = MONEY.get_or_init(|| {

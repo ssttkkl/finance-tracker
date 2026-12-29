@@ -10,6 +10,7 @@ import com.finance.tracker.business.contracts.OnlineProcessingPageDto
 import com.finance.tracker.business.contracts.OnlineProcessingRequestDto
 import com.finance.tracker.business.contracts.OnlinePlanSummaryDto
 import com.finance.tracker.business.contracts.OnlineSummaryRequestDto
+import com.finance.tracker.business.domain.CashAmount
 
 private fun invalid(): Nothing = throw ClientOperationFailure("protocol_error")
 
@@ -80,17 +81,27 @@ internal fun readOnlineSummary(input: OnlineSummaryRequestDto, response: ClientH
     return result
 }
 
+private fun debit(text: String): CashAmount {
+    if (!text.startsWith("-") || !moneyPattern.matches(text) || text.none { it in '1'..'9' }) invalid()
+    return CashAmount.parseOrNull(text) ?: invalid()
+}
+
 private fun checkPlanRow(item: OnlinePlanRowDto, status: String) {
     val missingType = item.anticipatedState == "draft" && "incomplete_record" in item.issueCodes &&
         item.recordType.isEmpty() && item.recordSubtype.isEmpty()
+    item.netAmount?.let { net ->
+        if (item.isUpdate || item.anticipatedState != "posted" || item.confirmationStatus != "confirmed") invalid()
+        if (net == "0") {
+            if (item.statisticsEligible) invalid()
+        } else if (item.recordType != "consumption" || debit(net) != debit(item.amount)) invalid()
+    }
     if (item.previewItemId.isBlank() || item.fileRef.isBlank() ||
         item.rowRef.isBlank() || item.amount.isBlank() || item.currency.isBlank() ||
         item.occurredAt.isBlank() || (item.recordType.isBlank() && !missingType) ||
         item.confirmationStatus !in setOf("confirmed","pending") ||
         status != "all" && item.confirmationStatus != status ||
         item.anticipatedState !in setOf("posted","draft") ||
-        (item.netAmount != null) != (!item.isUpdate && item.anticipatedState == "posted" && !item.statisticsEligible) ||
-        item.netAmount != null && (item.netAmount != "0" || item.confirmationStatus != "confirmed") ||
+        !item.isUpdate && item.anticipatedState == "posted" && !item.statisticsEligible && item.netAmount == null ||
         item.isUpdate && (item.anticipatedState != "posted" || item.statisticsEligible ||
             (item.confirmationStatus == "pending") != item.issueCodes.any { it == "source_update_pending" || it == "relation_pending" }) ||
         "relation_pending" in item.issueCodes && (item.anticipatedState != "posted" ||
@@ -104,14 +115,42 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
     val item = detail.item
     checkPlanRow(item, "all")
     val pending = "relation_pending" in item.issueCodes
-    if (item.netAmount != null && detail.relation?.action != "accept") invalid()
-    if (pending && detail.relation == null) invalid()
-    detail.relation?.let { relation ->
+    if (item.netAmount != null && detail.relations.singleOrNull()?.action != "accept") invalid()
+    val relations = detail.relations
+    if (pending && relations.isEmpty() || relations.distinctBy { it.suggestionId }.size != relations.size ||
+        relations.distinctBy { it.peer.rowRef to it.peer.transactionId }.size != relations.size) invalid()
+    relations.forEach { relation ->
         val peer = relation.peer
+        if (relations.size > 1 && (!relation.isPrimary || relation.kind != "refund_offset" ||
+            relation.action != "defer" || peer.accountId != detail.accountId || peer.currency != item.currency ||
+            item.amount?.startsWith("-") != true || peer.amount.startsWith("-"))) invalid()
+        if (relation.kind == "payment_mirror" && (item.recordType != "consumption" ||
+            peer.currency != item.currency || peer.accountId != detail.accountId || debit(item.amount) != debit(peer.amount))) invalid()
+        relation.mergedRefund?.let { saved ->
+            val existing = listOf(saved.expense, saved.refund)
+            if (relation.kind != "refund_offset" || relation.action != "accept" || saved.relationId.isBlank() ||
+                peer.accountId != detail.accountId || peer.currency != item.currency ||
+                saved.expense.transactionId == saved.refund.transactionId ||
+                existing.any { it.rowRef != null || it.transactionId.isNullOrBlank() || it.transactionId == peer.transactionId ||
+                    it.accountId != detail.accountId || it.currency != item.currency || it.occurredAt.isBlank() ||
+                    it.foldedSource != null }) invalid()
+            val expense = if (relation.isPrimary) item.amount else peer.amount
+            val refund = if (relation.isPrimary) peer.amount else item.amount
+            val expected = debit(expense)
+            if (debit("-$refund") != expected || debit(saved.expense.amount) != expected ||
+                debit("-${saved.refund.amount}") != expected) invalid()
+        }
         when (relation.action) {
             "defer" -> if (!pending) invalid()
-            "accept" -> if (pending || item.confirmationStatus != "confirmed" ||
-                item.anticipatedState != "posted" || item.statisticsEligible || relation.kind != "refund_offset") invalid()
+            "accept" -> {
+                if (pending || item.confirmationStatus != "confirmed" || item.anticipatedState != "posted") invalid()
+                when (relation.kind) {
+                    "refund_offset" -> if (item.statisticsEligible || !item.isUpdate && item.netAmount != "0") invalid()
+                    "payment_mirror" -> if (!item.isUpdate && item.netAmount?.startsWith("-") != true ||
+                        item.statisticsEligible != (peer.foldedSource != null)) invalid()
+                    else -> invalid()
+                }
+            }
             else -> invalid()
         }
         peer.foldedSource?.let { source ->
@@ -120,7 +159,7 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
                 source.sourcePayload.values.any { (it as? JsonPrimitive)?.isString != true }) invalid()
         }
         if (relation.suggestionId.isBlank() ||
-            relation.kind !in setOf("transfer_pair", "refund_offset") ||
+            relation.kind !in setOf("transfer_pair", "refund_offset", "payment_mirror") ||
             (peer.rowRef == null) == (peer.transactionId == null) ||
             peer.rowRef?.isBlank() == true || peer.rowRef == item.rowRef ||
             peer.transactionId?.isBlank() == true || peer.accountId.isBlank() ||

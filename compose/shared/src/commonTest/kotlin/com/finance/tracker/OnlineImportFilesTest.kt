@@ -922,6 +922,7 @@ class OnlineImportFilesTest {
             put("交易单号", kotlinx.serialization.json.JsonPrimitive("0002"))
         })
         val peer = OnlinePlanPeerDto("refund", null, "42", "3", "CNY", "2026-01-04T00:00:00Z", "店", "退款", source)
+        var merged: OnlineMergedRefundDto? = null
         val client = api { request ->
             when (request.url.encodedPath.substringAfterLast('/')) {
                 "summary" -> respond(wire.encodeToString(combined))
@@ -932,7 +933,7 @@ class OnlineImportFilesTest {
                     kotlinx.serialization.json.buildJsonObject {
                         put("交易单号", kotlinx.serialization.json.JsonPrimitive("0001"))
                     }, "42", listOf(OnlinePlanComponentDto("src", "零钱", "42", "-3", "CNY", 0)), emptyList(),
-                    OnlinePlanRelationDto("pair", "refund_offset", "accept", true, peer))))
+                    listOf(OnlinePlanRelationDto("pair", "refund_offset", "accept", true, peer, merged)))))
                 else -> error("unexpected request")
             }
         }
@@ -944,6 +945,14 @@ class OnlineImportFilesTest {
             assertEquals("-3", item.display.amount)
             val detail = client.onlineImportDetail(plan, item)
             assertEquals(StructuredText("原始退款"), detail.members.last().fields.fields["note"])
+            assertTrue(detail.relationEffects.isEmpty())
+            val saved = peer.copy(rowRef = null, transactionId = "73", foldedSource = null)
+            merged = OnlineMergedRefundDto("99", saved.copy(transactionId = "72", amount = "-3"), saved)
+            val joint = client.onlineImportDetail(plan, item)
+            assertEquals(2, joint.members.size)
+            assertEquals(4, joint.relationMembers.size)
+            assertEquals(listOf("72", "73"), joint.relationEffects.single().members.map { it.transactionId })
+            assertEquals("merge", joint.relationEffects.single().effect)
             assertEquals(StructuredText("退款"), detail.relationMembers.last().fields.fields["note"])
         } finally { client.close() }
     }
@@ -962,7 +971,10 @@ class OnlineImportFilesTest {
                     kotlinx.serialization.json.buildJsonObject {
                         put("交易单号", kotlinx.serialization.json.JsonPrimitive("0001"))
                     }, "42", listOf(OnlinePlanComponentDto("src", "零钱", "42", "-3", "CNY", 0)), emptyList(),
-                    OnlinePlanRelationDto("pair", "refund_offset", "defer", true, peer))))
+                    listOf(
+                        OnlinePlanRelationDto("pair", "refund_offset", "defer", true, peer.copy(amount = "1"), null),
+                        OnlinePlanRelationDto("pair2", "refund_offset", "defer", true,
+                            peer.copy(amount = "2", transactionId = "9007199254740994"), null)))))
                 else -> error("unexpected request")
             }
         }
@@ -971,8 +983,8 @@ class OnlineImportFilesTest {
             assertEquals(1L, plan.summary["create_posted"])
             assertEquals(0L, plan.summary["save_draft"])
             val detail = client.onlineImportDetail(plan, plan.items.single())
-            assertEquals("defer", detail.relationChoices.single().action)
-            assertEquals(listOf(null, peer.transactionId), detail.relationMembers.map { it.transactionId })
+            assertEquals(listOf("defer", "defer"), detail.relationChoices.map { it.action })
+            assertEquals(listOf(null, peer.transactionId, "9007199254740994"), detail.relationMembers.map { it.transactionId })
             assertEquals(StructuredText("源备注"), detail.members.single().fields.fields["note"])
             assertEquals(StructuredText("餐费"), detail.relationMembers.first().fields.fields["note"])
         } finally { client.close() }
@@ -992,7 +1004,7 @@ class OnlineImportFilesTest {
                     kotlinx.serialization.json.buildJsonObject {
                         put("交易单号",kotlinx.serialization.json.JsonPrimitive("00001"))
                     },null,listOf(OnlinePlanComponentDto("src","零钱",null,null,"CNY",0),
-                        OnlinePlanComponentDto("src2","银行卡","13","-1.05","CNY",1)),emptyList(),null)))
+                        OnlinePlanComponentDto("src2","银行卡","13","-1.05","CNY",1)),emptyList(),emptyList())))
                 else -> error("unexpected request")
             }
         }

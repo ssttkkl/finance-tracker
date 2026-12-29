@@ -89,3 +89,29 @@ fn bank_identity_comes_from_funding_scope() {
     assert_eq!(invalid.len(), 1);
     assert_eq!(invalid["source_display_name"], "工商银行信用卡");
 }
+
+#[test]
+fn conflicting_payment_references_are_detected_before_column_normalization() {
+    for (source, cells) in [
+        (
+            "icbc_credit",
+            serde_json::json!({"商户单号":"A","商户 单号":"B"}),
+        ),
+        (
+            "wechat",
+            serde_json::json!({"商户单号":"A","商家订单号":"B"}),
+        ),
+        (
+            "alipay",
+            serde_json::json!({"交易订单号":"A","交易单号":"B"}),
+        ),
+    ] {
+        let fields = serde_json::from_value(cells).unwrap();
+        let meta = explain(source, &fields, None, &Fields::new());
+        assert_eq!(
+            meta.get("payment_id_conflict"),
+            Some(&Value::Bool(true)),
+            "{source}"
+        );
+    }
+}

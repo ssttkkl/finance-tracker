@@ -862,6 +862,7 @@
     <string name="cash_import_draft_incomplete_fallback">收支信息尚未补齐</string>
     <string name="cash_import_complete_details">补齐信息</string>
     <string name="cash_import_excluded_statistics">这笔收支不计入收入或支出汇总</string>
+    <string name="cash_import_merge_saved_refund">将与账本中的这笔消费和退款合并</string>
     <string name="cash_import_pair_proposed">预计建立关联，导入后生效</string>
     <string name="cash_import_pair_unmerged">尚未合并，关系待确认</string>
     <string name="cash_import_existing_relations">已有关系</string>

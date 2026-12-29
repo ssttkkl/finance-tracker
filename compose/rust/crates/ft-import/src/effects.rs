@@ -101,9 +101,10 @@ pub fn stored(original: &Fields) -> Metadata {
     let mut metadata = Metadata::new();
     for (k, v) in original {
         let value = match k.as_str() {
-            "_is_refund" | "_is_reversal" | "_icbc_refund_merchant_trusted" => {
-                serde_json::from_str::<bool>(v.get()).ok().map(Value::Bool)
-            }
+            "_is_refund"
+            | "_is_reversal"
+            | "_icbc_refund_merchant_trusted"
+            | "payment_id_conflict" => serde_json::from_str::<bool>(v.get()).ok().map(Value::Bool),
             "txn_type" | "txn_id" | "merchant_order_id" | "platform_status" | "status"
             | "_wechat_direction" | "_alipay_direction" | "direction" | "summary"
             | "refund_signal" | "_refund_signal" | "_ccb_refund_signal" | "_raw_cp"
@@ -198,12 +199,47 @@ pub fn initial(
     serde_json::value::to_raw_value(&metadata).map_err(|_| invalid())
 }
 
+// 在折叠同名列前比较原始凭证。平台原订单仍只采用各自的标准列。
+fn payment_references(source: &str, fields: &Fields, metadata: &mut Metadata) {
+    let mut references = BTreeMap::new();
+    for (name, raw) in fields {
+        let column: String = name.chars().filter(|c| !space(*c)).collect();
+        let key = match column.as_str() {
+            "交易单号" | "交易订单号" => "txn_id",
+            "商户单号" | "商家订单号" => "merchant_order_id",
+            _ => continue,
+        };
+        let Ok(value) = serde_json::from_str::<String>(raw.get()) else {
+            continue;
+        };
+        let Some(id) = crate::identity::valid_provider_id(&value) else {
+            continue;
+        };
+        if references
+            .insert(key, id.to_owned())
+            .is_some_and(|other| other != id)
+        {
+            metadata.insert("payment_id_conflict".into(), Value::Bool(true));
+            return;
+        }
+    }
+    if matches!(
+        source,
+        "ccb_debit" | "icbc_credit" | "icbc_debit" | "icbc_asia"
+    ) {
+        for (key, id) in references {
+            put(metadata, key, &id);
+        }
+    }
+}
+
 fn explain_with_identity(
     source: &str,
     fields: &Fields,
     amount: Option<&Amount>,
     mut metadata: Metadata,
 ) -> Metadata {
+    payment_references(source, fields, &mut metadata);
     let fields = cells(source, fields);
     let positive = amount.is_some_and(|a| a > &Amount::default());
     match source {

@@ -17,9 +17,10 @@ class ImportTaskResultTest {
 
     @Test fun missingOrMismatchedCandidateMembersCannotBeAccepted() {
         val member = ImportMemberDetail("row", null, "create_posted", StructuredObject(emptyMap()), emptyList(), emptyList(), null)
-        assertNull(importRelationMembers(emptyList(), listOf(member)))
-        assertNull(importRelationMembers(listOf(ImportMemberRef("row", null), ImportMemberRef(null, "stored")), listOf(member)))
-        assertNull(importRelationMembers(listOf(ImportMemberRef(null, null)), listOf(member)))
-        assertEquals(listOf(member), importRelationMembers(listOf(ImportMemberRef("row", null)), listOf(member)))
+        val members = mapOf(ImportMemberRef("row", null) to member)
+        assertNull(importRelationMembers(emptyList(), members))
+        assertNull(importRelationMembers(listOf(ImportMemberRef("row", null), ImportMemberRef(null, "stored")), members))
+        assertNull(importRelationMembers(listOf(ImportMemberRef(null, null)), members))
+        assertEquals(listOf(member), importRelationMembers(listOf(ImportMemberRef("row", null)), members))
     }
 }

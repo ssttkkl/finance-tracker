@@ -8,6 +8,26 @@
 - [x] 6. 2026-12-29 13:09 CST，HEAD 和比较基线 7d02c69ee。compose/qa/web 下 node --test tests/compose-startup*.node-test.mjs 10 项通过，隔离副本含账单在途改动，:webApp:wasmJsBrowserDistribution 通过。解压本机包后 Chromium 1440×1100 在 http://127.0.0.1:29888/ 首次打开、注册、创建工作区并导入，字体返回 200，无 HTTP 错误，控制台仅有既有 Wasm 内存访问弃用提示。未改存储，双库不适用。
 - [x] 7. 资源链接修复，不改变已确认的字体、产品规则、功能地图、词表、配置或 CLI。回退只需还原静态入口和测试。
 
+## 一笔消费的多条退款建议
+
+- [x] 1–3. B 类。Web、Android、iOS 的详情读取和展示都受影响。复用关联建议列表，验证单笔、多个建议、成员重复和金额。沿用现有设计。
+- [x] 4. 详情读取多条建议，复用列表和成员摘要，校验重复 ID、引用和允许的操作。
+- [x] 5–6. 独立审查、三端验证和浏览器截图见[服务端](../rust-server-migration/tasks.md#同一订单的多笔部分退款)。
+- [x] 7. 用户确认保留两条退款建议及结果页的待关联收支笔数。客户端、服务端和暂存版本一起回退。
+
+## 合并已入账的全额退款
+
+- [x] 1–3. B 类。先在银行消费及退款已入账的场景复现详情缺少合并对象。Web、Android 和 iOS 共享在线详情与关联流水展示，不做本地匹配。
+- [x] 4. 先复现合并对象缺失和两条银行流水使用相同收支备注。服务端按流水返回摘要，三端共用关联流水区和原文区。已补账户、币种、金额、重复标识和错误动作回归。
+- [x] 5. 独立工程、契约和 UI 复用复核。修正详情未传合并影响和本次退款对侧账户、币种漏校验，失败用例转绿，复审无阻断。Hallmark、独立设计及四个语言资源的用词检查通过。沿用关联摘要及原有间距，无新增控件。
+- [x] 6. 2026-12-22 16:33 CST，HEAD 与基线 68c2af010 加同笔支付及合并预览两步。隔离副本 python3 rust/scripts/gen-identity.py --check、Gradle :shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDistribution、:shared:testAndroidHostTest 非投资 909 项、三个模块 JVM 56 项、:shared:compileKotlinIosArm64 与 :shared:iosSimulatorArm64Test 872 项通过。iOS 沿用本地同版 SQLCipher 和 18.3 运行时，未做设备交互。Chromium 1440×1100 在 http://127.0.0.1:29888 登录、先从 CLI 接受银行退款，再上传微信消费和退款、选择账户、打开预览详情、确认并查看结果。twin-browser.H3Qzgh 与 Rqrddy 的 list、selected、saved 一致，净额 0，四条流水分别显示备注，收据无待确认。另测两份消费均选同一账户，mirror-browser.5BFHj4 与 Wnf8vo 实图一致。仅 Wasm 弃用提示，无请求失败。后端见[双库验证](../rust-server-migration/tasks.md#跨渠道的两组全额退款)。
+- [x] 7. 已同步功能地图和契约。用户确认保留双渠道全额退款的合并展示。回退随服务端一起执行。
+
+## 同笔支付预览
+
+- [x] 1–3. B 类。已确认同笔支付的两条新增流水预览合为一项，未经确认分开显示。补共享读取和真实浏览器回归。
+- [x] 4–7. 用户确认同笔消费只计一次。实施、审查、验证和收尾见[服务端](../rust-server-migration/tasks.md#同笔支付在平台与银行重复出现)。
+
 ## 全额抵扣预览按收支展示
 
 - [x] 1–3. 思考、计划与拆分。B 类。按收支账本主规格修复已抵扣预览仍分两项的问题，保持双方金额、收据、CLI 和写入不变。先用跨月退款和原路退回复现，再检查分页、计数、跨批和待确认两种显示。
