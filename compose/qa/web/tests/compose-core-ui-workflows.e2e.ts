@@ -509,6 +509,10 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
   });
   expect(child.ok()).toBe(true);
   const breakfast = await child.json();
+  const openCategories = async () => {
+    await expect(page.locator(`[id="cash-category.more.${breakfast.id}"]`)).toBeAttached();
+    await click(page, "management.directory.item.categories");
+  };
   revision = breakfast.revision;
   const fullDownloads: string[] = [];
   page.on("request", request => {
@@ -517,7 +521,7 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
   });
   await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
   await page.goto(`/w/${workspace}/workspace-management`);
-  await click(page, "management.directory.item.categories");
+  await openCategories();
   await click(page, `cash-category.edit.${ids[0]}`);
   await typeIntoComposeInput(page, '[id="cash-category.name"]', '吃饭', { replace: true });
   await page.route("**/api/v1/cash-ledger/catalog", route => route.abort("failed"), { times: 1 });
@@ -539,7 +543,7 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
   await page.screenshot({ path: info.outputPath("category-reloaded.png") });
   if (!(await byId(page, `cash-category.more.${ids[2]}`).isVisible())) {
     await page.reload();
-    await click(page, "management.directory.item.categories");
+    await openCategories();
   }
   await click(page, `cash-category.more.${ids[2]}`);
   await click(page, `cash-category.order.${ids[2]}`);
@@ -556,7 +560,7 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
   expect(fullDownloads).toEqual([]);
   await page.screenshot({ path: info.outputPath("category-new-order.png") });
   await page.reload();
-  await click(page, "management.directory.item.categories");
+  await openCategories();
   const more = await stableComposeBounds(page, byId(page, `cash-category.more.${breakfast.id}`));
   const openBreakfastMenu = () => page.mouse.click(more.x + more.width / 2, more.y + more.height / 2);
   await openBreakfastMenu();
