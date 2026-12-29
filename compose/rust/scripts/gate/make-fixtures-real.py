@@ -184,10 +184,13 @@ def write_icbc(table, path):
     book = openpyxl.Workbook()
     sheet = book.active
     sheet.title = "交易明细"
+    if table.source == "icbc_debit":
+        sheet.append(["卡号", "990000******0000"])
     sheet.append(table.header)
     for row in table.rows:
         sheet.append(list(row))
     book.save(path)
+    book.close()
 
 
 def entries_icbc(table):

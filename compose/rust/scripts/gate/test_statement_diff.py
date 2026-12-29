@@ -11,6 +11,22 @@ gate = runpy.run_path(str(Path(__file__).with_name("real-vs-desensitized.py")))
 
 
 class StatementDiffTest(unittest.TestCase):
+    def test_debit_fixture_includes_a_synthetic_card_header(self):
+        from tempfile import TemporaryDirectory
+        import openpyxl
+        generator = runpy.run_path(str(Path(__file__).with_name("make-fixtures-real.py")))
+        table = generator["Table"]("sample.xlsx", "icbc_debit", ["序号", "币种"], [[1, "人民币"]], 0)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / table.filename
+            generator["write_icbc"](table, path)
+            workbook = openpyxl.load_workbook(path, read_only=True)
+            try:
+                header, *body = workbook.active.values
+            finally:
+                workbook.close()
+        self.assertEqual(header, ("卡号", "990000******0000"))
+        self.assertEqual(body, [tuple(table.header), tuple(table.rows[0])])
+
     def test_refund_keeps_only_masked_order_evidence(self):
         generator = runpy.run_path(str(Path(__file__).with_name("make-fixtures-full.py")))
         mapping = generator["Bijection"](set())

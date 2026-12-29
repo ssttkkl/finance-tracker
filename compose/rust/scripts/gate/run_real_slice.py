@@ -83,6 +83,20 @@ def identity(row):
             str(row.get("counterparty") or ""), str(row.get("note") or ""), row["currency"])
 
 
+def check_missing_debit_card():
+    import openpyxl
+    path = os.path.join(WORK, "missing-card.xlsx")
+    book = openpyxl.Workbook()
+    book.active.append(["交易日期", "账号", "储种", "序号", "币种", "钞汇", "摘要", "地区",
+                        "收入/支出金额", "余额", "对方户名", "对方账号", "渠道"])
+    book.active.append(["2026-01-02", "测试账号", "活期", "1", "人民币", "钞", "消费", "测试",
+                        "-10", "90", "商户", "测试对方", "网银"])
+    book.save(path)
+    book.close()
+    rejected = cli("import", "prepare", path, expect_ok=False)
+    check("缺少工行文件卡号", rejected.returncode != 0 and "import_source_account_invalid" in rejected.stderr)
+
+
 def main():
     oracle = json.load(open(os.path.join(FIXTURES, "expected.json"), encoding="utf-8"))
 
@@ -97,6 +111,7 @@ def main():
                            *(arg for code in currencies for arg in ("--currency", code)))
         accounts[source] = created.get("account_id") or created["id"]
 
+    check_missing_debit_card()
     imported = {}
     for document in oracle["documents"]:
         path = os.path.join(FIXTURES, document["file"])
@@ -105,17 +120,6 @@ def main():
             # 与 xlsx 孪生文件重叠，重复导入只会污染「按来源行数」的断言。PDF 抽取由
             # `scripts/gate/full-bills-gate.sh` 用 5 份真实工行 PDF（含 AES/RC4 密码）覆盖。
             continue
-        if document["source"] == "icbc_debit" and os.path.basename(path) in ("icbc-debit-01.xlsx", "icbc-debit-02.xlsx") and os.path.samefile(FIXTURES, os.path.join(HERE, "fixtures-real")):
-            # 历史脱敏表只保留交易区。先验证拒绝，再补合成文件头验证原流水。
-            import openpyxl
-            rejected = cli("import", "prepare", path, expect_ok=False)
-            check("缺少工行文件卡号", rejected.returncode != 0 and "import_source_account_invalid" in rejected.stderr)
-            book = openpyxl.load_workbook(path)
-            book.active.insert_rows(1)
-            book.active["A1"], book.active["B1"] = "卡号", "622202******0000"
-            path = os.path.join(WORK, os.path.basename(path))
-            book.save(path)
-            book.close()
         payload = cli_json("import", "run", *mapped_inputs(cli_json, path, accounts[document["source"]]),
                            "--idempotency-key", "slice-" + document["file"])
         check("%s 导入无错误" % document["file"], "error" not in json.dumps(payload)[:60],
