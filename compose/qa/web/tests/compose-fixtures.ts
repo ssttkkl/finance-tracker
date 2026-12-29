@@ -158,22 +158,8 @@ export async function typeIntoComposeInput(
   options: { replace?: boolean; masked?: boolean } = {},
 ): Promise<void> {
   const input = page.locator(`${selector}:visible`).last();
-  await expect(input).toBeVisible();
+  await clickStableComposeTarget(page, input);
   await settleComposeLayout(page);
-  let box = await input.boundingBox();
-  let stable = 0;
-  await expect.poll(async () => {
-    const next = await input.boundingBox();
-    const viewport = page.viewportSize();
-    const visible = next && viewport && next.width > 0 && next.height > 0
-      && next.x >= 0 && next.y >= 0 && next.x + next.width <= viewport.width + 1 && next.y + next.height <= viewport.height + 1;
-    const unchanged = next && box && (["x", "y", "width", "height"] as const).every(key => Math.abs(next[key] - box![key]) <= 1);
-    stable = visible && unchanged ? stable + 1 : 0;
-    box = next;
-    return stable >= 3;
-  }, { intervals: [100] }).toBe(true);
-  if (!box) throw new Error(`Missing Compose input bounds: ${selector}`);
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   const backing = () => page.evaluate(() => {
     let active = document.activeElement;
     while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
@@ -186,9 +172,14 @@ export async function typeIntoComposeInput(
   if (!initial) throw new Error(`Compose input lost focus before typing: ${selector}`);
   const expectedValue = options.replace ? value : initial.value.slice(0, initial.start ?? initial.value.length)
     + value + initial.value.slice(initial.end ?? initial.value.length);
-  if (options.replace) {
+  if (options.replace && initial.value.length) {
     await page.keyboard.press("ControlOrMeta+A");
+    await expect.poll(async () => {
+      const current = await backing();
+      return current && current.start === 0 && current.end === initial.value.length;
+    }, { message: `等待全选输入内容 ${selector}` }).toBe(true);
     await page.keyboard.press("Backspace");
+    await expect.poll(async () => (await backing())?.value.length).toBe(0);
   }
   if (value) await page.keyboard.insertText(value);
   const nativeValue = await backing();
