@@ -89,7 +89,7 @@ Rust 通过表头或工行 PDF 首页识别账单渠道。无法确定唯一渠�
 
 ## 跨端覆盖与待办
 
-10 项功能均有 Web、Android、iOS 共用的 Compose 入口。下表区分已记录的验证范围与仍待验收项；未单列的平台范围不推定通过。各模块正文集中保存代码、主规格与验证记录链接，历史结果不能替代当前缺口。
+11 项功能均有 Web、Android、iOS 共用的 Compose 入口。下表区分已记录的验证范围与仍待验收项；未单列的平台范围不推定通过。各模块正文集中保存代码、主规格与验证记录链接，历史结果不能替代当前缺口。
 
 | 功能 | 已记录的实现与验证范围 | 当前待办或边界 |
 |---|---|---|
@@ -102,6 +102,7 @@ Rust 通过表头或工行 PDF 首页识别账单渠道。无法确定唯一渠�
 | F-08 | Web E2E、Android 三布局主题 QA、iPad 11 估值／详情及 iPad 13 wide 深色布局有通过记录 | 既有结果仅覆盖所列范围；Rust 估值和行情模块尚未接入持仓接口，见 [F-08](investment/feature-map.md#f-08-投资持仓) |
 | F-09 | Web E2E、Android 详情／分页、iPad 11 详情／加载更多有通过记录 | 投资账户、流水列表和详情请求绑定原工作区。Rust 已接通账户和详情，分页列表待切换。见 [F-09](investment/feature-map.md#f-09-投资流水) |
 | F-10 | 成员列表返回前检查当前会话，成员权限、资料、删除和邀请绑定原工作区 ID，复制和改名使用 Snackbar，切换进度显示于目标工作区行；Web E2E 与 Android 管理 QA、iOS 改名／角色／邀请有记录 | 新 iPhone／iPad 管理布局及 iOS 删除流程待设备验收；见 [F-10](workspace/feature-map.md#f-10-管理) |
+| F-11 | [账本助手](cash-ledger/feature-map.md#f-11-账本助手)使用 v3 工具协议。三端共用对话和记账确认。Web 验证取消草稿、重新记账及刷新后只写一次 | 对话需要服务端配置模型。当前浏览器回归使用合成响应，未连接生产模型 |
 
 **共同缺口：** Compose Web `1.12.1` 关闭详情弹层后无障碍树不恢复；草稿保存及公共备注决策已补齐有限的 Web 控件状态导出，整体无障碍 QA 仍保留未通过状态，不升级 Compose。问题与历史浏览器证据见 [共享规则](shared/feature-map.md#web-已知缺陷与历史验证)。目前仍没有覆盖全部页面、平台、窗口尺寸与状态的完整矩阵。
 
@@ -137,4 +138,4 @@ Rust 通过表头或工行 PDF 首页识别账单渠道。无法确定唯一渠�
 
 后端和 CLI 使用 Rust，见[运行说明](../compose/README.md)和[服务端变更](../openspec/changes/rust-server-migration/tasks.md)。Compose Web、Android、iOS 通过[应用入口](../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)绑定当前会话。收支查询、记账、账户、分类与批量删除请求在线服务。现金账单由 Rust 解析、生成预览和确认，见[导入模块](import/feature-map.md)。
 
-现金导入从准备文件到确认都通过 Rust 服务处理，确认后等待结果，连接中断后查原操作。Web 启动不再预加载导入 Worker。关联、维护、投资和助手的覆盖及旧链路清理进度见[客户端变更](../openspec/changes/compose-online-client/tasks.md)。尚未完成三端整体验收。
+确认导入后等待结果，连接中断时查询原操作。Web 启动不再预加载导入 Worker。收支详情、关联、工作区和助手使用在线服务。客户端按会话保留操作恢复记录和本机对话。非投资验证范围及剩余事项见[客户端验收](../openspec/changes/compose-online-client/tasks.md#非投资范围验收)。投资迁移暂停。

@@ -1,5 +1,20 @@
 # Compose 在线迁移
 
+## 非投资范围验收
+
+本机试用包的产品代码为 e3da0b605。后续校验只改测试、构建输入和说明。下表按已提交的业务流程归集审查和修复，验证范围见本页各项及[Rust 验收](../rust-server-migration/tasks.md)。
+
+| 模块 | 审查和已验证的边界 |
+|---|---|
+| 身份、工作区 | 注册直接登录，重复邮箱提示登录。没有按邮箱自动授予管理员的路径。工作区请求检查原会话，邀请可切换账号继续，改名反馈保留。终端写入结果未知时提示刷新，不自动重发。 |
+| 账户与分类 | 校验账户类型、币种、目录版本及删除影响。父分类改名保留流水。终端拒绝与所选目标和笔数不符的成功响应。 |
+| 账单 | 在线准备来源及账户映射，按实际入账金额和币种解析。异常行只列入处理明细。预览过期重新生成，确认重试与断线查询返回原收据。 |
+| 收支、关联和汇总 | 服务端计算列表、时区边界及分币种汇总。检查记账、转账恢复和关联版本。普通转账只建议，符合唯一原订单及其他约束的退款可自动抵扣。多项付款预览沿用已提交展示。 |
+| 助手 | v3 对话和写入授权，取消草稿不写入，确认后复用原收据。未配置模型的本机包不提供对话。 |
+| 运行边界 | 已检查本机 Rust 服务、CLI、Web 及请求诊断。按用户决定，真实 R2 桶、生产代理和诊断接收端留到上线前。未执行生产迁移或部署。 |
+
+投资按用户决定暂停。原生验证限编译和单元测试，Web 仅覆盖代表流程和视口。Compose Web 关闭弹层后无障碍树恢复仍有[已知限制](../../../docs/shared/feature-map.md#web-已知缺陷与历史验证)。本次未引入新的产品规则。保留未提交的付款组成预览和投资工作，不将其计入试用包。整体变更保持在途。
+
 ## Web 表单替换输入测试
 
 - [x] 1–3. C 类。重复注册的 Chromium 追踪中，替换 257 个字符的密码时只删除了一个字符。输入工具点击后没有等待选区和清空同步。复用稳定点击，先检查替换过程，再验证真实输入与可访问文本。保留超限、不一致、重复注册和提交次数断言，产品代码不变。
@@ -306,7 +321,7 @@
 - [x] 按功能地图和 FinanceTrackerGraph 盘点主要流程，入口与缺口见 design.md。每项切换前仍需按场景验证。
 
 ## 2. 计划
-- [ ] 各流程切换前补齐业务 delta、界面验收与 Hallmark 预检，核对现有离线要求。
+- [x] 非投资在线流程按业务补齐 delta，界面预检及演示见各项。请求失败提示网络异常，不另做联网探测。
 
 - [x] 身份流程沿用现有页面和错误文案，生成四项身份操作，保留令牌清理和取消行为。无 UI 设计改动。
 
@@ -451,7 +466,7 @@
 - [x] 用共享 Ktor 模拟传输验证工作区头、精确金额、分页标识、过期失效、迟到响应和发送失败，再切换实际会话装配。
 - [x] 单条关联的采纳、拒绝和旧页失效已由双库验证，见 rust-server-migration。
 - [x] 非投资目录、账户和收支变更与账本版本同事务提交。分类写入走 publish_categories，账户保存返回新账本版本，账户改名使旧导入预览失效。
-- [ ] 建立跨端合同和失败测试矩阵，核对导入、收支、关联、投资及剩余调用方。
+- [x] 已提交的非投资流程按导入、收支、关联及管理入口验证共享合同与失败路径，见[范围表](#非投资范围验收)。投资单列。
 
 - [x] 身份合同测试先复现 token 解码失败、残缺响应替换令牌和错误凭据返回 422，再验证两端一致性。
 
@@ -749,7 +764,7 @@
 - [x] 收支金额和月度汇总独立 5a 复审通过。币种尾部 U+001C 导致同一币种拆分，复现后统一处理金额和币种的空白字符。独立 5b 未发现阻断，已补有日期草稿及缺金额回归。范围限领域计算和浏览 delta，未改变存储、CLI、HTTP 或三端界面。
 - [x] 身份接口独立 5a 与 5b 复审无剩余阻断。凭据类型错误返回安全的 400 invalid_credentials，缺省字段按空字符串验证。服务端路由、Rust 类型及客户端操作从同一源生成。Kotlin 要求响应包含用户 ID 与工作区列表。Web、Android、iOS 共用调用，无页面或视觉变更。
 - [x] 立项范围独立复核无阻断。身份接口已接入生成与构建检查，其他接口待切换。
-- [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
+- [x] 非投资已提交范围按各项完成适用的独立复核。暂缓的多项付款展示不计入本次验收。
 
 ## 6. 测试与 QA
 
@@ -797,7 +812,7 @@
 
 - [x] 2026-12-21 00:09 CST，HEAD 和基线 ba49afe56。隔离暂存 shared:testAndroidHostTest 会话、SQLite 和恢复 113 项通过，Web 生产构建通过。Chromium 390×844，http://127.0.0.1:29761 登录、创建工作区、新增 15.80 元、模拟提交成功后断连、重载后原键查询，收据相同，只发一次命令，无快照请求，只有注入的网络错误。三端共用恢复实现，iOS 标准构建因缺少 Xcode 26.2 目标失败，隔离副本直接链接相同 SQLCipher，shared:compileKotlinIosArm64 和 iosSimulatorArm64Test 1111 项通过。安装目标后按原配置重跑。不涉及服务端或设备交互。
 
-- [ ] da3ca061d 加本步，Android 主机全量 1237 项中 1233 通过，旧 Kotlin 投资列表、持仓、刷新和推送 4 项仍需真实响应文件或服务。列表候选实现单独验证，CLI 契约决定后再切换，持仓流程仍待接入。安装 Xcode iOS 26.2 目标后按项目原配置重跑共享 iOS 验证。
+- [ ] 投资范围的 Android 主机测试仍需额外响应和服务，恢复投资工作后再验。非投资主机测试见[双库响应验证](#android-主机测试读取本次-rust-响应)。
 
 - [x] 2026-12-18 03:40 CST，HEAD 与比较基线 da3ca061d 的隔离暂存。JVM 业务契约、领域和客户端操作测试、两个模块 iOS 编译和模拟器测试、shared:testAndroidHostTest 投资、会话和账户相关 306 项、webApp:wasmJsBrowserDistribution 通过。隔离目录依赖残缺，用 yarn install --offline --force --ignore-scripts --frozen-lockfile 恢复后重建。Chromium 1440×1050 在 http://127.0.0.1:29745 注册、刷新、建工作区，ft 创建证券账户并导入一笔，打开投资流水确认两个请求都携带原工作区，HTTP 200、无控制台错误。仅验证身份与请求，响应仍缺正式分页字段。标准 iOS 在 dumpXcodebuildArgs 缺 26.2 目标，临时副本直接链接同版 SQLCipher 4.20.0 后 shared:compileKotlinIosArm64 和 iosSimulatorArm64Test 1108 项通过，未做设备交互。两项变更严格校验及 diff 检查通过。
 
@@ -903,7 +918,7 @@
 - [x] 2026-12-17 04:25 CST，HEAD 与基线 5233cfbea。成员接口从 501、Ktor 不支持和无效结果误接受转绿。生成检查、cargo build/test、双库业务矩阵 131/118/89/116 和 cash-page.py 通过，1010 行成员读取 SQLite / PostgreSQL 18 最慢 34.05 / 30.33 ms。JVM 965+35+43、iOS 模拟器契约与操作 38、Android 主机相关 537、Wasm 编译通过。尚无页面切换，沿用共享 iOS 构建限制。
 - [x] 2026-12-17 04:21 CST，基线与 HEAD b901ae1b9。Compose Web 生产包用 Chromium 在 127.0.0.1:29743 运行 compose-live-demo.e2e.ts，390×844 注册、退出、登录、创建工作区、刷新、失败和重试通过，未请求全账本。29745 与 29749 独立 SQLite 实测 CLI 写入 28 元，筛选请求中断后显示“网络异常”和原流水，重试成功后更新。撤销测试令牌后 401 回登录，同一账号重新登录后重读目录和列表。删除测试成员后 403 回工作区选择。预期之外无已知网络错误，初始流程控制台无错误。1280×820 复查桌面表格。截图在本机临时目录 tmp.gEq7ci3vpJ 的 populated.png、retained.png、wide-online.png。三端复用现有控件，中文资源检索、设计复审与 Hallmark audit 范围内 0 critical · 0 major · 0 minor。已提供本机 29747 演示，待用户反馈。
 - [x] 本步 Gradle shared:compileKotlinWasmJs、shared:testAndroidHostTest 483 项、business-domain、business-contracts、client-operations 的 jvmTest（965、35、42 项）及后两模块 compileKotlinIosArm64、iosSimulatorArm64Test（35、3 项）均通过。生产包构建与单独 Wasm 编译同时写同一路径曾导致编译报文件不存在，分开复跑通过。OpenSpec 严格校验、变更链接及差异检查通过。
-- [ ] 标准 iOS 验证。Xcode 能列出 26.2 SDK，但缺少 iOS 26.2 构建目标，模拟器仅有 18.3 运行时。目标就绪后在 compose 执行 ./gradlew :shared:compileKotlinIosArm64 :shared:iosSimulatorArm64Test。临时直连同版 SQLCipher 的编译与单测另列，未计为标准构建通过。
+- [x] 标准 iOS 验证。2026-12-29 按原 SQLCipher 配置完成编译与共享测试，见[三端验证记录](#android-主机测试读取本次-rust-响应)。
 - [x] 2026-12-17，HEAD 与比较基线 b901ae1b9。会话恢复、精确版本、拒绝访问、迟到响应、等值会话和管理页拒绝回归先失败后通过。cargo test --workspace --locked 74 项、build、ft-core clippy（沿用 time.rs 例外）、生成器三项 --check、SQLite run-all.sh、PostgreSQL 18 独立测试库 corpus、fault、cli、legacy（131、118、89、116）、过期及 CORS、双库 scripts/verify/cash-page.py 均通过。
 - [x] 目录漏字段、版本不符、请求次数与迟到结果回归先失败后通过。Gradle shared:compileKotlinWasmJs、shared:testAndroidHostTest 476 项、business-domain、business-contracts、client-operations 的 jvmTest（965、35、42 项）以及后两模块 compileKotlinIosArm64、iosSimulatorArm64Test（35、3 项）通过。shared 的 iOS 构建仍缺 Xcode 可用的 iOS 26.2 构建目标，生产入口切换后做浏览器验证。
 - [x] 2026-12-17 04:04 CST，HEAD 与基线 15a4d0acb。scripts/verify/cash-page.py 双库先报 501，最终 SQLite 与 PostgreSQL 18 独立 page_test 通过。覆盖超过千个账户、停用和投资账户、树序、祖先路径、分类版本与回滚、读权限及 1010 行分页。外部 CashLiveTest 读取双库实际响应通过。cargo test --workspace --locked 74 项、构建、ft-core clippy（排除既有 needless-question-mark）、三项生成器 --check、OpenSpec 严格校验与 git diff --check 通过。SQLite run-all.sh、PostgreSQL 专用测试库 corpus、fault、cli、legacy（131、118、89、116）、过期和 CORS 通过，最终祖先字段调整后补跑受影响的双库脚本和合同测试。
@@ -923,7 +938,7 @@
 - [x] compose/rust 的 `cargo build --locked`、`cargo test --workspace --locked`（46 项）和 SQLite `scripts/verify/run-all.sh` 通过。显式使用 PostgreSQL 18 独立 `_test` 库，双库 corpus、fault、cli-e2e、legacy 各 131、118、89、114 断言均通过。错误凭据修复前 22 条失败，修复后通过。两库真实会话到期及跨域组合头通过。
 - [x] compose 下 Gradle business-contracts、client-operations 的 jvmTest 共 72 项、iosSimulatorArm64Test 共 38 项均通过，两个模块 compileKotlinIosArm64 通过。shared:testAndroidHostTest 按 Session、Auth、FinanceApi、ApiContractsTest、Workspace、LedgerSyncApiTest、Credential 筛选 405 项均通过。qa/web 执行 npm run test:node 通过 44 项。
 
-- [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
+- [x] 本机非投资试用范围已完成三端相称构建与测试、Web 代表流程和异常分支验证。覆盖范围见[浏览器回归](#web-表单替换输入测试)与[双库响应验证](#android-主机测试读取本次-rust-响应)。
 
 ## 7. 发布
 
@@ -1056,4 +1071,5 @@
 - [x] README、功能地图及入口清单说明服务端查询。未改变 CLI，无通用规则新增。该路由不写数据，可连同生成清单回退。
 - [x] Compose README 说明收支合同的生成和未接入状态。实际功能及术语未改，无新增通用规则。可成组回退生成源、生成器、类型、客户端和构建检查。
 - [x] 身份操作同步 README 和功能地图。合同生成遵循既有规格，用户对 CLI 输出的要求保留在业务范围内，无新增通用规则。未部署；回退生成文件时须同时回退合同、调用方和配套服务。
-- [ ] 同步功能地图、词表和操作说明，核对回退、决策沉淀、归档及授权。
+- [x] 本机试用范围已同步功能地图和操作说明。沿用现有词表，业务决定留在对应规格。回退时保持 Rust 服务、CLI 与 Compose 版本一致。
+- [ ] 尚未归档。创建 PR 前完成其余在途工作或单独划分范围并同步规格。未申请生产发布。
