@@ -4,12 +4,14 @@
 用法：legacy.py <base_url>
 """
 
+import http.client
 import io
 import json
 import os
 import sys
 import urllib.error
 import urllib.request
+import urllib.parse
 import zipfile
 
 BASE = sys.argv[1].rstrip("/")
@@ -68,6 +70,41 @@ def current_record(transaction_id):
 
 def account_command(key, payload, method="POST", path="/api/v1/accounts"):
     return json_call(method, path, payload, {"idempotency-key":key, "x-ft-workspace-id":WORKSPACE})
+
+
+def duplicate_headers():
+    url = urllib.parse.urlsplit(BASE)
+    connect = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    version = call("GET", "/api/v1/ledger/version")[1]
+    accounts = call("GET", "/api/v1/accounts")[1]
+    for field, other, expected in (
+        ("Authorization", "Bearer invalid", (401, "auth_token_missing")),
+        ("Idempotency-Key", "other-operation", (400, "mutation_idempotency_key_required")),
+        ("X-FT-Workspace-Id", "other-workspace", (403, "workspace_access_denied")),
+    ):
+        for same in (False, True):
+            key = f"repeat-{field}-{same}"
+            headers = {"Authorization":"Bearer " + TOKEN, "Idempotency-Key":key, "X-FT-Workspace-Id":WORKSPACE}
+            body = json.dumps({"name":key, "type":"cash", "currencies":["CNY"]}).encode()
+            conn = connect(url.hostname, url.port, timeout=15)
+            try:
+                conn.putrequest("POST", url.path + "/api/v1/accounts")
+                conn.putheader("Content-Type","application/json")
+                conn.putheader("Content-Length", str(len(body)))
+                for name, value in headers.items():
+                    conn.putheader(name,value)
+                conn.putheader(field.lower(), headers[field] if same else other)
+                conn.endheaders(body)
+                response = conn.getresponse()
+                raw = response.read()
+                check("重复请求头 " + key, (response.status,error_code(json.loads(raw))),expected)
+                check("不回显凭据 " + key, TOKEN.encode() in raw, False)
+            finally:
+                conn.close()
+            check("重复请求头无收据 " + key, call("GET", "/api/v1/cash-mutations/receipts/by-key?key="+key)[0], 404)
+    check("重复操作键不选择后者",call("GET","/api/v1/cash-mutations/receipts/by-key?key=other-operation")[0],404)
+    check("重复请求头不创建账户",call("GET", "/api/v1/accounts")[1] == accounts,True)
+    check("重复请求头不改变账本",call("GET", "/api/v1/ledger/version")[1] == version,True)
 
 
 def create_cash_account(name, key):
@@ -277,6 +314,7 @@ def batch_two(account_id):
         check("账户拒绝位置数组 " + method, (status, error_code(payload)), (400, "account_payload_invalid"))
         check("拒绝后无收据 " + method, call("GET", "/api/v1/cash-mutations/receipts/by-key?key="+key)[0], 404)
     before = call("GET", path + "?view=cash")[1]
+    duplicate_headers()
     ambiguous = [
         ("POST", "/api/v1/accounts", '{"name":"duplicate","type":"cash","currencies":[],"currencies":["CNY"]}'),
         ("PATCH", path, '{"expected_revision":1,"expected_revision":3,"patch":{"name":"last"}}'),

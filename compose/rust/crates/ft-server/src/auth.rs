@@ -94,10 +94,7 @@ pub fn token_digest(token: &str) -> String {
 }
 
 pub fn bearer_token(headers: &axum::http::HeaderMap) -> Option<String> {
-    let header = headers
-        .get(axum::http::header::AUTHORIZATION)?
-        .to_str()
-        .ok()?;
+    let header = crate::single_header(headers, axum::http::header::AUTHORIZATION)?;
     let (scheme, value) = header.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("bearer") {
         return None;

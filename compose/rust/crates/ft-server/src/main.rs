@@ -489,6 +489,15 @@ async fn diagnostics_routes(State(state): State<AppState>, headers: HeaderMap) -
     })))
 }
 
+fn single_header(headers: &HeaderMap, name: impl axum::http::header::AsHeaderName) -> Option<&str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    first.to_str().ok()
+}
+
 fn normalized_idempotency_key(value: &str) -> Option<&str> {
     let key = value.trim();
     (!key.is_empty() && key.len() <= 255 && key.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
@@ -496,9 +505,7 @@ fn normalized_idempotency_key(value: &str) -> Option<&str> {
 }
 
 fn idempotency_key(headers: &HeaderMap) -> Result<String, ApiError> {
-    headers
-        .get("idempotency-key")
-        .and_then(|value| value.to_str().ok())
+    single_header(headers, "idempotency-key")
         .and_then(normalized_idempotency_key)
         .map(str::to_owned)
         .ok_or_else(|| ApiError(FtError::bad_request("mutation_idempotency_key_required")))
