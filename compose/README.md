@@ -103,7 +103,7 @@ Use the run configurations provided by the run widget in your IDE's toolbar. You
 
 Use the run button in your IDE's editor gutter, or run tests using Gradle tasks:
 
-- Android tests: `./gradlew :shared:testAndroidHostTest`
+- Android 主机测试用 `./gradlew :shared:testAndroidHostTest`。先[准备 Rust 双库响应](rust/scripts/verify/README.md#android-主机测试)，全量测试另需投资响应和服务。
 - Web tests:
   - Wasm target: `./gradlew :shared:wasmJsTest`
   - JS target: `./gradlew :shared:jsTest`

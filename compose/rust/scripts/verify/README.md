@@ -31,6 +31,20 @@ python3 scripts/verify/session-expiry.py http://127.0.0.1:29724
 
 收支页面和分类使用独立空测试库。服务启动时设置 `RUST_LOG=sqlx::query=debug`，将输出重定向到仓库外的日志文件。测试进程设置 `FT_CATEGORY_PERF_LOG` 指向该文件、`FT_CATEGORY_SERVER_PID` 指向服务进程号。执行 `python3 scripts/verify/cash-page.py http://127.0.0.1:29724 /绝对路径/测试.db`。PostgreSQL 设置 `FT_TEST_POSTGRES_URL` 指向同一个专用 `_test` 库，最后一个参数改为 `pg`。脚本生成千个分类、万笔收支和成员归属。删除影响与确认删除各预热 5 次，采样 30 次，分别检查 P95 不超过 1500 和 1000 毫秒、进程 RSS 增量不超过 128 MiB，并统计 SQL 语句数。
 
+## Android 主机测试
+
+在仓库外新建临时目录，运行下列命令后，在同一终端生成响应并执行测试。目录只放合成测试响应。不要把服务日志、数据库或真实账单放在里面。
+
+```bash
+export FT_PAGE_FIXTURES="$(mktemp -d)"
+```
+
+按上面的收支页面步骤运行 `cash-page.py`，再用另一个空测试库启动服务，运行 `python3 scripts/verify/associations.py http://127.0.0.1:29724 /绝对路径/测试.db`。两个脚本分别在 SQLite 和 PostgreSQL 上各运行一次。使用 PostgreSQL 时把最后一个参数改为 `pg`，让测试和服务指向同一个专用空库。
+
+运行 `python3 scripts/verify/android-fixtures.py` 验证 Gradle 能识别响应变化。脚本在临时副本中损坏再恢复 SQLite 分类响应，检查对应测试依次通过、失败、通过。只运行不读服务响应的单元测试时可以不设 `FT_PAGE_FIXTURES`。全量主机测试还依赖投资用例自己的响应和在线服务，以上步骤只覆盖账本。
+
+## 验收脚本
+
 | 脚本 | 覆盖 |
 |---|---|
 | `cat.sh` | 分类新建、父子分类改名和导入确认。新建、改名和排序拒绝位置数组及重复字段，检查目录和账本版本不变。调用 `category-cli.py` 验证分类目录、版本冲突、批量设置与清除、分类与收支删除确认及 JSON 输出。响应对象、版本或笔数矛盾时检查错误结果和请求次数 |

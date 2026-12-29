@@ -1,5 +1,21 @@
 # Compose 在线迁移
 
+## Android 主机测试读取本次 Rust 响应
+
+- [x] 1–3. C 类。主机测试从 FT_PAGE_FIXTURES 读取响应，Gradle 仍只检查旧 Kotlin 服务端变量。正常运行后替换分类响应，第二次命令直接复用结果，测试未读新内容。补可复现的缓存回归，检查有效、损坏及恢复三种状态。只调整测试输入和操作说明。
+- [x] 4. android-fixtures.py 在旧配置复现损坏响应仍通过。Gradle 改按相对路径和内容跟踪目录，删去旧变量。未配置目录时普通单测可运行，读取实际响应的测试不跳过。
+- [x] 5. 独立复核输入边界、缓存、回归和差异，无阻断。脚本只接受离线模式和初始化脚本，避免强制重跑掩盖故障。临时副本仅含两份合成响应。5b 不涉及产品契约或 UI。
+- [x] 6. 2026-12-29 17:58 CST，HEAD 和比较基线 e3da0b605 加本步，隔离副本。用真实 PostgreSQL 18 与 SQLite 的 cash-page.py、associations.py 生成 FT_PAGE_FIXTURES，python3 scripts/verify/android-fixtures.py 通过三阶段回归。未设置目录时 ImportTaskResultTest 通过。Gradle 离线使用依赖镜像缓存，:shared:testAndroidHostTest 在外部初始化脚本排除暂停的 KotlinPortfolioResponseIntegrationTest、KotlinPortfolioLiveIntegrationTest 和 KotlinInvestmentReadResponseIntegrationTest 共 5 项，其余 909 项通过。:business-contracts:jvmTest、:business-domain:jvmTest、:client-operations:jvmTest 共 56 项通过，:androidApp:assembleDebug 成功。标准 iOS 目标使用原 SQLCipher 配置，:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 通过，报告 872 项。未做设备交互。
+- [x] 7. [主机测试说明](../../../compose/rust/scripts/verify/README.md#android-主机测试)和 Compose 入口同步。没有新增业务决定、运行时依赖或数据迁移。可单独回退 Gradle 输入和验证脚本。
+
+## Web 管理目录定位测试
+
+- [x] 1–3. C 类。删除分类前读取失败的用例在加载期间点击了旧目录位置，隐藏分组的零尺寸坐标也能通过原断言。以 Chromium 失败追踪为基线，等待工作区内容就绪，验证可见分组定位。保留失败、重试、未发出删除请求及浏览器诊断断言，不改页面。
+- [x] 4. 等待工作区名称出现。轮询同时要求目标宽高大于零，顶边在窗口顶部 120 像素内。
+- [x] 5. 独立复核失败追踪、异步时序和复用范围，无阻断。已采纳同时检查尺寸和位置的建议。5b 无产品契约或 UI 改动。Web 仅测试变化，原生端和共享层无变化。
+- [x] 6. 2026-12-29 17:58 CST，HEAD 和比较基线 e3da0b605 加本步。Chromium 在 127.0.0.1:62108 首次复现。最终 compose-management.e2e.ts 在 127.0.0.1:52605 重复两轮验证目录定位和删除前读取失败重试，4 项通过。127.0.0.1:52931 另验空分类和两级目录，2 项通过。覆盖 390、768、1440 宽度，保留请求和控制台断言。
+- [x] 7. 可单独回退测试。界面、词表、功能范围和用户已确认的交互不变，不新增产品规则。
+
 ## Web 首屏字体预加载
 
 - [x] 1–3. C 类。Web 分发包实际字体在共享资源包下，首页仍预加载旧地址，Chromium 首次打开返回 404。先校验预加载路径与共享模块包名及字体文件一致，再修正静态引用。保持字体、页面和交互不变，Android、iOS 和共享层不变。
