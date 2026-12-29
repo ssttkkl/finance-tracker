@@ -16,7 +16,7 @@
 
 ### 同笔支付和原路退回
 
-[导入匹配](../../compose/rust/crates/ft-server/src/relation.rs)按[交易关联规则](cash-ledger/transaction-relations/spec.md)处理全额退款和微信原路退回。原订单双向唯一、金额和来源一致且关联校验通过时默认抵扣。手填内容冲突时保留建议。平台原订单唯一的部分退款逐笔给出建议，合计超过可抵扣金额时不自动挑选。普通消费缺少原订单证据时只给建议，微信转账或红包退回缺少明确原交易编号时不配对。
+[导入匹配](../../compose/rust/crates/ft-server/src/relation.rs)按[交易关联规则](cash-ledger/transaction-relations/spec.md)处理全额退款和微信原路退回。原订单双向唯一、金额和来源一致且关联校验通过时默认抵扣。已有决定的历史流水仍参与订单和同笔支付的唯一性判断。同批更新账单内容时按更新后的信息判断。手填内容冲突时保留建议。平台原订单唯一的部分退款逐笔给出建议，合计超过可抵扣金额时不自动挑选。普通消费缺少原订单证据时只给建议，微信转账或红包退回缺少明确原交易编号时不配对。
 
 [同笔支付](../../compose/rust/crates/ft-server/src/relation/mirrors.rs)要求同账户、同卡、同日、同币种、等额，双方候选唯一，且商户相同或支付凭证一致。证据和手填值无冲突时自动合并，保留两条原始流水。若一侧有多笔可选消费，另一侧只有一笔，导入后可从单笔一侧[选择备选](../../compose/rust/crates/ft-server/src/cash_page/draft/addition/suggestion/alternatives.rs)。两侧都有多笔时，暂不支持在同一建议中切换整套配对。
 

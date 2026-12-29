@@ -7,11 +7,22 @@ pub(super) type Peers = BTreeMap<i64, Position>;
 
 #[derive(Default)]
 pub(super) struct History {
+    observed: BTreeMap<i64, Side>,
     payments: BTreeMap<i64, Vec<Side>>,
     refunds: BTreeMap<i64, Vec<Side>>,
 }
 
 impl History {
+    pub(super) fn observe(&mut self, side: Side) {
+        self.observed.insert(side.part.parent, side);
+    }
+
+    pub(super) fn occupied(&self) -> impl Iterator<Item = &Side> {
+        self.observed
+            .values()
+            .chain(self.refunds.values().flatten())
+    }
+
     pub(super) fn collect(
         &mut self,
         relation: i64,
@@ -33,6 +44,8 @@ impl History {
                 || amount.is_none_or(|value| value.is_zero() || value == side.part.amount)
             {
                 self.refunds.entry(relation).or_default().push(side);
+            } else {
+                self.observe(side);
             }
         }
         Ok(())
@@ -64,11 +77,11 @@ impl History {
     pub(super) fn refunds(self, prior: Prior) -> super::joint::Refunds {
         use super::joint::{Origin, Refunds};
         let mut refunds = Refunds::default();
+        for side in self.occupied() {
+            refunds.count(side);
+        }
         let mut returned = BTreeMap::new();
         for (id, members) in self.refunds {
-            for member in &members {
-                refunds.count(member);
-            }
             let mut rows = members.into_iter();
             match (rows.next(), rows.next(), rows.next()) {
                 (Some(a), Some(b), None) => refunds.add(Origin::Saved(id), a, b),
@@ -217,7 +230,7 @@ pub(super) async fn previous_expenses(
     end: &str,
     index: &Index,
     anchors: &super::Anchors,
-    excluded: &std::collections::BTreeSet<i64>,
+    batch: &super::Batch<'_>,
 ) -> ft_core::FtResult<Prior> {
     use super::{orders, WorkspaceTx, FIELDS, POSTED, SOURCE};
     use std::collections::BTreeSet;
@@ -283,7 +296,7 @@ pub(super) async fn previous_expenses(
                 .bind(start)
                 .bind(end)
                 .bind(serde_json::json!(accounts).to_string())
-                .bind(serde_json::json!(excluded).to_string())
+                .bind(batch.changed_ids())
                 .try_map(|row| {
                     use sqlx::{FromRow, Row as _};
                     Ok((
@@ -307,7 +320,7 @@ pub(super) async fn previous_expenses(
     let mut sides = Vec::new();
     for (row, state, amount, mirror, refund) in rows {
         let id = row.0;
-        if excluded.contains(&id) {
+        if batch.selected.contains(&id) {
             continue;
         }
         let first = !usage.contains_key(&id);
@@ -318,7 +331,7 @@ pub(super) async fn previous_expenses(
         if !first {
             continue;
         }
-        let Some(side) = super::decode(row, None)? else {
+        let Some(side) = super::decode(row, batch.updates.get(&id))? else {
             continue;
         };
         sides.push(side);

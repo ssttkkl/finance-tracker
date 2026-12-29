@@ -145,6 +145,7 @@ type Bucket<'a> = BTreeMap<Position, &'a Side>;
 struct Orders<'a> {
     expenses: Bucket<'a>,
     refunds: Bucket<'a>,
+    evidence_only: std::collections::BTreeSet<i64>,
 }
 
 type Lookup<'a> = BTreeMap<Reference<'a>, Recent>;
@@ -258,13 +259,12 @@ impl Matches {
     }
 }
 
-fn match_orders(
-    expenses: &Bucket,
-    refunds: &Bucket,
-    reversal: bool,
-    peers: &super::events::Peers,
-    pairs: &mut Matches,
-) {
+fn match_orders(group: &Orders, reversal: bool, peers: &super::events::Peers, pairs: &mut Matches) {
+    let Orders {
+        expenses,
+        refunds,
+        evidence_only,
+    } = group;
     let precedes = |expense: i64, refund: i64| expense < refund || (!reversal && expense == refund);
     // 顺序扫描，只查退款发生前的消费。索引键只由消费产生。
     let mut orders = Lookup::new();
@@ -277,6 +277,9 @@ fn match_orders(
             }
         }
         if let Some(expense) = unique(side, &orders) {
+            if evidence_only.contains(&expense.1) || evidence_only.contains(&refund.1) {
+                continue;
+            }
             let paid = expenses[&expense];
             let total = paid.part.amount.magnitude();
             if total == side.part.amount && paid.remaining.is_none() {
@@ -353,7 +356,12 @@ fn match_orders(
     }
 }
 
-pub(super) fn preferred(index: &Index, peers: &super::events::Peers, prior: &[Side]) -> Matches {
+pub(super) fn preferred(
+    index: &Index,
+    peers: &super::events::Peers,
+    prior: &[Side],
+    history: &super::events::History,
+) -> Matches {
     let mut pairs = Matches::default();
     let mut scopes = BTreeMap::<Scope, Orders>::new();
     for (key, rows) in index {
@@ -374,15 +382,28 @@ pub(super) fn preferred(index: &Index, peers: &super::events::Peers, prior: &[Si
             }
         }
     }
+    // 优先保留可用的同笔支付和剩余退款额度。其他已入账流水只参加双向计数。
+    for side in history.occupied().chain(prior) {
+        let Some(key) = side.key() else { continue };
+        let Some(group) = scopes.get_mut(&Scope::from(&key)) else {
+            continue;
+        };
+        let bucket = if key.negative {
+            &mut group.expenses
+        } else {
+            &mut group.refunds
+        };
+        let id = side.part.parent;
+        if let std::collections::btree_map::Entry::Vacant(entry) =
+            bucket.entry((side.occurred.micros(), id))
+        {
+            entry.insert(side);
+            group.evidence_only.insert(id);
+        }
+    }
     for (scope, group) in scopes {
         if !group.expenses.is_empty() && !group.refunds.is_empty() {
-            match_orders(
-                &group.expenses,
-                &group.refunds,
-                scope.reversal,
-                peers,
-                &mut pairs,
-            );
+            match_orders(&group, scope.reversal, peers, &mut pairs);
         }
     }
     pairs
@@ -437,11 +458,11 @@ mod tests {
         for i in 3..1003 {
             insert(&mut index, side(i, &format!("{i}{suffix}1"), "26"));
         }
-        let pairs = preferred(&index, &BTreeMap::new(), &[]).full;
+        let pairs = preferred(&index, &BTreeMap::new(), &[], &Default::default()).full;
         assert_eq!(pairs.len(), 2);
         assert_eq!(pairs[&1].1, 2);
         insert(&mut index, side(1003, "purchase*2", "26"));
-        let pairs = preferred(&index, &BTreeMap::new(), &[]).full;
+        let pairs = preferred(&index, &BTreeMap::new(), &[], &Default::default()).full;
         assert!(pairs.is_empty());
     }
 }

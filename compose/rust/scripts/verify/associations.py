@@ -1533,6 +1533,46 @@ with tempfile.TemporaryDirectory() as temp:
             WHERE r.workspace_id='{workspace}' AND t.counterparty='茶馆{day}' AND r.state='{state}'
                 AND r.kind='payment_mirror' AND c.validity='stale'""")=="2"
 
+    # 旧建议已拒绝，流水本身仍在账本，不能使同日的另一笔消费或同号订单变成唯一。
+    next_bank=Path(temp)/"next-bank.csv"
+    next_bank.write_text("卡号：6222020012345678\n"+bank_header.rstrip()+",交易流水号\n"
+        "1,消费,人民币,钞,20260924,-28,172,消费,茶馆24,next-bank-24\n")
+    plan=cli("import","preview",str(next_bank),"--account-id",account)
+    link,=plan["items"][0]["relations"]
+    next_action=link["action"]
+    receipt=cli("import","confirm",plan["batch_id"])
+    assert cli("import","confirm",plan["batch_id"])["receipt_id"]==receipt["receipt_id"]
+    # 两笔平台消费中被拒绝的一笔仍能否定同订单的唯一性。
+    import_rows("order-after-reject",[
+        "2026-09-25 13:00:00,商户消费,复用订单,点心,支出,49,建设银行储蓄卡(5678),已支付,next-order,exp-24-0,",
+        "2026-09-25 14:00:00,退款,复用订单,退款,收入,49,建设银行储蓄卡(5678),退款成功,next-refund,exp-24-0,"
+    ],account)
+    # 同号的另一笔退款也要参加反向检查，即使它已经与另一笔消费抵扣。
+    import_rows("settled-order",[
+        "2026-09-26 11:00:00,商户消费,原消费,本子,支出,47,建设银行储蓄卡(5678),已支付,paid-first,already-paid,",
+        "2026-09-26 14:00:00,退款,原消费,退款,收入,47,建设银行储蓄卡(5678),退款成功,refunded-first,already-paid,"
+    ],account)
+    import_rows("other-settled-order",[
+        "2026-09-26 10:00:00,商户消费,第二笔,笔,支出,48,建设银行储蓄卡(5678),已支付,paid-second,already-paid,",
+        "2026-09-26 10:30:00,退款,第二笔,退款,收入,48,建设银行储蓄卡(5678),退款成功,refunded-second,already-paid,"
+    ],account)
+    def states(party):
+        return sql(f"""SELECT count(*) || ':' || min(r.state) || ':' || max(r.state)
+            FROM transaction_relations r JOIN cash_transactions t
+            ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id
+            WHERE r.workspace_id='{workspace}' AND t.counterparty='{party}' AND r.active""")
+    observed=(next_action,states("茶馆24"),states("复用订单"),states("原消费"),states("第二笔"))
+    assert observed==("defer","2:draft:ignored","1:draft:draft","1:confirmed:confirmed","1:draft:draft"),observed
+
+    # 同批更新旧流水的备注时，它仍然是同号订单之一。
+    import_rows("update-and-repeat",[
+        "2026-09-22 10:00:00,商户消费,茶馆22,下午茶,支出,28,建设银行储蓄卡(5678),已支付,tea22,order22,更新备注",
+        "2026-09-22 12:00:00,商户消费,更新时重用,文具,支出,50,建设银行储蓄卡(5678),已支付,changed-paid,order22,",
+        "2026-09-22 13:00:00,退款,更新时重用,退款,收入,50,建设银行储蓄卡(5678),退款成功,changed-refund,order22,"
+    ],account)
+    assert sql(f"SELECT max(row_revision) FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='茶馆22'")=="2"
+    assert states("更新时重用")=="1:draft:draft",states("更新时重用")
+
     def mirrored_return(day, label, amount, expected, *, defer=False):
         path = Path(temp) / f"return-{day}-{label}.csv"
         path.write_text("微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"

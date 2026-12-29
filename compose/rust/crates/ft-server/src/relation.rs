@@ -276,7 +276,12 @@ async fn stored(
             "t.id IN (SELECT CAST(value AS BIGINT) FROM json_array_elements_text($2::json))"
         }
     };
-    let sql = format!("{} AND {filter} ORDER BY t.id", eligible(tx, 3, false));
+    let changed = changed_ids(tx, 3);
+    let available = available(false);
+    let sql = format!(
+        "WITH changed AS ({changed}) SELECT {FIELDS} {SOURCE} {POSTED}
+        AND {available} AND {filter} ORDER BY t.id"
+    );
     let raw = json!(ids).to_string();
     let changes = json!(replacing).to_string();
     let rows = match tx {
@@ -315,8 +320,7 @@ fn changed_ids(tx: &WorkspaceTx, parameter: usize) -> String {
     }
 }
 
-fn eligible(tx: &WorkspaceTx, parameter: usize, refunds: bool) -> String {
-    let changed = changed_ids(tx, parameter);
+fn available(refunds: bool) -> String {
     // 两个端点分别使用工作区与流水编号索引，避免按每笔消费遍历工作区的所有关系。
     let available = |column: &str| {
         let except = if refunds {
@@ -330,6 +334,15 @@ fn eligible(tx: &WorkspaceTx, parameter: usize, refunds: bool) -> String {
               AND {RETAINED})"
         )
     };
+    format!(
+        "{} AND {}",
+        available("primary_transaction_id"),
+        available("secondary_transaction_id")
+    )
+}
+
+fn history_query(tx: &WorkspaceTx, refunds: bool) -> String {
+    let changed = changed_ids(tx, 5);
     // 只取两端仍有效的独立规则建议。消费端由 previous_expenses 收齐全部占用后再匹配。
     // 旧建议须能依次写入分组、确认与解除。
     const PENDING_REFUND: &str = "OR (t.record_type='refund' AND s.state='draft'
@@ -367,14 +380,12 @@ fn eligible(tx: &WorkspaceTx, parameter: usize, refunds: bool) -> String {
     } else {
         ""
     };
-    let primary = "primary_transaction_id";
-    let secondary = "secondary_transaction_id";
+    // 已有关联只限制本次可选范围，不能排除用于判断唯一性的账单证据。
+    let available = available(refunds);
     format!(
-        "WITH changed AS ({changed}) SELECT {FIELDS}{extra} {SOURCE} {} {} {POSTED} AND {} AND {}",
-        joined("p", primary, ""),
-        joined("s", secondary, PENDING_REFUND),
-        available(primary),
-        available(secondary)
+        "WITH changed AS ({changed}) SELECT {FIELDS}{extra}, ({available}) AS available {SOURCE} {} {} {POSTED}",
+        joined("p", "primary_transaction_id", ""),
+        joined("s", "secondary_transaction_id", PENDING_REFUND)
     )
 }
 
@@ -388,12 +399,31 @@ struct Scan {
 }
 type Anchors = BTreeMap<i64, (Key, i64)>;
 type Index = BTreeMap<Key, BTreeMap<(i64, i64), Side>>;
+// 只有本批已作为匹配对象读取的流水才从历史中排除。已有决定的更新仍提供账单证据。
+struct Batch<'a> {
+    selected: std::collections::BTreeSet<i64>,
+    updates: &'a BTreeMap<i64, Incoming<'a>>,
+}
+
+impl Batch<'_> {
+    fn changed_ids(&self) -> String {
+        json!(self.updates.keys().collect::<Vec<_>>()).to_string()
+    }
+
+    fn historical(&self, row: Row) -> FtResult<Option<Side>> {
+        if self.selected.contains(&row.0) {
+            return Ok(None);
+        }
+        let change = self.updates.get(&row.0);
+        decode(row, change)
+    }
+}
+
 async fn scan(
     tx: &mut WorkspaceTx,
     workspace: &str,
     sides: Vec<Side>,
-    excluded: &std::collections::BTreeSet<i64>,
-    replacing: &[i64],
+    batch: &Batch<'_>,
     transfers: &mut transfers::Transfers,
 ) -> FtResult<Scan> {
     let mut index = Index::new();
@@ -434,9 +464,9 @@ async fn scan(
     let mut history = events::History::default();
     let sql = format!(
         "{} AND t.id>$2 AND {range} ORDER BY t.id LIMIT 512",
-        eligible(tx, 5, refunds)
+        history_query(tx, refunds)
     );
-    let changes = json!(replacing).to_string();
+    let changes = batch.changed_ids();
     let mut last = 0i64;
     loop {
         macro_rules! page {
@@ -462,7 +492,11 @@ async fn scan(
                         } else {
                             None
                         };
-                        Ok((Row::from_row(&row)?, related))
+                        Ok((
+                            Row::from_row(&row)?,
+                            related,
+                            row.try_get::<bool, _>("available")?,
+                        ))
                     })
                     .fetch_all(&mut **$db)
                     .await
@@ -474,24 +508,26 @@ async fn scan(
         }
         .map_err(storage)?;
         let done = rows.len() < 512;
-        for (row, related) in rows {
+        for (row, related, available) in rows {
             last = row.0;
-            if excluded.contains(&last) {
-                continue;
-            }
-            let Some(side) = decode(row, None)? else {
+            let Some(side) = batch.historical(row)? else {
                 continue;
             };
             let Some(key) = side.key() else { continue };
-            if let Some((id, kind, applied)) = related {
-                if scopes.contains(&orders::Scope::from(&key)) {
-                    history.collect(id, &kind, applied, side)?;
+            if key.kind == Kind::TransferPair {
+                if available {
+                    transfers.track(side, false);
                 }
                 continue;
             }
-            if key.kind == Kind::TransferPair {
-                transfers.track(side, false);
-            } else if scopes.contains(&orders::Scope::from(&key)) {
+            if !scopes.contains(&orders::Scope::from(&key)) {
+                continue;
+            }
+            if !available {
+                history.observe(side);
+            } else if let Some((id, kind, applied)) = related {
+                history.collect(id, &kind, applied, side)?;
+            } else {
                 index
                     .entry(key)
                     .or_default()
@@ -504,7 +540,7 @@ async fn scan(
     }
     let peers = history.include_payments(&mut index);
     let prior =
-        events::previous_expenses(tx, workspace, &start, &end, &index, &anchors, excluded).await?;
+        events::previous_expenses(tx, workspace, &start, &end, &index, &anchors, batch).await?;
     Ok(Scan {
         prior,
         anchors,
@@ -750,15 +786,15 @@ pub(crate) async fn preview(
             sides.push(side);
         }
     }
-    discover(tx, workspace, sides, &ids, &ids).await
+    let selected = sides.iter().map(|side| side.part.parent).collect();
+    discover(tx, workspace, sides, Batch { selected, updates }).await
 }
 
 async fn discover(
     tx: &mut WorkspaceTx,
     workspace: &str,
     mut sides: Vec<Side>,
-    exclude: &[i64],
-    replacing: &[i64],
+    batch: Batch<'_>,
 ) -> FtResult<Discovery> {
     if sides.is_empty() {
         return Ok(Discovery::default());
@@ -772,17 +808,9 @@ async fn discover(
         mut index,
         peers,
         history,
-    } = scan(
-        tx,
-        workspace,
-        sides,
-        &exclude.iter().copied().collect(),
-        replacing,
-        &mut transfers,
-    )
-    .await?;
+    } = scan(tx, workspace, sides, &batch, &mut transfers).await?;
     let mut created = transfers.suggest(tx, workspace).await?;
-    let mut matches = orders::preferred(&index, &peers, &prior.expenses);
+    let mut matches = orders::preferred(&index, &peers, &prior.expenses, &history);
     let mut refunds = history.refunds(prior);
     refunds.count_candidates(&index, &peers);
     matches.take_partial(&mut index, &anchors, &peers, &mut refunds, &mut created);
@@ -927,10 +955,12 @@ pub(crate) async fn commit(
     let workspace = &access.workspace;
     let mut sides = Vec::new();
     let mut bindings = BTreeMap::new();
+    let mut selected = std::collections::BTreeSet::new();
     for row in stored(tx, workspace, ids, &[]).await? {
         let Some(mut side) = decode(row, None)? else {
             continue;
         };
+        selected.insert(side.part.parent);
         if let Some(index) = new_rows.get(&side.part.parent) {
             let local = planned_id(*index);
             bindings.insert(local, (side.part.parent, side.part.id));
@@ -939,7 +969,11 @@ pub(crate) async fn commit(
         }
         sides.push(side);
     }
-    let actual = discover(tx, workspace, sides, ids, &[]).await?;
+    let batch = Batch {
+        selected,
+        updates: &BTreeMap::new(),
+    };
+    let actual = discover(tx, workspace, sides, batch).await?;
     if &actual != expected {
         return Err(FtError::conflict("plan_changed"));
     }
