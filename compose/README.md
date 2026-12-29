@@ -179,6 +179,8 @@ cargo build --release -p ft-cli
 
 脚本查询账本时使用 `--json` 并检查退出码。失败时读取标准输出中的 `error.code`。例如，另一进程切换工作区后，旧工作区的查询会返回 `workspace_access_denied`。先用 `ft-cli auth status --json` 查看当前选择，再决定是否切换。
 
+工作区、成员或邀请操作返回 `result_unknown` 时，先运行 `ft-cli workspace list` 刷新当前选择。成员变动可再用 `ft-cli workspace member list` 查看。创建邀请时丢失的令牌无法查询。不要自动重试这些操作。遇到 `state_read_failed` 时，请检查本机会话文件的路径、权限和内容，终端会保留原文件。
+
 用 `ft-cli workspace list` 查看 ID，再用 `ft-cli workspace use ID` 切换工作区。可用 `current` 查看当前选择，用 `rename --name NAME` 改名，删除时需传 `delete --confirm-name NAME`。管理成员时使用 `workspace member list`、`set-role USER_ID --role ROLE` 或 `remove USER_ID`。管理员用 `workspace invite create --role viewer` 或 `--role editor` 创建邀请。受邀人用 `workspace invite preview TOKEN` 查看，登录后用 `workspace invite accept TOKEN` 加入。邀请令牌只交给受邀人。
 
 ```bash

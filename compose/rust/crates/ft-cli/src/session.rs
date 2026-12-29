@@ -74,7 +74,7 @@ fn save_state(original: &State, state: &State) -> Result<(), String> {
         .open(lock_path)
         .map_err(|_| "state_write_failed")?;
     lock.lock().map_err(|_| "state_write_failed")?;
-    let current = load_state();
+    let current = load_state()?;
     if current.server != original.server
         || current.token != original.token
         || (state.token.is_some() && current.active_workspace_id != original.active_workspace_id)
@@ -102,7 +102,9 @@ pub(super) fn check(session: &auth::SessionState) -> Result<(), String> {
     if session.user.id.trim().is_empty()
         || session.user.email.trim().is_empty()
         || session.workspaces.iter().any(|w| {
-            w.id.trim().is_empty() || w.name.trim().is_empty() || !ids.insert(w.id.as_str())
+            workspace_header(&w.id).is_err()
+                || w.name.trim().is_empty()
+                || !ids.insert(w.id.as_str())
         })
         || session
             .active_workspace_id
@@ -114,16 +116,16 @@ pub(super) fn check(session: &auth::SessionState) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn publish(state: &mut State, value: auth::SessionState) -> Result<Value, String> {
-    publish_as(state, state.clone(), value)
+pub(super) fn publish(state: &State, value: auth::SessionState) -> Result<Value, String> {
+    check(&value)?;
+    save_session(state, state.clone(), value)
 }
 
-fn publish_as(
+pub(super) fn save_session(
     original: &State,
     mut next: State,
     value: auth::SessionState,
 ) -> Result<Value, String> {
-    check(&value)?;
     next.active_workspace_id = value.active_workspace_id.clone();
     save_state(original, &next)?;
     Ok(
@@ -167,18 +169,20 @@ pub(super) async fn authenticate(
     if response.token.trim().is_empty() {
         return Err("protocol_error".into());
     }
-    publish_as(
+    let value = auth::SessionState {
+        user: response.user,
+        workspaces: response.workspaces,
+        active_workspace_id: response.active_workspace_id,
+    };
+    check(&value)?;
+    save_session(
         state,
         State {
             server: Some(base.into()),
             token: Some(response.token),
             ..Default::default()
         },
-        auth::SessionState {
-            user: response.user,
-            workspaces: response.workspaces,
-            active_workspace_id: response.active_workspace_id,
-        },
+        value,
     )
 }
 

@@ -303,12 +303,14 @@ enum ImportCommand {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct State {
-    #[serde(default)]
+    // 三个键都要写入。退出后令牌和工作区为 null。
+    #[serde(deserialize_with = "Option::deserialize")]
     server: Option<String>,
-    #[serde(default)]
+    #[serde(deserialize_with = "Option::deserialize")]
     token: Option<String>,
-    #[serde(default)]
+    #[serde(deserialize_with = "Option::deserialize")]
     active_workspace_id: Option<String>,
 }
 
@@ -320,11 +322,30 @@ fn state_path() -> PathBuf {
     PathBuf::from(home).join(".config/ft/cli.json")
 }
 
-fn load_state() -> State {
-    std::fs::read_to_string(state_path())
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+fn load_state() -> Result<State, String> {
+    let invalid = "state_read_failed 无法读取本机会话，请检查状态文件";
+    let text = match std::fs::read_to_string(state_path()) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(State::default()),
+        Err(_) => return Err(invalid.into()),
+    };
+    if !text.trim_start().starts_with('{') {
+        return Err(invalid.into());
+    }
+    let state: State = serde_json::from_str(&text).map_err(|_| invalid)?;
+    if !state.server.as_deref().is_some_and(session::valid_server)
+        || state
+            .token
+            .as_ref()
+            .is_some_and(|token| token.trim().is_empty())
+        || (state.token.is_none() && state.active_workspace_id.is_some())
+    {
+        return Err(invalid.into());
+    }
+    if let Some(id) = &state.active_workspace_id {
+        workspace_header(id)?;
+    }
+    Ok(state)
 }
 
 fn new_idempotency_key() -> String {
@@ -395,7 +416,10 @@ async fn run() -> Result<(), String> {
         }
         error.exit()
     });
-    let mut state = load_state();
+    let mut state = match load_state() {
+        Ok(state) => state,
+        Err(reason) => return print_result(Err(reason), cli.json),
+    };
     let server = cli
         .server
         .clone()
@@ -515,6 +539,14 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 
+fn workspace_header(id: &str) -> Result<reqwest::header::HeaderValue, String> {
+    let invalid = "workspace_id_invalid 工作区 ID 无效";
+    if id.is_empty() || id.trim() != id {
+        return Err(invalid.into());
+    }
+    id.parse().map_err(|_| invalid.into())
+}
+
 fn client_for(command: &Command, state: &State, base: &str) -> Result<reqwest::Client, String> {
     if !session::valid_server(base) {
         return Err("invalid_parameter --server".into());
@@ -533,13 +565,10 @@ fn client_for(command: &Command, state: &State, base: &str) -> Result<reqwest::C
             .active_workspace_id
             .as_deref()
             .ok_or("workspace_not_selected 请先用 ft workspace use 选择工作区")?;
-        if id.is_empty() || id.trim() != id {
-            return Err("workspace_id_invalid 工作区 ID 无效".into());
-        }
-        let value = id
-            .parse()
-            .map_err(|_| "workspace_id_invalid 工作区 ID 无效")?;
-        headers.insert(ft_contracts::workspace::WORKSPACE_HEADER, value);
+        headers.insert(
+            ft_contracts::workspace::WORKSPACE_HEADER,
+            workspace_header(id)?,
+        );
     }
     reqwest::Client::builder()
         .default_headers(headers)
@@ -630,17 +659,7 @@ fn created_workspace_id(value: &auth::CreatedWorkspace) -> Result<&str, String> 
 }
 
 fn workspace_selection_url(base: &str, id: &str) -> Result<reqwest::Url, String> {
-    let (prefix, suffix) = auth::SELECT_WORKSPACE
-        .path
-        .split_once("{workspace_id}")
-        .ok_or("protocol_error")?;
-    let mut url = reqwest::Url::parse(&format!("{base}{prefix}")).map_err(|_| "protocol_error")?;
-    url.path_segments_mut()
-        .map_err(|_| "protocol_error")?
-        .pop_if_empty()
-        .push(id)
-        .extend(suffix.split('/').filter(|part| !part.is_empty()));
-    Ok(url)
+    workspace::segment(base, auth::SELECT_WORKSPACE.path, "{workspace_id}", id)
 }
 
 async fn identity_at<I: Serialize, O: serde::de::DeserializeOwned>(
@@ -650,17 +669,30 @@ async fn identity_at<I: Serialize, O: serde::de::DeserializeOwned>(
     input: Option<&I>,
     token: Option<&str>,
 ) -> Result<O, String> {
+    let request = identity_request(client, url, operation, input)?;
+    decode_identity(send(request, token).await?)
+}
+
+fn identity_request<I: Serialize, O>(
+    client: &reqwest::Client,
+    url: impl reqwest::IntoUrl,
+    operation: auth::Operation<I, O>,
+    input: Option<&I>,
+) -> Result<reqwest::RequestBuilder, String> {
     let method =
         reqwest::Method::from_bytes(operation.method.as_bytes()).map_err(|_| "protocol_error")?;
     let mut request = client.request(method, url);
     if let Some(body) = input {
         request = request.json(body);
     }
-    decode_identity(send(request, token).await?)
+    Ok(request)
 }
 
 fn decode_identity<O: serde::de::DeserializeOwned>(value: Value) -> Result<O, String> {
     if !value.is_object()
+        || value.get("error").is_some()
+        || value.get("commit_state").is_some()
+        || value.get("ok").is_some_and(|ok| ok != true)
         || ["user", "workspace"]
             .iter()
             .any(|k| value.get(*k).is_some_and(|v| !v.is_object()))
@@ -701,15 +733,28 @@ async fn send_with_status(
     request: reqwest::RequestBuilder,
     token: Option<&str>,
 ) -> Result<(reqwest::StatusCode, Value), &'static str> {
+    exchange(request, token).await.map_err(|err| {
+        if err.is_decode() {
+            "protocol_error"
+        } else {
+            "network_unavailable"
+        }
+    })
+}
+
+async fn exchange(
+    request: reqwest::RequestBuilder,
+    token: Option<&str>,
+) -> Result<(reqwest::StatusCode, Value), reqwest::Error> {
     let request = match token {
         Some(token) => request.bearer_auth(token),
         None => request,
     };
-    let response = request.send().await.map_err(|_| "network_unavailable")?;
+    let response = request.send().await?;
     let status = response.status();
     let value = match response.json::<Value>().await {
         Ok(value) => value,
-        Err(_) if status.is_success() => return Err("protocol_error"),
+        Err(err) if status.is_success() => return Err(err),
         Err(_) => Value::Null,
     };
     Ok((status, value))
@@ -726,6 +771,9 @@ fn print_result(result: Result<Value, String>, machine: bool) -> Result<(), Stri
                     .filter(|c| maintenance::safe_code(c))
                     .unwrap_or("request_failed");
                 let mut error = serde_json::json!({"code":code});
+                if code == "result_unknown" {
+                    error["commit_state"] = serde_json::json!("unknown");
+                }
                 if let Some(flag) = parts.next().filter(|s| s.starts_with("--")) {
                     error["parameter"] = serde_json::json!(flag)
                 }
@@ -779,6 +827,9 @@ mod workspace_tests {
 
     #[test]
     fn selection_encodes_one_path_segment() {
+        for id in ["", ".", ".."] {
+            assert!(workspace_selection_url("https://example.invalid", id).is_err());
+        }
         let url = workspace_selection_url("https://example.invalid/prefix", "a/b ?#").unwrap();
         assert_eq!(
             url.path(),

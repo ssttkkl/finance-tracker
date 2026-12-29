@@ -27,6 +27,8 @@ ft workspace member list --workspace "$WORKSPACE_ID" --json
 
 从返回值选择工作区和账户 ID。支持 `--workspace` 的命令应传入预期工作区 ID。登录令牌和当前工作区以明文保存到 `~/.config/ft/cli.json`，Unix 下写入权限为 0600。自动化脚本通过 `FT_CLI_STATE` 指定仓库外独立的状态文件，不共享文件或输出令牌。
 
+工作区写入返回 `result_unknown` 时，先运行 `ft workspace list --json` 刷新会话，确认当前工作区。成员变动再用 `ft workspace member list --workspace "$WORKSPACE_ID" --json` 查看。创建邀请的令牌无法补查。不要自动重发。遇到 `state_read_failed` 时保留文件，检查状态路径和权限，避免把凭据输出到日志。
+
 ## 后端运维与业务测试
 
 优先通过实际 CLI 复现业务问题。以下命令在独立 SQLite 库中验证真实请求，使用合成数据，端口须空闲。

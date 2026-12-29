@@ -140,7 +140,7 @@ def check_concurrent_login(other_login=True):
     env = dict(ENV, FT_CLI_STATE=str(path))
     with HTTPServer(("127.0.0.1", 0), Deferred) as server:
         base = f"http://127.0.0.1:{server.server_port}"
-        original = json.dumps(dict(server=base, token="first"))
+        original = json.dumps(dict(server=base, token="first", active_workspace_id=None))
         path.write_text(original)
         Thread(target=server.handle_request, daemon=True).start()
         slow = subprocess.Popen([CLI, "--server", base, "--json", "auth", "logout"],
@@ -220,7 +220,8 @@ def check_identity():
                  "--password", "Test-guest-1234")
     assert guest("invite", "accept", token)["active_workspace_id"] == wid
     assert guest("current")["role"] == "viewer"
-    guest("rename", "--name", "blocked", ok=False)
+    denied = guest("rename", "--name", "blocked", ok=False)
+    assert denied["error"]["code"] != "result_unknown"
     listing = owner("member", "list")
     assert set(listing) == {"workspace", "members"} and len(listing["members"]) == 2
     assert listing["workspace"] == {"id": wid, "name": "Family"}
@@ -228,13 +229,21 @@ def check_identity():
     uid = next(m["user_id"] for m in listing["members"] if m["email"] == "guest@example.invalid")
     updated = owner("member", "set-role", uid, "--role", "editor", "--workspace", wid)
     assert any(m["user_id"] == uid and m["role"] == "editor" for m in updated["members"])
+    unknown_workspace_write("disconnect", "member", "set-role", uid, "--role", "viewer", session="owner")
+    assert guest("current")["role"] == "viewer"
+    unknown_workspace_write("disconnect", "member", "remove", uid, session="owner")
+    assert len(owner("member", "list")["members"]) == 1
+    invite = owner("invite", "create", "--role", "editor")
+    unknown_workspace_write("disconnect", "invite", "accept", invite["token"], session="guest")
+    assert guest("list")["active_workspace_id"] == wid
+    assert guest("current")["role"] == "editor"
     assert owner("member", "remove", uid) == {"ok": True}
     owner("delete", "--confirm-name", "Wrong", ok=False)
     assert not owner("delete", "--confirm-name", "Family")["workspaces"]
     record("auth.stdin-atomic-workspace", True)
 
 
-def interrupted_write(args, mode, other_batch=None, *, other_account=None):
+def interrupted_write(args, mode, other_batch=None, *, other_account=None, session=None):
     import http.client
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from pathlib import Path
@@ -315,6 +324,30 @@ def interrupted_write(args, mode, other_batch=None, *, other_account=None):
                     else:
                         body["account"]["currencies"] = ["JPY"]
                     data = json.dumps(body).encode()
+            if self.command != "GET" and self.path.startswith("/api/v1/auth/"):
+                if mode == "disconnect":
+                    self.close_connection = True
+                    return
+                if mode == "ambiguous_conflict":
+                    self.send_response(409)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":{"code":"workspace_conflict"},"commit_state":"unknown"}')
+                    return
+                if mode == "broken_rejection":
+                    self.send_error(409)
+                    return
+                if mode == "gateway_failure":
+                    self.send_error(502)
+                    return
+                body = json.loads(data)
+                if mode == "wrong_name":
+                    body["name"] = "错误名称"
+                    for w in body["workspaces"]:
+                        if w["id"] == body["id"]:
+                            w["name"] = body["name"]
+                elif mode == "conflicting":
+                    body["commit_state"] = "unknown"
+                data = json.dumps(body).encode()
             if submit and mode in ("disconnect", "missing", "wrong_batch"):
                 self.close_connection = True
                 return
@@ -400,12 +433,14 @@ def interrupted_write(args, mode, other_batch=None, *, other_account=None):
             self.end_headers()
             self.wfile.write(data)
 
-        do_GET = do_POST = forward
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = forward
 
     with HTTPServer(("127.0.0.1",0),Disconnect) as proxy:
         url = f"http://127.0.0.1:{proxy.server_port}"
         state = Path(WORK) / "interrupted-edit.json"
-        state.write_text(json.dumps(dict(json.loads(Path(ENV["FT_CLI_STATE"]).read_text()),server=url)))
+        source = Path(WORK) / (session + ".json") if session else Path(ENV["FT_CLI_STATE"])
+        state.write_text(json.dumps(dict(json.loads(source.read_text()),server=url)))
+        before = state.read_bytes()
         thread = Thread(target=proxy.serve_forever)
         thread.start()
         try:
@@ -414,7 +449,41 @@ def interrupted_write(args, mode, other_batch=None, *, other_account=None):
         finally:
             proxy.shutdown()
             thread.join()
+        if args[0] == "workspace":
+            assert state.read_bytes() == before
     return calls, result
+
+
+def unknown_workspace_write(mode, *args, session=None):
+    calls, result = interrupted_write(["workspace", *args], mode, session=session)
+    assert len(calls) == 1 and result.returncode != 0
+    assert json.loads(result.stdout) == {"error":{"code":"result_unknown","commit_state":"unknown"}}
+    assert "ft workspace list" in result.stderr
+
+
+def check_workspace_writes(original_id):
+    for mode in ("ambiguous_conflict", "broken_rejection"):
+        unknown_workspace_write(mode, "use", original_id)
+    for mode in ("disconnect", "wrong_name", "conflicting"):
+        name = "断线测试" + mode
+        unknown_workspace_write(mode, "create", "--name", name)
+        expect_error("workspace_access_denied", "account", "create", "--name", "旧选择")
+        session = cli_json("workspace", "list")
+        created = session["active_workspace_id"]
+        assert [w["id"] for w in session["workspaces"] if w["name"] == name] == [created]
+        assert not as_list(cli_json("account", "list"), "accounts")
+        if mode == "disconnect":
+            unknown_workspace_write("gateway_failure", "invite", "create", "--role", "viewer")
+            unknown_workspace_write("disconnect", "use", original_id)
+            assert cli_json("workspace", "list")["active_workspace_id"] == original_id
+            cli_json("workspace", "use", created)
+        unknown_workspace_write("disconnect", "rename", "--name", "改名后")
+        assert cli_json("workspace", "current")["name"] == "改名后"
+        unknown_workspace_write("disconnect", "delete", "--confirm-name", "改名后")
+        session = cli_json("workspace", "list")
+        assert session["active_workspace_id"] == original_id
+        assert all(w["id"] != created for w in session["workspaces"])
+        record("workspace.response." + mode, True)
 
 
 def check_changed_selection(case, action, arguments, other_account):
@@ -615,6 +684,21 @@ def main():
     record("workspace.unselected.no-write", not as_list(cli_json("account", "list"), "accounts"))
     workspace_id = created.get("active_workspace_id")
     record("workspace.create", bool(workspace_id), str(created)[:120])
+    from pathlib import Path
+    damaged = Path(WORK) / "damaged.json"
+    for content in ('{}', '{"token":"private"}', '{"token":"private"', '[null,"private",null]',
+                    '{"token":"private","token":"other"}',
+                    json.dumps(dict(server=BASE, token=None, active_workspace_id=workspace_id)),
+                    json.dumps(dict(server=BASE, token="private")),
+                    json.dumps(dict(server=None, token="private", active_workspace_id=None))):
+        damaged.write_text(content)
+        result = subprocess.run([CLI, "--json", "auth", "login", "--email", "e2e@example.invalid",
+                                 "--password-stdin"], env=dict(ENV, FT_CLI_STATE=str(damaged)),
+                                input="E2ePass-1234", text=True, capture_output=True, timeout=8)
+        assert result.returncode and json.loads(result.stdout) == {"error":{"code":"state_read_failed"}}
+        assert damaged.read_text() == content and "private" not in result.stdout + result.stderr
+    record("auth.state.damaged", True)
+    check_workspace_writes(workspace_id)
     listed = cli_json("workspace", "list")
     record("workspace.list", any(w.get("id") == workspace_id for w in as_list(listed, "workspaces")), str(listed)[:160])
     # 两个进程共享原令牌，其中一个切换工作区后，另一个不能误写。
@@ -627,6 +711,7 @@ def main():
         with open(ENV["FT_CLI_STATE"], "w", encoding="utf-8") as target:
             json.dump(dict(json.loads(snapshot), active_workspace_id=bad), target)
         assert expect_error("workspace_id_invalid", "ledger", "version") == {"error": {"code": "workspace_id_invalid"}}
+        expect_error("workspace_id_invalid", "workspace", "rename", "--name", "错误选择")
     record("workspace.invalid_local_id", True)
     ENV["FT_CLI_STATE"] = os.path.join(WORK, "previous.json")
     with open(ENV["FT_CLI_STATE"], "w", encoding="utf-8") as target:

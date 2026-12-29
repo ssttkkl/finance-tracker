@@ -37,7 +37,53 @@ pub(super) enum InviteCommand {
     },
 }
 
-fn segment(base: &str, template: &str, field: &str, value: &str) -> Result<reqwest::Url, String> {
+const UNKNOWN: &str = "result_unknown 工作区操作结果未知，请先用 ft workspace list 刷新工作区，再按需查看成员，避免重复提交";
+
+async fn submit<I: Serialize, O: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    url: impl reqwest::IntoUrl,
+    operation: auth::Operation<I, O>,
+    body: Option<&I>,
+    token: &str,
+) -> Result<O, String> {
+    let request = identity_request(client, url, operation, body)?;
+    let (status, value) = exchange(request, Some(token)).await.map_err(|err| {
+        if err.is_connect() {
+            "network_unavailable 网络异常"
+        } else if err.is_builder() {
+            "invalid_parameter"
+        } else {
+            UNKNOWN
+        }
+    })?;
+    if status.is_client_error() && status != reqwest::StatusCode::REQUEST_TIMEOUT {
+        let error = &value["error"];
+        let code = error["code"]
+            .as_str()
+            .filter(|code| maintenance::safe_code(code) && *code != "result_unknown")
+            .ok_or(UNKNOWN)?;
+        for field in [&value, error, &error["details"]] {
+            if field
+                .get("commit_state")
+                .is_some_and(|s| s != "not_committed")
+            {
+                return Err(UNKNOWN.into());
+            }
+        }
+        return Err(format!("{code} (HTTP {})", status.as_u16()));
+    }
+    if status != reqwest::StatusCode::OK {
+        return Err(UNKNOWN.into());
+    }
+    decode_identity(value).map_err(|_| UNKNOWN.into())
+}
+
+pub(super) fn segment(
+    base: &str,
+    template: &str,
+    field: &str,
+    value: &str,
+) -> Result<reqwest::Url, String> {
     if value.trim().is_empty() || matches!(value, "." | "..") {
         return Err("invalid_parameter".into());
     }
@@ -101,7 +147,11 @@ async fn scoped<I: Serialize, O: serde::de::DeserializeOwned>(
             .map_err(|_| "protocol_error")?,
     };
     url.query_pairs_mut().append_pair("workspace_id", active);
-    identity_at(client, url, operation, body, Some(token)).await
+    if operation.method == "GET" {
+        identity_at(client, url, operation, body, Some(token)).await
+    } else {
+        submit(client, url, operation, body, token).await
+    }
 }
 
 pub(super) async fn execute(
@@ -148,23 +198,25 @@ pub(super) async fn execute(
         }
         Use { workspace_id } => {
             let url = workspace_selection_url(base, &workspace_id)?;
-            let value =
-                identity_at(client, url, auth::SELECT_WORKSPACE, None, Some(&token)).await?;
+            let value = submit(client, url, auth::SELECT_WORKSPACE, None, &token).await?;
             if value.active_workspace_id.as_ref() != Some(&workspace_id) {
-                return Err("protocol_error".into());
+                return Err(UNKNOWN.into());
             }
             value
         }
         Create { name } => {
-            let value = identity(
+            let request = auth::CreateWorkspaceRequest { name };
+            let value = submit(
                 client,
-                base,
+                format!("{base}{}", auth::CREATE_WORKSPACE.path),
                 auth::CREATE_WORKSPACE,
-                Some(&auth::CreateWorkspaceRequest { name }),
-                Some(&token),
+                Some(&request),
+                &token,
             )
             .await?;
-            created_workspace_id(&value)?;
+            if value.name != request.name.trim() || created_workspace_id(&value).is_err() {
+                return Err(UNKNOWN.into());
+            }
             auth::SessionState {
                 user: value.user,
                 active_workspace_id: value.active_workspace_id,
@@ -192,7 +244,7 @@ pub(super) async fn execute(
                     .iter()
                     .any(|w| w.id == id && w.name == value.name)
             {
-                return Err("protocol_error".into());
+                return Err(UNKNOWN.into());
             }
             auth::SessionState {
                 user: value.user,
@@ -219,7 +271,7 @@ pub(super) async fn execute(
                 || value.workspaces.iter().any(|w| w.id == id)
                 || (!value.workspaces.is_empty() && value.active_workspace_id.is_none())
             {
-                return Err("protocol_error".into());
+                return Err(UNKNOWN.into());
             }
             auth::SessionState {
                 user: value.user,
@@ -258,7 +310,7 @@ pub(super) async fn execute(
                     .iter()
                     .any(|m| m.user_id == user_id && json!(m.role) == request.role)
             {
-                return Err("protocol_error".into());
+                return Err(UNKNOWN.into());
             }
             return members(
                 id,
@@ -266,7 +318,8 @@ pub(super) async fn execute(
                     workspace: m.workspace,
                     members: m.members,
                 },
-            );
+            )
+            .map_err(|_| UNKNOWN.into());
         }
         Member(MemberCommand::Remove { user_id, workspace }) => {
             let id = scope(state, workspace)?;
@@ -281,7 +334,7 @@ pub(super) async fn execute(
             )
             .await?;
             if !removed.ok || removed.removed != user_id {
-                return Err("protocol_error".into());
+                return Err(UNKNOWN.into());
             }
             return Ok(json!({"ok":true}));
         }
@@ -306,7 +359,7 @@ pub(super) async fn execute(
                 || json!(invitation.role) != request.role
                 || invitation.expires_in_days != 7
             {
-                return Err("protocol_error".into());
+                return Err(UNKNOWN.into());
             }
             return Ok(
                 json!({"role":invitation.role,"token":invitation.token,"expires_in_days":invitation.expires_in_days}),
@@ -314,14 +367,14 @@ pub(super) async fn execute(
         }
         Invite(InviteCommand::Accept { token: invite }) => {
             let url = segment(base, auth::ACCEPT_INVITATION.path, "{token}", &invite)?;
-            let value =
-                identity_at(client, url, auth::ACCEPT_INVITATION, None, Some(&token)).await?;
+            let value = submit(client, url, auth::ACCEPT_INVITATION, None, &token).await?;
             if value.active_workspace_id.is_none() {
-                return Err("protocol_error".into());
+                return Err(UNKNOWN.into());
             }
             value
         }
         Invite(InviteCommand::Preview { .. }) => unreachable!(),
     };
-    session::publish(state, result)
+    session::check(&result).map_err(|_| UNKNOWN)?;
+    session::save_session(state, state.clone(), result)
 }

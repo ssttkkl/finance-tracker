@@ -61,6 +61,16 @@ Rust CLI MUST 支持 auth register、login、status、logout。注册与登录 M
 - **WHEN** 用户通过标准输入登录，使用 workspace list、current、use 或 create 查看和选择工作区
 - **THEN** list、use 和 create 返回会话，current 返回活动工作区。命令沿用原有 Kotlin 业务字段，未选工作区不得尝试操作其他工作区
 
+#### Scenario: 工作区写入后收不到可靠结果
+
+- **WHEN** 工作区、成员或邀请写入可能已送达，响应中断、服务异常或成功内容与提交不符
+- **THEN** 命令非零退出，JSON 错误包含 result_unknown 和 commit_state=unknown。不得自动重发或用该响应切换工作区。用户可以用 workspace list 刷新会话，再查看成员。创建邀请时丢失的令牌无法补查
+
+#### Scenario: 本地会话文件损坏
+
+- **WHEN** 已有状态文件无法读取或格式损坏
+- **THEN** 终端停止操作并保留文件，不把损坏状态当成首次登录，也不打印文件内容
+
 #### Scenario: 并发登录和退出
 
 - **WHEN** 一个终端请求尚未完成，另一个终端在同一状态文件登录新会话
