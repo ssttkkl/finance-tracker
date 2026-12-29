@@ -2,7 +2,7 @@ import { chromium, test, expect, type APIRequestContext, type Page } from "@play
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { activeSession, clickStableComposeTarget, installComposeApiFixtures, stableComposeBounds, typeIntoComposeInput } from "./compose-fixtures";
+import { activeSession, cashAccount, clickStableComposeTarget, installComposeApiFixtures, openCashLedger, stableComposeBounds, typeIntoComposeInput } from "./compose-fixtures";
 
 const byId = (page: Page, id: string) => page.locator(`[id="${id}"]:visible`).last();
 const click = (page: Page, id: string) => clickStableComposeTarget(page, byId(page, id));
@@ -1236,13 +1236,16 @@ test("批量设置分类只刷新在线收支列表", async ({ page, baseURL }, 
 });
 
 test("关闭 Web 详情、导入和分类弹窗后主画布保持可交互", async ({ page }, info) => {
-  await installComposeApiFixtures(page);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/w/workspace-1/");
+  const ledger = await openCashLedger(page, [{
+    occurred_at: "2026-10-01T02:00:00Z", amount: "-28.50", currency: "CNY",
+    counterparty: "咖啡店", note: "拿铁", record_type: "consumption",
+  }]);
+  const { items } = await ledger.json();
+  expect(items).toHaveLength(1);
+  const id = items[0].projection_id;
   await expect(byId(page, "ledger.screen")).toBeVisible();
-
-  const row = page.locator('[id="ledger.record-cash-entry:2001"]:visible').last();
-  await clickStableComposeTarget(page, row);
+  await click(page, `ledger.record-${id}`);
   await click(page, "ledger.record-panel.close");
   await expect(byId(page, "ledger.screen")).toBeVisible();
 
@@ -1251,7 +1254,7 @@ test("关闭 Web 详情、导入和分类弹窗后主画布保持可交互", asy
   await click(page, "cash.import.close");
   await expect(byId(page, "ledger.screen")).toBeVisible();
 
-  await clickStableComposeTarget(page, page.locator('[id="ledger.record-checkbox-cash-entry:2001"]:visible').last());
+  await click(page, `ledger.record-checkbox-${id}`);
   await click(page, "ledger.batch-category");
   await expect(byId(page, "ledger.category-dialog")).toBeVisible();
   await click(page, "ledger.category.cancel");
@@ -1265,7 +1268,7 @@ test("关闭 Web 详情、导入和分类弹窗后主画布保持可交互", asy
 });
 
 test("现金金额错误显示、聚焦并在修正后清除", async ({ page }, info) => {
-  await installComposeApiFixtures(page);
+  await installComposeApiFixtures(page, { cashAccounts: [cashAccount] });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/w/workspace-1/");
   await expect(page.locator('[id="session.connection"]:visible')).toHaveCount(0);

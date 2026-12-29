@@ -9,6 +9,7 @@ export type ComposeSession = {
 
 type FixtureOptions = {
   seedToken?: boolean;
+  cashAccounts?: (typeof cashAccount)[];
   initialSession?: ComposeSession | null;
   loginSession?: ComposeSession;
   loginError?: boolean;
@@ -291,7 +292,9 @@ export async function openCashLedger(page: Page, entries: CashEntry[]) {
   await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
   const loaded = page.waitForResponse(r => r.url().endsWith("/cash-ledger/page") && r.request().method() === "POST");
   await page.goto(`/w/${workspace}/`);
-  expect((await loaded).ok()).toBe(true);
+  const response = await loaded;
+  expect(response.ok()).toBe(true);
+  return response;
 }
 
 const investmentEvent = {
@@ -428,7 +431,7 @@ export async function installComposeApiFixtures(
     if (state.session?.active_workspace_id &&
         request.headers()["x-ft-workspace-id"] === state.session.active_workspace_id) {
       if (pathname === "/api/v1/cash-ledger/catalog" && method === "GET") {
-        return json({ accounts: [], categories: { revision: categoryRevision, items: state.categoryItems.map(catalogItem) }, options: { record_types: [], relation_types: [] } });
+        return json({ accounts: options.cashAccounts ?? [], categories: { revision: categoryRevision, items: state.categoryItems.map(catalogItem) }, options: { record_types: [], relation_types: [] } });
       }
       if (pathname === "/api/v1/cash-ledger/page" && method === "POST") {
         const { limit, start_index } = JSON.parse(body ?? "{}");

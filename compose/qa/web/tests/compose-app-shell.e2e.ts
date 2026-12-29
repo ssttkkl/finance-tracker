@@ -395,11 +395,12 @@ const name = scenario === "committed" ? "手工记账回包丢失后从原按钮
   scenario === "session-changed" ? "手工记账核实期间更换令牌后不再提交" : "手工记账保存失败后从原按钮继续保存";
 test(name, async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 900 });
-  await installComposeApiFixtures(page);
+  await installComposeApiFixtures(page, { cashAccounts: [cashAccount] });
   const commands: Array<{ key?: string; workspace?: string; accounts?: string; body: string | null }> = [];
   const receipt = {
     receipt_id: "00000000-0000-4000-8000-000000000001", committed: true,
-    operation_kind: "cash_create_manual", created_at: "2026-11-19T00:00:00Z", ledger_seq: "0",
+    operation_kind: "cash_create_manual", created_at: "2026-11-19T00:00:00Z", ledger_seq: "1",
+    status: "success", retained_transaction_id: "42",
   };
   const askedKeys: Array<string | null> = [];
   await page.route("**/api/v1/cash-mutations/receipts/by-key?**", async route => {

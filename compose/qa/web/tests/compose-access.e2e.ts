@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { captureBrowserDiagnostics, clickComposeTarget, clickStableComposeTarget, installComposeApiFixtures, type BrowserDiagnostics, typeIntoComposeInput } from "./compose-fixtures";
 
 const browserDiagnostics = new WeakMap<import("@playwright/test").Page, BrowserDiagnostics>();
@@ -52,17 +52,25 @@ const expectAuthOutlineTopRelativeTo = async (
   expect(Math.abs((elementBox?.y ?? 0) + 8 - (containerBox?.y ?? 0) - expectedTop)).toBeLessThanOrEqual(2);
 };
 
-const expectTopRelativeTo = async (
-  element: import("@playwright/test").Locator,
-  container: import("@playwright/test").Locator,
-  expectedTop: number,
-) => {
-  const elementBox = await element.boundingBox();
-  const containerBox = await container.boundingBox();
-  expect(elementBox).not.toBeNull();
-  expect(containerBox).not.toBeNull();
-  const actualTop = (elementBox?.y ?? 0) - (containerBox?.y ?? 0);
-  expect(Math.abs(actualTop - expectedTop), `actual=${actualTop}, expected=${expectedTop}, element=${JSON.stringify(elementBox)}, container=${JSON.stringify(containerBox)}`).toBeLessThanOrEqual(2);
+const expectRegistrationSpacing = async (page: Page) => {
+  // Measure adjacent controls so font rounding in one field cannot shift every assertion below it.
+  const bounds = async (id: string) => {
+    const box = await page.locator(`[id="auth.${id}"]`).last().boundingBox();
+    expect(box, id).not.toBeNull();
+    return box!;
+  };
+  const email = await bounds("email.control");
+  const password = await bounds("password.control");
+  const confirmation = await bounds("confirm-password.control");
+  const submit = await bounds("submit");
+  for (const [field, next, height, gap] of [
+    [email, password, 65, 15],
+    [password, confirmation, 85, 11],
+    [confirmation, submit, 65, 27],
+  ] as const) {
+    expect(Math.abs(field.height - height)).toBeLessThanOrEqual(2);
+    expect(Math.abs(next.y - field.y - field.height - gap)).toBeLessThanOrEqual(2);
+  }
 };
 
 const expectCenteredAuthCard = async (page: import("@playwright/test").Page, width: number) => {
@@ -140,9 +148,8 @@ test("Compose 认证页面匹配确认稿的布局、标题与校验", async ({ 
     await expectCenteredAuthCard(page, width);
     if (width !== 390) {
       const cardBox = await card.boundingBox();
-      await expectAuthOutlineTopRelativeTo(page.locator('[id="auth.password.control"]').last(), card, 170);
-      await expectAuthOutlineTopRelativeTo(page.locator('[id="auth.confirm-password.control"]').last(), card, 266);
-      await expectTopRelativeTo(page.locator('[id="auth.submit"]').last(), card, 351);
+      await expectAuthOutlineTopRelativeTo(page.locator('[id="auth.email.control"]').last(), card, 90);
+      await expectRegistrationSpacing(page);
       const backBox = await page.locator('[id="auth.back"]').last().boundingBox();
       expect(backBox).not.toBeNull();
       expect((backBox?.x ?? 0)).toBeGreaterThanOrEqual((cardBox?.x ?? 0) + 32);
