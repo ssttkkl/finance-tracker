@@ -1213,6 +1213,24 @@
   },
   {
    "kind": "http",
+   "method": "GET",
+   "path": "/api/v1/admin/assistant/models",
+   "handler": "admin::models"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
+   "path": "/api/v1/admin/assistant/test",
+   "handler": "admin::probe"
+  },
+  {
+   "kind": "http",
+   "method": "GET",
+   "path": "/api/v1/admin/system-settings",
+   "handler": "admin::settings"
+  },
+  {
+   "kind": "http",
    "method": "POST",
    "path": "/api/v1/auth/invitations",
    "handler": "create_invitation"
@@ -2315,6 +2333,21 @@
     "handler": "update_investment_account"
    },
    {
+    "method": "GET",
+    "path": "/api/v1/admin/assistant/models",
+    "handler": "admin::models"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/admin/assistant/test",
+    "handler": "admin::probe"
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/admin/system-settings",
+    "handler": "admin::settings"
+   },
+   {
     "method": "POST",
     "path": "/api/v1/auth/invitations",
     "handler": "create_invitation"
@@ -2847,6 +2880,14 @@
    },
    {
     "method": "GET",
+    "path": "/api/v1/admin/assistant/models"
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/admin/system-settings"
+   },
+   {
+    "method": "GET",
     "path": "/api/v1/auth/workspaces/{workspace_id}/members"
    },
    {
@@ -2920,6 +2961,10 @@
    {
     "method": "PATCH",
     "path": "/api/v1/investment-events/{event_id}"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/admin/assistant/test"
    },
    {
     "method": "POST",

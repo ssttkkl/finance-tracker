@@ -1,6 +1,9 @@
+mod check;
+mod response;
 use super::request::Input;
 use super::*;
 use axum::response::sse::{Event, Sse};
+pub(crate) use check::self_check;
 use std::{convert::Infallible, time::Duration};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -42,9 +45,7 @@ async fn read_json(mut response: reqwest::Response, limit: usize) -> FtResult<Va
 
 async fn post(service: &Assistant, input: &Input, stream: bool) -> FtResult<reqwest::Response> {
     let response = service
-        .http
-        .post(service.endpoint.clone())
-        .bearer_auth(&service.key)
+        .authorize(service.http.post(service.url(stream, false)))
         .timeout(Duration::from_secs(if stream { 60 } else { 45 }))
         .header(
             "Accept",
@@ -54,7 +55,7 @@ async fn post(service: &Assistant, input: &Input, stream: bool) -> FtResult<reqw
                 "application/json"
             },
         )
-        .json(&input.payload)
+        .json(&service.protocol.payload(&input.payload, stream)?)
         .send()
         .await
         .map_err(|_| unavailable())?;
@@ -112,14 +113,7 @@ fn checked(input: &Input, mut message: Value, finish: &Value) -> FtResult<Value>
 
 pub(super) async fn complete(service: &Assistant, input: &Input) -> FtResult<Value> {
     let result = read_json(post(service, input, false).await?, LIMIT).await?;
-    let [choice] = result["choices"]
-        .as_array()
-        .ok_or_else(unavailable)?
-        .as_slice()
-    else {
-        return Err(unavailable());
-    };
-    checked(input, choice["message"].clone(), &choice["finish_reason"])
+    response::decode(service.protocol, input, &result)
 }
 
 async fn send(tx: &Sender, kind: &str, value: Value) -> FtResult<()> {
@@ -149,12 +143,6 @@ fn fragment(v: &Value) -> FtResult<&str> {
 
 impl Answer {
     fn push<'a>(&mut self, frame: &'a Value) -> FtResult<&'a str> {
-        if frame.get("error").is_some() {
-            if self.text.is_empty() && !self.tool && self.finish.is_null() && overflow(frame) {
-                return Err(FtError::bad_request(OVERFLOW));
-            }
-            return Err(unavailable());
-        }
         let choices = frame["choices"].as_array().ok_or_else(unavailable)?;
         if choices.is_empty() {
             return Ok("");
@@ -224,18 +212,24 @@ async fn read_stream(
             }
             let raw = std::str::from_utf8(&line).map_err(|_| unavailable())?;
             if let Some(payload) = raw.strip_prefix("data:") {
-                if payload.trim() == "[DONE]" {
+                if service.protocol == Protocol::OpenAi && payload.trim() == "[DONE]" {
                     access.recheck_read(state).await?;
                     return answer.finish(input);
                 }
                 let frame = serde_json::from_str(payload).map_err(|_| unavailable())?;
-                let text = answer.push(&frame)?;
+                let offset = answer.text.len();
+                let done = answer.frame(service.protocol, &frame)?;
+                let text = &answer.text[offset..];
                 if !text.is_empty() {
                     if !authorized {
                         access.recheck_read(state).await?;
                         authorized = true;
                     }
                     send(tx, "text", json!(text)).await?;
+                }
+                if done {
+                    access.recheck_read(state).await?;
+                    return answer.finish(input);
                 }
             }
             line.clear();

@@ -810,7 +810,7 @@ mod workspace_tests {
             .is_err()
         );
         assert!(decode_identity::<auth::SessionState>(serde_json::json!({
-            "user":user, "active_workspace_id":"a", "workspaces":[["a","家庭","admin"]]
+            "user":user, "active_workspace_id":"a", "system_admin":false,"workspaces":[["a","家庭","admin"]]
         }))
         .is_err());
     }
@@ -831,7 +831,7 @@ mod workspace_tests {
     fn created_workspace_must_match_the_active_membership() {
         let mut value: auth::CreatedWorkspace = serde_json::from_value(serde_json::json!({
             "user":{"email":"test@example.invalid","id":"u"},"active_workspace_id":"a",
-            "workspaces":[{"id":"a","name":"家庭","role":"admin"}],
+            "system_admin":false,"workspaces":[{"id":"a","name":"家庭","role":"admin"}],
             "id":"a","name":"家庭","role":"admin"
         }))
         .unwrap();

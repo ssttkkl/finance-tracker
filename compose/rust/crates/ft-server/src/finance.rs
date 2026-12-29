@@ -1,10 +1,10 @@
 //! 融资关系与组合聚合视图。
 
+use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 use ft_core::error::{FtError, FtResult};
 use ft_core::money::Money;
 use ft_core::time::LedgerTime;
 use ft_store::Db;
-use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 use serde_json::{json, Value};
 
 use crate::state::AppState;
@@ -186,7 +186,9 @@ pub async fn list_funding_relations(state: &AppState, workspace: &str) -> FtResu
                 .fetch_all(pool)
                 .await
                 .map_err(storage)?;
-            rows.iter().map(decode_funding).collect::<FtResult<Vec<Value>>>()?
+            rows.iter()
+                .map(decode_funding)
+                .collect::<FtResult<Vec<Value>>>()?
         }
         Db::Postgres(pool) => {
             let rows = sqlx::query("SELECT id::bigint AS id, cash_transaction_component_id::bigint AS cash_transaction_component_id, investment_event_id::bigint AS investment_event_id, direction, status, rule_id, created_by, active_slot FROM cash_investment_funding_relations WHERE workspace_id = $1 ORDER BY id")
@@ -194,7 +196,9 @@ pub async fn list_funding_relations(state: &AppState, workspace: &str) -> FtResu
                 .fetch_all(pool)
                 .await
                 .map_err(storage)?;
-            rows.iter().map(decode_funding).collect::<FtResult<Vec<Value>>>()?
+            rows.iter()
+                .map(decode_funding)
+                .collect::<FtResult<Vec<Value>>>()?
         }
     };
     Ok(json!({ "items": items }))
@@ -271,7 +275,8 @@ pub async fn portfolio_summary(
                 .collect::<FtResult<Vec<_>>>()?
         }
     };
-    let mut buckets: Vec<((String, Option<String>, String), i64, ft_core::money::Money)> = Vec::new();
+    type Bucket = ((String, Option<String>, String), i64, ft_core::money::Money);
+    let mut buckets: Vec<Bucket> = Vec::new();
     for (month, currency, record_type, amount) in rows {
         let key = (month, currency, record_type);
         let value = Money::parse(&amount)?;

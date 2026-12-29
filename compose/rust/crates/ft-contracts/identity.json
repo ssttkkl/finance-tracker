@@ -8,7 +8,7 @@
     "Credentials": {"email": "String", "password": "String"},
     "UserSummary": {"email": "String", "id": "String"},
     "WorkspaceSummary": {"id": "String", "name": "String", "role": "Role"},
-    "SessionState": {"user": "UserSummary", "active_workspace_id": "String?", "workspaces": "WorkspaceSummary[]"},
+    "SessionState": {"user": "UserSummary", "active_workspace_id": "String?", "workspaces": "WorkspaceSummary[]", "system_admin": "bool"},
     "SessionResponse": {"token": "String", "extends": "SessionState"},
     "CreateWorkspaceRequest": {"name": "String"},
     "CreatedWorkspace": {"extends": "SessionState", "id": "String", "name": "String", "role": "Role"},

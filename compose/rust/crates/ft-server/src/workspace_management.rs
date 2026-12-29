@@ -33,12 +33,14 @@ pub(crate) async fn rename_workspace(
     .await?;
     let SessionState {
         user,
+        system_admin,
         workspaces,
         active_workspace_id,
-    } = tx.session(&admin, false).await?;
+    } = tx.session(&state.config, &admin, false).await?;
     tx.commit().await?;
     Ok(Json(RenamedWorkspace {
         user,
+        system_admin,
         workspaces,
         active_workspace_id,
         id: admin.workspace,
@@ -67,12 +69,14 @@ pub(crate) async fn delete_workspace(
         .await?;
     let SessionState {
         user,
+        system_admin,
         workspaces,
         active_workspace_id,
-    } = tx.session(&admin, true).await?;
+    } = tx.session(&state.config, &admin, true).await?;
     tx.commit().await?;
     Ok(Json(DeletedWorkspace {
         user,
+        system_admin,
         workspaces,
         active_workspace_id,
         deleted: admin.workspace,

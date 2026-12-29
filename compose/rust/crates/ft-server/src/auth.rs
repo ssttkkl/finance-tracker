@@ -265,6 +265,7 @@ pub async fn register(state: &AppState, body: Credentials) -> FtResult<SessionRe
     let token = insert_session(state, &mut tx, &user_id, None).await?;
     tx.commit().await?;
     Ok(SessionResponse {
+        system_admin: state.config.is_admin(&user_id),
         token,
         user: UserSummary { id: user_id, email },
         active_workspace_id: None,
@@ -328,6 +329,7 @@ async fn finish_session(
     let token = insert_session(state, &mut tx, &user_id, active.as_deref()).await?;
     tx.commit().await?;
     Ok(SessionResponse {
+        system_admin: state.config.is_admin(&user_id),
         token,
         user: UserSummary { id: user_id, email },
         active_workspace_id: active,
@@ -335,7 +337,8 @@ async fn finish_session(
     })
 }
 
-pub async fn session_state(db: &Db, token: &str) -> FtResult<SessionState> {
+pub async fn session_state(state: &AppState, token: &str) -> FtResult<SessionState> {
+    let db = &state.db;
     // 同一次读取确定身份、当前工作区和角色。新用户可能还没有工作区。
     const SQL: &str = "SELECT s.user_id, u.email, s.active_workspace_id,
         w.id, w.name, m.role
@@ -346,6 +349,7 @@ pub async fn session_state(db: &Db, token: &str) -> FtResult<SessionState> {
     let digest = token_digest(token);
     let session = match db {
         Db::Sqlite(pool) => session_from_rows(
+            &state.config,
             &sqlx::query(SQL)
                 .bind(&digest)
                 .fetch_all(pool)
@@ -353,6 +357,7 @@ pub async fn session_state(db: &Db, token: &str) -> FtResult<SessionState> {
                 .map_err(storage)?,
         ),
         Db::Postgres(pool) => session_from_rows(
+            &state.config,
             &sqlx::query(SQL)
                 .bind(&digest)
                 .fetch_all(pool)
@@ -388,7 +393,7 @@ pub async fn session_state(db: &Db, token: &str) -> FtResult<SessionState> {
     Ok(session)
 }
 
-fn session_from_rows<R: Row>(rows: &[R]) -> FtResult<SessionState>
+fn session_from_rows<R: Row>(config: &crate::config::Config, rows: &[R]) -> FtResult<SessionState>
 where
     for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> Option<String>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
@@ -406,9 +411,11 @@ where
     }
     let active_workspace_id = get_opt_str(first, "active_workspace_id")?
         .filter(|id| workspaces.iter().any(|item| &item.id == id));
+    let id = get_str(first, "user_id")?;
     Ok(SessionState {
+        system_admin: config.is_admin(&id),
         user: UserSummary {
-            id: get_str(first, "user_id")?,
+            id,
             email: get_str(first, "email")?,
         },
         active_workspace_id,
@@ -467,15 +474,17 @@ pub async fn create_workspace(
     tx.join(&id, &principal.user_id, "admin", &now).await?;
     let SessionState {
         user,
+        system_admin,
         active_workspace_id,
         workspaces,
-    } = tx.activate(token, principal, &id).await?;
+    } = tx.activate(&state.config, token, principal, &id).await?;
     tx.commit().await?;
     Ok(CreatedWorkspace {
         id,
         name: name.to_owned(),
         role: Role::Admin,
         user,
+        system_admin,
         active_workspace_id,
         workspaces,
     })
@@ -488,7 +497,9 @@ pub async fn select_workspace(
     workspace: &str,
 ) -> FtResult<SessionState> {
     let mut tx = crate::workspace_access::WorkspaceTx::begin(state, Some(workspace), token).await?;
-    let session = tx.activate(token, principal, workspace).await?;
+    let session = tx
+        .activate(&state.config, token, principal, workspace)
+        .await?;
     tx.commit().await?;
     Ok(session)
 }

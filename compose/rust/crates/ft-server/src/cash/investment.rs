@@ -87,6 +87,13 @@ pub(crate) async fn create(
     let now = LedgerTime::now();
     let amount_text = amount.stored_text(state.db.dialect());
 
+    let receipt = Receipt {
+        receipt_id: &receipt_id,
+        workspace,
+        user_id,
+        key: idempotency_key,
+        digest: &digest,
+    };
     let (transaction_id, ledger_seq) = match &mut locked {
         WorkspaceTx::Sqlite(tx) => {
             let id: i64 = sqlx::query_scalar(
@@ -113,18 +120,7 @@ pub(crate) async fn create(
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(storage)?;
-            insert_receipt_sqlite(
-                tx,
-                &receipt_id,
-                workspace,
-                user_id,
-                idempotency_key,
-                &digest,
-                id,
-                seq,
-                now,
-            )
-            .await?;
+            insert_receipt_sqlite(tx, receipt, id, seq, now).await?;
             (id, seq)
         }
         WorkspaceTx::Postgres(tx) => {
@@ -152,18 +148,7 @@ pub(crate) async fn create(
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(storage)?;
-            insert_receipt_postgres(
-                tx,
-                &receipt_id,
-                workspace,
-                user_id,
-                idempotency_key,
-                &digest,
-                id,
-                seq,
-                now,
-            )
-            .await?;
+            insert_receipt_postgres(tx, receipt, id, seq, now).await?;
             (id, seq)
         }
     };
@@ -181,23 +166,27 @@ fn summary(transaction_id: i64, ledger_seq: i64) -> String {
     json!({ "transaction_id": transaction_id, "ledger_seq": ledger_seq }).to_string()
 }
 
+struct Receipt<'a> {
+    receipt_id: &'a str,
+    workspace: &'a str,
+    user_id: &'a str,
+    key: &'a str,
+    digest: &'a str,
+}
+
 async fn insert_receipt_sqlite(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    receipt_id: &str,
-    workspace: &str,
-    user_id: &str,
-    key: &str,
-    digest: &str,
+    receipt: Receipt<'_>,
     transaction_id: i64,
     ledger_seq: i64,
     now: LedgerTime,
 ) -> FtResult<()> {
     sqlx::query("INSERT INTO cash_mutation_receipts (id, workspace_id, user_id, idempotency_key, request_digest, operation_kind, result_summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'manual_create', ?6, ?7)")
-        .bind(receipt_id)
-        .bind(workspace)
-        .bind(user_id)
-        .bind(key)
-        .bind(digest)
+        .bind(receipt.receipt_id)
+        .bind(receipt.workspace)
+        .bind(receipt.user_id)
+        .bind(receipt.key)
+        .bind(receipt.digest)
         .bind(summary(transaction_id, ledger_seq))
         .bind(now.sqlite_text())
         .execute(&mut **tx)
@@ -208,21 +197,17 @@ async fn insert_receipt_sqlite(
 
 async fn insert_receipt_postgres(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    receipt_id: &str,
-    workspace: &str,
-    user_id: &str,
-    key: &str,
-    digest: &str,
+    receipt: Receipt<'_>,
     transaction_id: i64,
     ledger_seq: i64,
     now: LedgerTime,
 ) -> FtResult<()> {
     sqlx::query("INSERT INTO cash_mutation_receipts (id, workspace_id, user_id, idempotency_key, request_digest, operation_kind, result_summary, created_at) VALUES ($1, $2, $3, $4, $5, 'manual_create', $6::json, $7::timestamptz)")
-        .bind(receipt_id)
-        .bind(workspace)
-        .bind(user_id)
-        .bind(key)
-        .bind(digest)
+        .bind(receipt.receipt_id)
+        .bind(receipt.workspace)
+        .bind(receipt.user_id)
+        .bind(receipt.key)
+        .bind(receipt.digest)
         .bind(summary(transaction_id, ledger_seq))
         .bind(now.sqlite_text())
         .execute(&mut **tx)

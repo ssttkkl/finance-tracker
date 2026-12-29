@@ -5,11 +5,11 @@ pub(crate) mod read;
 pub(crate) use batch::import_batch;
 pub(crate) mod evidence;
 
-use ft_core::error::{FtError, FtResult};
-use ft_core::time::LedgerTime;
-use ft_core::investment::RECORD_TYPES;
-use ft_store::Db;
 use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
+use ft_core::error::{FtError, FtResult};
+use ft_core::investment::RECORD_TYPES;
+use ft_core::time::LedgerTime;
+use ft_store::Db;
 use serde_json::{json, Value};
 
 use crate::state::AppState;
@@ -30,7 +30,11 @@ pub struct InvestmentInput<'a> {
     pub payload: Value,
 }
 
-pub async fn create_event(state: &AppState, access: &WorkspaceAccess, input: &InvestmentInput<'_>) -> FtResult<Value> {
+pub async fn create_event(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    input: &InvestmentInput<'_>,
+) -> FtResult<Value> {
     let workspace = access.workspace.as_str();
     let mut tx = access.begin_write(state).await?;
     let (id, occurred_at) = insert_event(&mut tx, workspace, input).await?;
@@ -112,22 +116,26 @@ pub async fn update_event_note(
     let workspace = access.workspace.as_str();
     let mut tx = access.begin_write(state).await?;
     let affected = match &mut tx {
-        WorkspaceTx::Sqlite(pool) => sqlx::query("UPDATE investment_events SET note = ?1 WHERE workspace_id = ?2 AND id = ?3")
-            .bind(note)
-            .bind(workspace)
-            .bind(event_id)
-            .execute(&mut **pool)
-            .await
-            .map_err(storage)?
-            .rows_affected(),
-        WorkspaceTx::Postgres(pool) => sqlx::query("UPDATE investment_events SET note = $1 WHERE workspace_id = $2 AND id = $3")
-            .bind(note)
-            .bind(workspace)
-            .bind(event_id)
-            .execute(&mut **pool)
-            .await
-            .map_err(storage)?
-            .rows_affected(),
+        WorkspaceTx::Sqlite(pool) => sqlx::query(
+            "UPDATE investment_events SET note = ?1 WHERE workspace_id = ?2 AND id = ?3",
+        )
+        .bind(note)
+        .bind(workspace)
+        .bind(event_id)
+        .execute(&mut **pool)
+        .await
+        .map_err(storage)?
+        .rows_affected(),
+        WorkspaceTx::Postgres(pool) => sqlx::query(
+            "UPDATE investment_events SET note = $1 WHERE workspace_id = $2 AND id = $3",
+        )
+        .bind(note)
+        .bind(workspace)
+        .bind(event_id)
+        .execute(&mut **pool)
+        .await
+        .map_err(storage)?
+        .rows_affected(),
     };
     if affected == 0 {
         return Err(FtError::not_found("investment_event_not_found"));
@@ -180,7 +188,11 @@ pub async fn put_cursor(
     }))
 }
 
-pub async fn list_cursors(state: &AppState, workspace: &str, account_id: Option<i64>) -> FtResult<Value> {
+pub async fn list_cursors(
+    state: &AppState,
+    workspace: &str,
+    account_id: Option<i64>,
+) -> FtResult<Value> {
     let items = match &state.db {
         Db::Sqlite(pool) => {
             let rows = sqlx::query("SELECT account_id, source_type, cursor_value, updated_at FROM sync_cursors WHERE workspace_id = ?1 AND (?2 IS NULL OR account_id = ?2) ORDER BY account_id, source_type")
@@ -189,7 +201,9 @@ pub async fn list_cursors(state: &AppState, workspace: &str, account_id: Option<
                 .fetch_all(pool)
                 .await
                 .map_err(storage)?;
-            rows.iter().map(decode_cursor).collect::<FtResult<Vec<Value>>>()?
+            rows.iter()
+                .map(decode_cursor)
+                .collect::<FtResult<Vec<Value>>>()?
         }
         Db::Postgres(pool) => {
             let rows = sqlx::query("SELECT account_id::bigint AS account_id, source_type, cursor_value, updated_at::text AS updated_at FROM sync_cursors WHERE workspace_id = $1 AND ($2::bigint IS NULL OR account_id = $2) ORDER BY account_id, source_type")
@@ -198,7 +212,9 @@ pub async fn list_cursors(state: &AppState, workspace: &str, account_id: Option<
                 .fetch_all(pool)
                 .await
                 .map_err(storage)?;
-            rows.iter().map(decode_cursor).collect::<FtResult<Vec<Value>>>()?
+            rows.iter()
+                .map(decode_cursor)
+                .collect::<FtResult<Vec<Value>>>()?
         }
     };
     Ok(json!({ "items": items }))

@@ -11,7 +11,7 @@ from verification_server import free_port
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 SUITES = (
-    "cat", "inv", "rel", "mb", "fin", "chain", "legacy", "upload-limits",
+    "admin", "cat", "inv", "rel", "mb", "fin", "chain", "legacy", "upload-limits",
     "fault", "real-slice", "full-bills", "cli-e2e",
 )
 COMMANDS = [SCRIPTS / "verify" / (name + ".sh") for name in SUITES] + [SCRIPTS / "corpus/run-corpus.sh"]

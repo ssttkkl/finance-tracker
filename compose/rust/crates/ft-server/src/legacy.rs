@@ -6,8 +6,8 @@
 use ft_core::error::{FtError, FtResult};
 use ft_core::money::Money;
 use ft_store::{Db, Row};
-use sqlx::Column;
 use serde_json::{json, Map, Value};
+use sqlx::Column;
 
 use crate::state::AppState;
 
@@ -88,7 +88,9 @@ where
         return value.map(Value::from).unwrap_or(Value::Null);
     }
     if let Ok(value) = row.try_get::<Option<i32>, _>(name) {
-        return value.map(|item| Value::from(i64::from(item))).unwrap_or(Value::Null);
+        return value
+            .map(|item| Value::from(i64::from(item)))
+            .unwrap_or(Value::Null);
     }
     if let Ok(value) = row.try_get::<Option<f64>, _>(name) {
         return value.map(Value::from).unwrap_or(Value::Null);
@@ -173,7 +175,9 @@ pub async fn exec(state: &AppState, sql: &str, binds: &[Bind]) -> FtResult<u64> 
 
 pub async fn scalar_i64(state: &AppState, sql: &str, binds: &[Bind]) -> FtResult<Option<i64>> {
     let rows = select(state, sql, binds).await?;
-    let Some(row) = rows.first() else { return Ok(None) };
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
     Ok(match row.get("value") {
         Some(Value::Number(number)) => number.as_i64(),
         Some(Value::String(text)) => text.parse().ok(),
@@ -198,7 +202,12 @@ fn money_field(row: &Value, name: &str) -> Value {
     money(&text_field(row, name))
 }
 
-pub async fn list_investment_events(state: &AppState, workspace: &str, after_id: i64, limit: usize) -> FtResult<Value> {
+pub async fn list_investment_events(
+    state: &AppState,
+    workspace: &str,
+    after_id: i64,
+    limit: usize,
+) -> FtResult<Value> {
     let rows = select(
         state,
         "SELECT id, account_id, record_type, record_subtype, cast(occurred_at AS TEXT) AS occurred_at, cast(from_amount AS TEXT) AS from_amount, cast(to_amount AS TEXT) AS to_amount, cast(commission AS TEXT) AS commission, currency, from_ticker, to_ticker, note FROM investment_events WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?",
@@ -236,11 +245,20 @@ pub async fn investment_portfolio(state: &AppState, workspace: &str) -> FtResult
         &[Bind::Text(workspace.to_string())],
     )
     .await?;
-    let mut buckets: std::collections::BTreeMap<(i64, String, String), (i64, Money)> = std::collections::BTreeMap::new();
+    let mut buckets: std::collections::BTreeMap<(i64, String, String), (i64, Money)> =
+        std::collections::BTreeMap::new();
     for row in &rows {
         let account = row.get("account_id").and_then(Value::as_i64).unwrap_or(0);
-        let currency = row.get("currency").and_then(Value::as_str).unwrap_or("").to_string();
-        let record_type = row.get("record_type").and_then(Value::as_str).unwrap_or("").to_string();
+        let currency = row
+            .get("currency")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let record_type = row
+            .get("record_type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let mut total = Money::parse("0").expect("zero");
         for field in ["from_amount", "to_amount", "commission"] {
             if let Some(text) = row.get(field).and_then(Value::as_str) {
@@ -249,9 +267,11 @@ pub async fn investment_portfolio(state: &AppState, workspace: &str) -> FtResult
                 }
             }
         }
-        let entry = buckets.entry((account, currency, record_type)).or_insert((0, Money::parse("0").expect("zero")));
+        let entry = buckets
+            .entry((account, currency, record_type))
+            .or_insert((0, Money::parse("0").expect("zero")));
         entry.0 += 1;
-        entry.1 = add(entry.1.clone(), total);
+        entry.1 = add(entry.1, total);
     }
     let items: Vec<Value> = buckets
         .into_iter()

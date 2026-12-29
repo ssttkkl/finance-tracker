@@ -38,6 +38,7 @@ data class SessionDto(
     val user: UserDto,
     @SerialName("active_workspace_id") val activeWorkspaceId: String? = null,
     @Required val workspaces: List<WorkspaceDto> = emptyList(),
+    @SerialName("system_admin") val systemAdmin: Boolean = false,
 )
 
 @Serializable
@@ -46,10 +47,11 @@ data class AuthResponseDto(
     val user: UserDto,
     @SerialName("active_workspace_id") val activeWorkspaceId: String? = null,
     @Required val workspaces: List<WorkspaceDto> = emptyList(),
+    @SerialName("system_admin") val systemAdmin: Boolean = false,
 ) {
     override fun toString(): String = "AuthResponseDto(***)"
 
-    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)
+    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces, systemAdmin)
 }
 
 @Serializable
@@ -62,11 +64,12 @@ data class CreatedWorkspaceDto(
     val user: UserDto,
     @SerialName("active_workspace_id") val activeWorkspaceId: String? = null,
     @Required val workspaces: List<WorkspaceDto> = emptyList(),
+    @SerialName("system_admin") val systemAdmin: Boolean = false,
     val id: String,
     val name: String,
     val role: Role,
 ) {
-    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)
+    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces, systemAdmin)
 }
 
 @Serializable
@@ -79,10 +82,11 @@ data class RenamedWorkspaceDto(
     val user: UserDto,
     @SerialName("active_workspace_id") val activeWorkspaceId: String? = null,
     @Required val workspaces: List<WorkspaceDto> = emptyList(),
+    @SerialName("system_admin") val systemAdmin: Boolean = false,
     val id: String,
     val name: String,
 ) {
-    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)
+    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces, systemAdmin)
 }
 
 @Serializable
@@ -90,9 +94,10 @@ data class DeletedWorkspaceDto(
     val user: UserDto,
     @SerialName("active_workspace_id") val activeWorkspaceId: String? = null,
     @Required val workspaces: List<WorkspaceDto> = emptyList(),
+    @SerialName("system_admin") val systemAdmin: Boolean = false,
     val deleted: String,
 ) {
-    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)
+    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces, systemAdmin)
 }
 
 @Serializable

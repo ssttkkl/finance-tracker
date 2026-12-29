@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from "@playwright/test";
-import { captureBrowserDiagnostics, clickStableComposeTarget, openCashLedger, stableComposeBounds, typeIntoComposeInput } from "./compose-fixtures";
+import { composeTargetBounds, captureBrowserDiagnostics, clickStableComposeTarget, openCashLedger, stableComposeBounds, typeIntoComposeInput } from "./compose-fixtures";
 
 const coffee = {
   occurred_at: "2026-10-01T02:00:00Z", amount: "-28.50", currency: "CNY",
@@ -26,7 +26,7 @@ test("cash detail shows the record type next to the counterparty account", async
   const detail = page.locator('[id="cash.current.detail"]:visible').last();
   const panel = page.locator('[id="ledger.record-panel"]:visible').last();
   await expect(detail.getByText("对方账户", { exact: true })).toBeVisible();
-  expect((await panel.boundingBox())!.y).toBeCloseTo(0, 0);
+  expect((await composeTargetBounds(page, panel)).y).toBeCloseTo(0, 0);
   await expect(detail.getByText("wzh***@qq.com（已隐藏部分信息）", { exact: true })).toBeVisible();
   await expect(detail.getByText("账号信息", { exact: true })).toHaveCount(0);
   await expect(detail.getByText("账号记录类型", { exact: true })).toHaveCount(0);
@@ -54,7 +54,7 @@ test("cash creation uses one group and keeps both forms when switching", async (
   await click("ledger.add");
   const panel = page.locator('[id="ledger.record-panel"]:visible').last();
   await expect(panel).toBeVisible();
-  expect((await panel.boundingBox())!.y).toBeCloseTo(0, 0);
+  expect((await composeTargetBounds(page, panel)).y).toBeCloseTo(0, 0);
   const form = page.locator('[id="cash.create.form"]:visible').last();
   const group = form.locator('[id="cash.create.type-group"]');
   const expense = group.getByRole("radio", { name: "支出" });
@@ -68,7 +68,7 @@ test("cash creation uses one group and keeps both forms when switching", async (
     const { x, y, width } = element.getBoundingClientRect();
     return { id: element.id, x, y, width };
   }));
-  const formBounds = (await form.boundingBox())!;
+  const formBounds = (await composeTargetBounds(page, form));
   expect(buttons.map(button => button.id)).toEqual([
     "cash.create.direction-consumption",
     "cash.create.direction-income",
@@ -94,7 +94,7 @@ test("cash creation uses one group and keeps both forms when switching", async (
   await page.mouse.wheel(0, -620);
   const ordinaryAmount = form.locator('[id="cash.create.amount"]');
   const transferAmount = form.locator('[id="cash.create.from-amount"]');
-  expect((await form.locator('[id="cash.create.currency"]').boundingBox())!.width).toBeCloseTo(112, 0);
+  expect((await composeTargetBounds(page, form.locator('[id="cash.create.currency"]'))).width).toBeCloseTo(112, 0);
   await typeIntoComposeInput(page, '[id="cash.create.amount"]', "15.80");
   await click("cash.create.direction-consumption");
   await page.keyboard.press("Tab");
@@ -108,7 +108,7 @@ test("cash creation uses one group and keeps both forms when switching", async (
   await expect(internalTransfer).toBeChecked();
   await expect(ordinaryAmount).toHaveCount(0);
   for (const id of ["from-currency", "to-currency"]) {
-    expect((await form.locator(`[id="cash.create.${id}"]`).boundingBox())!.width).toBeCloseTo(112, 0);
+    expect((await composeTargetBounds(page, form.locator(`[id="cash.create.${id}"]`))).width).toBeCloseTo(112, 0);
   }
   await typeIntoComposeInput(page, '[id="cash.create.from-amount"]', "5.60");
   await page.mouse.move(180, 640);
@@ -140,13 +140,13 @@ test("wide cash panels overlay the toolbar and dismiss from their backdrop", asy
   await openCashLedger(page, [coffee]);
   const toolbarTitle = page.locator('[id="destination.top-bar-title"]:visible').last();
   await expect(toolbarTitle).toBeVisible();
-  const toolbarBounds = (await toolbarTitle.boundingBox())!;
+  const toolbarBounds = (await composeTargetBounds(page, toolbarTitle));
   await clickStableComposeTarget(page, page.locator('[id="ledger.actions-fab"]:visible').last());
   await clickStableComposeTarget(page, page.locator('[id="ledger.add"]:visible').last());
   const panel = page.locator('[id="ledger.record-panel"]:visible').last();
   await expect(panel).toBeVisible();
-  expect((await panel.boundingBox())!.y).toBeCloseTo(16, 0);
-  expect((await page.locator('[id="cash.create.currency"]').boundingBox())!.width).toBeCloseTo(112, 0);
+  expect((await composeTargetBounds(page, panel)).y).toBeCloseTo(16, 0);
+  expect((await composeTargetBounds(page, page.locator('[id="cash.create.currency"]'))).width).toBeCloseTo(112, 0);
   await page.screenshot({ path: info.outputPath("cash-creation-toolbar-wide.png") });
   await stableComposeBounds(page, panel);
   await page.mouse.click(toolbarBounds.x + toolbarBounds.width / 2, toolbarBounds.y + toolbarBounds.height / 2);
@@ -156,7 +156,7 @@ test("wide cash panels overlay the toolbar and dismiss from their backdrop", asy
   await clickStableComposeTarget(page, page.locator('[id^="ledger.record-"]:visible').filter({ hasText: "拿铁" }).last());
   const detail = page.locator('[id="cash.current.detail"]:visible').last();
   await expect(detail).toContainText("拿铁");
-  expect((await panel.boundingBox())!.y).toBeCloseTo(16, 0);
+  expect((await composeTargetBounds(page, panel)).y).toBeCloseTo(16, 0);
   await page.screenshot({ path: info.outputPath("cash-detail-toolbar-wide.png") });
   await clickStableComposeTarget(page, page.locator('[id="cash.current.edit"]:visible').last());
   await expectAccountTypeEditor(page, panel);
@@ -205,7 +205,7 @@ test("cash creation opens one picker for the date and time", async ({ page }, in
   const now = byId("cash.create.occurred_at-now");
   const cancel = byId("cash.create.occurred_at-cancel");
   await expect(now).toHaveText("现在");
-  expect((await now.boundingBox())!.x).toBeLessThan((await cancel.boundingBox())!.x);
+  expect((await composeTargetBounds(page, now)).x).toBeLessThan((await composeTargetBounds(page, cancel)).x);
   await click("cash.create.occurred_at-now");
   await expect(datePicker).toContainText("2026年10月2日");
   await page.screenshot({ path: info.outputPath("cash-creation-date-time-now.png") });

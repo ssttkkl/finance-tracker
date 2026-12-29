@@ -1,6 +1,7 @@
 //! ft-server 提供在线账本服务。公开入口见 route_inventory，未注册路径返回 501。
 
 mod account;
+mod admin;
 mod assistant;
 mod auth;
 mod cash;
@@ -142,7 +143,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
 async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<SessionState> {
     let token =
         auth::bearer_token(&headers).ok_or_else(|| FtError::unauthorized("auth_token_missing"))?;
-    Ok(Json(auth::session_state(&state.db, &token).await?))
+    Ok(Json(auth::session_state(&state, &token).await?))
 }
 
 async fn create_workspace(
@@ -1481,6 +1482,13 @@ fn router(state: AppState) -> Router {
             post(decide_funding_relation),
         )
         .route("/api/v1/portfolio/summary", get(portfolio_summary))
+        .route("/api/v1/admin/system-settings", get(admin::settings))
+        .route(
+            "/api/v1/admin/system-settings/{key}",
+            axum::routing::put(admin::update),
+        )
+        .route("/api/v1/admin/assistant/test", post(admin::probe))
+        .route("/api/v1/admin/assistant/models", get(admin::models))
         .route(
             "/api/v1/ledger-assistant/inference",
             get(assistant_policy).post(assistant_inference),

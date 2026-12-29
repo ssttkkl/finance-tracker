@@ -207,6 +207,7 @@ pub(super) async fn execute(
                 return Err(UNKNOWN.into());
             }
             auth::SessionState {
+                system_admin: value.system_admin,
                 user: value.user,
                 active_workspace_id: value.active_workspace_id,
                 workspaces: value.workspaces,
@@ -236,6 +237,7 @@ pub(super) async fn execute(
                 return Err(UNKNOWN.into());
             }
             auth::SessionState {
+                system_admin: value.system_admin,
                 user: value.user,
                 active_workspace_id: value.active_workspace_id,
                 workspaces: value.workspaces,
@@ -263,6 +265,7 @@ pub(super) async fn execute(
                 return Err(UNKNOWN.into());
             }
             auth::SessionState {
+                system_admin: value.system_admin,
                 user: value.user,
                 active_workspace_id: value.active_workspace_id,
                 workspaces: value.workspaces,

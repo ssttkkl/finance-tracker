@@ -1,3 +1,12 @@
+## 合并主分支系统配置
+
+- [x] 1–3. A 类。主分支 #132 添加的 Kotlin 配置服务与 Rust 替换范围重叠，涉及实例权限、持久化和模型密钥。保留原界面与三协议，按用户决定用不可变用户 ID 授权。先覆盖会话合同、独立路由、未授权请求、并发更新、密钥清除及各协议流。
+- [x] 4. 已接入 Rust 实例配置、SQLite 和 PostgreSQL 结构版本 8、三种上游模型协议和 v3 助手。客户端复用 #132 的运维面板。无工作区的管理员可直接进入 /admin，普通用户保留工作区选择。共享会话和路由影响三端，面板入口仅在 Web。
+- [x] 5. 独立工程、安全、契约和 UI 复用复审无剩余阻断。修复会话切换后面板状态残留、错误的工作区路由、会话字段丢失。请求发出后退出再送达正文的写入由 200 改为 401，事务内复验原会话。容量不足仅停用自动压缩。复用面板、导航和表单，不新增视觉组件。
+- [x] 6. 2026-12-29 18:44 CST，合并前 HEAD `6c7e27180`，比较基线 `199065fe9`。合并树执行 `cargo test --workspace --locked --offline` 247 通过、1 忽略。构建 ft-server 和 ft-cli，身份、入口和路由生成检查通过。`scripts/verify/run-all.sh --pg` 在 SQLite 和本机 PostgreSQL 18 专用测试库通过。`scripts/verify/assistant.py` 使用隔离测试证书与本机 HTTPS 模型，OpenAI、Anthropic、Gemini 的连接、列出模型、流式回复和工具调用通过。未请求真实模型。
+- [x] 6. Gradle 的 business-contracts、client-operations JVM 测试、shared 非投资 Android 主机测试、androidApp assembleDebug、iOS Arm64 编译和模拟器单测、Web 分发构建通过。未做真机交互。Node 测试 45 通过。Chromium 在 http://127.0.0.1:54568 使用 390、768 和 1440 宽度验证登录、管理权限、工作区、收支和导入。36 例中 35 通过，分类排序在刷新后一次未进入分类区，原用例在端口 58860 单独重跑两次均通过。失败注入包含目录读取中断。运维面板三例通过，截图存于本机临时目录 admWeb 对应的 test-results。
+- [x] 7. 按用户确认同步主规格与配置示例，移除邮箱授权和旧模型环境配置。新库启动前核实 FT_ADMIN_USER_IDS 与 FT_CONFIG_SECRET。上线前观察权限拒绝、会话失效与配置解密错误。回退时配套恢复旧服务和对应数据库，不修改版本号。本次决定仅适用于系统管理员与运维配置，无新增通用规则。投资和真实 R2 不计入验收，未部署。
+
 # 任务
 
 ## 分类写入只接受具名对象
@@ -280,7 +289,7 @@
 - [x] 4. 构建。按字段读取批次，归组已有流水和付款信息，预览保留字符串 ID。收支子命令使用同一分支分发。路由生成显式指定处理函数所在模块。格式化非投资代码，清单生成包含格式化。
 - [x] 5. 审查。独立 5a 工程、范围和 5b 防劣化、契约检查通过。多行、链式、模块路径和参数空格的路由反例先失败后通过。命令、字段、路由、数据库及跨端行为不变，无 UI 影响。
 - [x] 6. 验证。2026-12-22 13:46 CST，HEAD 和比较基线 1c84e0477。隔离副本 cargo build --locked --offline -p ft-server -p ft-cli、cargo test --workspace --locked --offline 241 项通过，默认忽略的 PostgreSQL 存储用例另用独立库执行通过。scripts/verify/run-all.sh --pg 双库各 13 组及 cash-page.py（含加密 PDF）、cash-atomic.py、associations.py、workspace-matrix.py 双库通过。万笔分类影响和删除 P95 分别为 SQLite 18.49 和 131.92 毫秒、PostgreSQL 114.24 和 615.02 毫秒。gen-routes.py --check、gen-entrypoints.py --check、OpenSpec 全部严格校验 43 项及 git diff --check 通过。
-- [ ] 6. 全仓检查。改动的 60 份 Rust 文件通过 rustfmt。cargo fmt --all -- --check 尚余投资相关 finance.rs、invest.rs、legacy.rs、legacy_write.rs。cargo clippy --workspace --all-targets --locked --offline -- -D warnings 尚余投资资金记录的两处参数数量、组合汇总类型及 Money 复制四项。ft-cli、ft-contracts、ft-import、ft-store 和 ft-core 严格检查通过。按用户暂停投资的要求保留上述代码和检查，恢复后补跑两条全仓命令。
+- [x] 6. 全仓检查。`cargo fmt --all -- --check` 和 `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` 通过。投资代码只处理格式和静态检查，不变更业务行为。
 - [x] 7. 收尾。检查 README、命令和功能地图，现有接口、术语和操作步骤不变，无新规范。可整组回退源码、清单与生成器，未部署或归档。
 
 ## CLI 导入保留显式选择的账户

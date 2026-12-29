@@ -390,7 +390,9 @@ pub async fn accept_invitation(
     }
     tx.join(&invite.workspace, &actor.user_id, &invite.role, &now)
         .await?;
-    let session = tx.activate(session_token, actor, &invite.workspace).await?;
+    let session = tx
+        .activate(&state.config, session_token, actor, &invite.workspace)
+        .await?;
     tx.commit().await?;
     Ok(session)
 }

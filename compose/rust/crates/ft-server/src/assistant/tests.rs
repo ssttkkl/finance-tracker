@@ -1,27 +1,24 @@
 use super::*;
 
 fn load(overrides: &[(&str, &str)]) -> FtResult<Arc<Assistant>> {
-    Assistant::load(|key| {
+    Assistant::load(&Runtime::new(None)?, |key| {
         Ok(overrides
             .iter()
             .copied()
             .chain([
-                (
-                    "FT_ASSISTANT_COMPLETIONS_URL",
-                    "https://example.invalid/chat",
-                ),
-                ("FT_ASSISTANT_MODEL", "test"),
-                ("FT_ASSISTANT_API_KEY", "test-key"),
+                ("assistant.protocol", "openai"),
+                ("assistant.address", "https://example.invalid/chat"),
+                ("assistant.model", "test"),
+                ("assistant.api_key", "test-key"),
             ])
             .find(|(k, _)| k == &key)
             .map(|(_, v)| v.to_owned()))
-    })?
-    .ok_or_else(unavailable)
+    })
 }
 
 #[test]
 fn invalid_configuration_fails_closed() {
-    assert!(Assistant::load(|_| Ok(None)).unwrap().is_none());
+    assert!(Assistant::load(&Runtime::new(None).unwrap(), |_| Ok(None)).is_err());
     for url in [
         "http://host",
         "https://u@host",
@@ -29,22 +26,31 @@ fn invalid_configuration_fails_closed() {
         "https://host#path",
         "https:///host",
     ] {
-        assert!(load(&[("FT_ASSISTANT_COMPLETIONS_URL", url)]).is_err())
+        assert!(load(&[("assistant.address", url)]).is_err())
     }
     for field in [
-        ("FT_ASSISTANT_MODEL", " "),
-        ("FT_ASSISTANT_API_KEY", "bad\nvalue"),
-        ("FT_ASSISTANT_ROUND_SIGNING_KEY", "short"),
-        ("FT_ASSISTANT_CONTEXT_WINDOW_TOKENS", "131072"),
-        ("FT_ASSISTANT_MAX_OUTPUT_TOKENS", "0"),
+        ("assistant.model", " "),
+        ("assistant.api_key", "bad\nvalue"),
+        ("assistant.round_signing_key", "short"),
+        ("assistant.max_output_tokens", "0"),
     ] {
         assert!(load(&[field]).is_err())
     }
-    assert!(load(&[
-        ("FT_ASSISTANT_CONTEXT_WINDOW_TOKENS", "8192"),
-        ("FT_ASSISTANT_MAX_OUTPUT_TOKENS", "100")
-    ])
-    .is_err());
+}
+
+#[test]
+fn insufficient_budget_only_disables_compression() {
+    for fields in [
+        vec![("assistant.context_window_tokens", "16384")],
+        vec![
+            ("assistant.context_window_tokens", "16384"),
+            ("assistant.max_output_tokens", "1024"),
+        ],
+    ] {
+        let service = load(&fields).unwrap();
+        assert!(service.policy["triggerTokens"].is_null());
+        assert!(service.policy["retainTokens"].is_null());
+    }
     let service = load(&[]).unwrap();
     assert!(service.policy["triggerTokens"].is_null());
     assert!(service.policy["retainTokens"].is_null());

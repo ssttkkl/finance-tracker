@@ -19,7 +19,7 @@ local_postgres(sys.argv[1])' "$URL")
         ;;
     *) exit 2 ;;
 esac
-unset FT_ASSISTANT_COMPLETIONS_URL FT_ASSISTANT_API_KEY
+unset FT_ADMIN_USER_IDS FT_CONFIG_SECRET
 mkdir -m 700 "$D"
 D=$(cd "$D" && pwd)
 cd "$ROOT"

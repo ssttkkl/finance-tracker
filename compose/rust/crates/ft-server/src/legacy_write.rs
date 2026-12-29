@@ -87,7 +87,10 @@ pub async fn operations_sync(
     let operations = body["operations"]
         .as_array()
         .ok_or_else(|| FtError::bad_request("payload_invalid"))?;
-    if operations.iter().any(|operation| operation["type"] == "transfer") {
+    if operations
+        .iter()
+        .any(|operation| operation["type"] == "transfer")
+    {
         return Err(FtError::bad_request("invalid_sync_operation"));
     }
     let mut results = Vec::new();
@@ -111,7 +114,9 @@ pub async fn operations_sync(
         tx.commit().await?;
         return Ok(saved);
     }
-    batch.finish(tx, json!({ "applied": results.len(), "results": results })).await
+    batch
+        .finish(tx, json!({ "applied": results.len(), "results": results }))
+        .await
 }
 
 /// 融资扫描：把金额与币种相同的现金组成项与投资事件配成待确认关系。
@@ -123,7 +128,10 @@ pub async fn funding_scan(
     key: &str,
 ) -> FtResult<Value> {
     let digest = digest_of(body);
-    if let Some(existing) = crate::cash::replay_by_context(state, workspace, user_id, "funding_scan", key, &digest).await? {
+    if let Some(existing) =
+        crate::cash::replay_by_context(state, workspace, user_id, "funding_scan", key, &digest)
+            .await?
+    {
         return Ok(existing);
     }
     let candidates = select(

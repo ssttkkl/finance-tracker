@@ -396,6 +396,7 @@ impl WorkspaceTx {
 
     pub async fn activate(
         &mut self,
+        config: &crate::config::Config,
         token: &str,
         actor: &auth::Principal,
         workspace: &str,
@@ -418,6 +419,7 @@ impl WorkspaceTx {
             return Err(FtError::unauthorized("auth_session_invalid"));
         }
         Ok(ft_contracts::auth::SessionState {
+            system_admin: config.is_admin(&actor.user_id),
             user: ft_contracts::auth::UserSummary {
                 id: actor.user_id.clone(),
                 email: actor.email.clone(),
@@ -429,6 +431,7 @@ impl WorkspaceTx {
 
     pub async fn session(
         &mut self,
+        config: &crate::config::Config,
         admin: &AdminWorkspace,
         deleted: bool,
     ) -> FtResult<ft_contracts::auth::SessionState> {
@@ -447,6 +450,7 @@ impl WorkspaceTx {
             Some(&admin.workspace)
         };
         Ok(ft_contracts::auth::SessionState {
+            system_admin: config.is_admin(&admin.user_id),
             user: ft_contracts::auth::UserSummary {
                 id: admin.user_id.clone(),
                 email: admin.email.clone(),

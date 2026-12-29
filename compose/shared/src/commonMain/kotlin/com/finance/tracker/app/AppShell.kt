@@ -8,6 +8,7 @@ import com.finance.tracker.resources.Res
 import com.finance.tracker.resources.ic_edit_square
 import com.finance.tracker.resources.ic_add
 import com.finance.tracker.resources.ic_account_balance_wallet
+import com.finance.tracker.resources.ic_build
 import com.finance.tracker.resources.ic_check
 import com.finance.tracker.resources.ic_left_panel_close
 import com.finance.tracker.resources.ic_left_panel_open
@@ -142,6 +143,9 @@ internal fun CompactAppShell(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         NavigationDestinations(
+                            destinations = navigationDestinations(
+                                state.session.systemAdmin, getBrowserLocation() != null,
+                            ),
                             selectedPage = primaryPageFor(state.route.page),
                             expanded = true,
                             onNavigate = { page ->
@@ -356,6 +360,9 @@ private fun PersistentNavigationShell(state: DestinationState, content: @Composa
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     NavigationDestinations(
+                        destinations = navigationDestinations(
+                            state.session.systemAdmin, getBrowserLocation() != null,
+                        ),
                         selectedPage = primaryPageFor(state.route.page),
                         expanded = expanded,
                         showFocusRing = keyboardNavigationActive,
@@ -384,12 +391,13 @@ private fun PersistentNavigationShell(state: DestinationState, content: @Composa
 
 @Composable
 private fun NavigationDestinations(
+    destinations: List<AppDestination>,
     selectedPage: AppPage,
     expanded: Boolean,
     showFocusRing: Boolean = true,
     onNavigate: (AppPage) -> Unit,
 ) {
-    appDestinations.forEach { destination ->
+    destinations.forEach { destination ->
         NavigationDestinationItem(
             glyph = navigationGlyphFor(destination.page),
             label = localizedText(destination.titleKey),
@@ -943,6 +951,7 @@ private enum class NavigationGlyphKind {
     HOLDINGS,
     EVENTS,
     SETTINGS,
+    ADMIN,
     SIGN_OUT,
     CHECK,
 }
@@ -954,6 +963,7 @@ private fun navigationGlyphFor(page: AppPage): NavigationGlyphKind = when (page)
     AppPage.INVESTMENT_HOLDINGS -> NavigationGlyphKind.HOLDINGS
     AppPage.INVESTMENT_EVENTS -> NavigationGlyphKind.EVENTS
     AppPage.WORKSPACE_MANAGEMENT -> NavigationGlyphKind.SETTINGS
+    AppPage.SYSTEM_ADMIN -> NavigationGlyphKind.ADMIN
     else -> NavigationGlyphKind.WALLET
 }
 
@@ -971,6 +981,7 @@ private fun RailGlyph(kind: NavigationGlyphKind, color: Color, modifier: Modifie
         NavigationGlyphKind.HOLDINGS -> painterResource(Res.drawable.ic_pie_chart)
         NavigationGlyphKind.EVENTS -> painterResource(Res.drawable.ic_event)
         NavigationGlyphKind.SETTINGS -> painterResource(Res.drawable.ic_settings)
+        NavigationGlyphKind.ADMIN -> painterResource(Res.drawable.ic_build)
         NavigationGlyphKind.SIGN_OUT -> painterResource(Res.drawable.ic_logout)
         NavigationGlyphKind.CHECK -> painterResource(Res.drawable.ic_check)
     }
@@ -984,7 +995,6 @@ private fun RailGlyph(kind: NavigationGlyphKind, color: Color, modifier: Modifie
 
 private fun com.finance.tracker.core.design.FinanceColorRoles.mutedForShell(): Color = foreground.copy(alpha = 0.68f)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DestinationTopBarTitle(page: AppPage) {
     Text(
@@ -1024,6 +1034,7 @@ internal fun DestinationScaffold(
         LedgerAssistantDestination(state, modifier)
         return
     }
+    val page = adminPanelRedirect(state.route.page, state.session.systemAdmin) ?: state.route.page
     val directoryFocus = remember { FocusRequester() }
     var directoryOpen by remember(state.session.activeWorkspaceId) { mutableStateOf(false) }
     var restoreDirectoryFocus by remember(state.session.activeWorkspaceId) { mutableStateOf(false) }
@@ -1046,7 +1057,7 @@ internal fun DestinationScaffold(
         containerColor = shellColors.background,
         topBar = {
             TopAppBar(
-                title = { DestinationTopBarTitle(primaryPageFor(state.route.page)) },
+                title = { DestinationTopBarTitle(page) },
                 navigationIcon = state.navigationIcon,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = shellColors.surface,
@@ -1073,7 +1084,7 @@ internal fun DestinationScaffold(
         Column(Modifier.fillMaxSize().padding(contentPadding)) {
             if (state.route.page != AppPage.CASH_IMPORT) SessionConnectionNotice(Modifier.padding(horizontal = 24.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (primaryPageFor(state.route.page)) {
+            when (primaryPageFor(page)) {
                 AppPage.CASH_LEDGER -> androidx.compose.runtime.key(sessionOwner) {
                     CompositionLocalProvider(LocalViewModelStoreOwner provides sessionOwner) {
                         CashLedgerScreen(
@@ -1143,6 +1154,11 @@ internal fun DestinationScaffold(
                     },
                     diagnostics = state.diagnosticLogger,
                 )
+                AppPage.SYSTEM_ADMIN -> key(sessionOwner) {
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides sessionOwner) {
+                        AdminSystemConfigScreen(state.systemConfigRepository, state.sizeClass)
+                    }
+                }
                 AppPage.NOT_FOUND -> FeaturePage(localizedText("copy_55c9e10608"), "page.not-found", Modifier.fillMaxSize().padding(24.dp), showTitle = false) {
                     StateMessage(localizedText("copy_c2bed2ec5b"))
                 }

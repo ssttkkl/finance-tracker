@@ -623,3 +623,14 @@ CREATE TABLE cash_mutation_plans (
 );
 
 CREATE INDEX ix_cash_mutation_plans_owner ON cash_mutation_plans (workspace_id, user_id, status);
+
+CREATE TABLE system_settings (
+    setting_key VARCHAR(64) PRIMARY KEY NOT NULL,
+    value_plain TEXT,
+    value_cipher TEXT,
+    revision BIGINT NOT NULL CHECK (revision > 0),
+    updated_at_ms BIGINT NOT NULL,
+    updated_by VARCHAR(36) NOT NULL,
+    CHECK (CASE WHEN setting_key IN ('assistant.api_key','assistant.round_signing_key')
+        THEN value_plain IS NULL ELSE value_plain IS NOT NULL AND value_cipher IS NULL END)
+);

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { clickStableComposeTarget, stableComposeBounds } from "./compose-fixtures";
+import { composeTargetBounds, clickStableComposeTarget, stableComposeBounds } from "./compose-fixtures";
 
 test("共享 Worker 支持取消并重建，不提供本地现金导入", async ({ page }) => {
   await page.goto("/");
@@ -165,11 +165,11 @@ test("新建账户重试沿用原保存，返回时刷新账户列表", async ({
     await expect(group).toBeVisible();
     const picker = group.locator('[id^="cash.import.account-"]:visible').first();
     await expect(picker).toBeVisible();
-    const pickerBounds = (await picker.boundingBox())!;
+    const pickerBounds = (await composeTargetBounds(page, picker));
     await clickStableComposeTarget(page, picker);
     const create = page.getByText("＋新建账户", { exact: true }).last();
     await expect(create).toBeVisible();
-    const createBounds = (await create.boundingBox())!;
+    const createBounds = (await composeTargetBounds(page, create));
     await clickStableComposeTarget(page, create);
     await clickStableComposeTarget(page, tagged("cash.import.account-form.save"));
     await expect.poll(() => writes.length).toBe(1);

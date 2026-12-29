@@ -22,8 +22,8 @@ pub struct Config {
     pub max_rows: usize,
     /// 允许跨源访问的站点来源（逗号分隔）；为空表示不开启 CORS。
     pub web_origins: Vec<HeaderValue>,
-    /// 助手推理后端；未配置时助手的两个入口都返回 503。
-    pub assistant: Option<std::sync::Arc<crate::assistant::Assistant>>,
+    admins: std::collections::HashSet<String>,
+    pub assistant: std::sync::Arc<crate::assistant::Runtime>,
 }
 
 pub const DEFAULT_SESSION_TTL_SECONDS: i64 = 30 * 86_400;
@@ -33,6 +33,9 @@ pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_MAX_ROWS: usize = 100_000;
 
 impl Config {
+    pub fn is_admin(&self, id: &str) -> bool {
+        self.admins.contains(id)
+    }
     pub fn from_env() -> FtResult<Self> {
         let bind = match std::env::var("FT_BIND") {
             Ok(value) => value
@@ -128,7 +131,14 @@ impl Config {
                 Err(std::env::VarError::NotUnicode(_)) => return Err(invalid_origin()),
                 _ => Vec::new(),
             },
-            assistant: crate::assistant::Assistant::from_env()?,
+            admins: std::env::var("FT_ADMIN_USER_IDS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            assistant: std::sync::Arc::new(crate::assistant::Runtime::from_env()?),
         })
     }
 }

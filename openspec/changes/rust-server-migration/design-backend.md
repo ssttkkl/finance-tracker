@@ -361,7 +361,7 @@ polymarket.rs 现有 Polymarket 接口
 | `cash_relation_migration_audit` | **删除** | 一次性关系迁移的审计台账，无读点 |
 | `ledger_change_heads` / `ledger_change_versions` / `ledger_change_keys` | **删除** | 增量变更流只服务离线镜像；连同 1 个触发器与 5 个 PL/pgSQL 函数一起删除，顺带减少每次写入的触发器开销 |
 
-版本 7 包含 27 张业务表和一张结构版本表。SQLite 与 PostgreSQL 使用相同的业务约束。
+版本 8 包含 28 张业务表和一张结构版本表。SQLite 与 PostgreSQL 使用相同的业务约束。
 
 ### 5.3 字段级变化
 
@@ -375,7 +375,7 @@ polymarket.rs 现有 Polymarket 接口
 | `cash_mutation_receipts.plan_id` | 保留（可空） | 手动编辑仍走 TTL 计划；导入批次用 `context_digest` |
 | `workspaces.ledger_seq` | 保留（非空、单调） | 每次提交自增，读页版本锚点 |
 
-新增列只有一个：`context_kind`。不新增表——批次与解析结果按 D11 存在暂存层（R2/memory），不在数据库落行；批次列表靠对象前缀分页与内存配额维持（单实例部署的既定取舍，见 §7）。
+实例设置表 `system_settings` 按键记录配置版本、修改人和时间。密钥只保存密文。导入批次与解析结果按 D11 存在暂存层（R2/memory），不在数据库落行；批次列表靠对象前缀分页与内存配额维持（单实例部署的既定取舍，见 §7）。
 
 ### 5.4 索引调整
 

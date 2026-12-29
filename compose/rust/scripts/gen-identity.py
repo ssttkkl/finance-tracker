@@ -50,6 +50,8 @@ def field(model, key, kind):
         kotlin = TYPES[kind]
     if (model, key) == ("UserSummary", "id"):
         kotlin += ' = ""'
+    if key == "system_admin":
+        return f"    {annotation}val {name}: {kotlin} = false,"
     default = SCHEMA.get("defaults", {}).get(model, {}).get(key)
     if type(default) is int:
         annotation += "@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) "
@@ -73,9 +75,9 @@ def models():
         lines.extend(["@Serializable", f"data class {TYPES[model]}("])
         lines.extend(field(model, key, kind) for key, kind in fields(model))
         if model == "SessionResponse":
-            lines.extend([") {", '    override fun toString(): String = "AuthResponseDto(***)"', "", "    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)", "}"])
+            lines.extend([") {", '    override fun toString(): String = "AuthResponseDto(***)"', "", "    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces, systemAdmin)", "}"])
         elif SCHEMA["models"][model].get("extends") == "SessionState":
-            lines.extend([") {", "    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)", "}"])
+            lines.extend([") {", "    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces, systemAdmin)", "}"])
         elif model in ("Credentials", "CreatedInvitation"):
             lines.extend([") {", f'    override fun toString(): String = "{TYPES[model]}(***)"', "}"])
         else:

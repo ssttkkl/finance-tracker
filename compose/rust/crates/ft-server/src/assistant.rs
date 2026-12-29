@@ -1,6 +1,8 @@
 //! 模型只返回对话内容和工具请求。工具执行与记账授权由当前设备处理。
 mod context;
+mod protocols;
 mod provider;
+pub(crate) use provider::self_check;
 mod request;
 mod settings;
 #[cfg(test)]
@@ -19,7 +21,9 @@ use axum::{
 };
 use ft_core::error::{FtError, FtResult};
 use serde_json::{json, Value};
-pub use settings::Assistant;
+pub(crate) use settings::address;
+use settings::Protocol;
+pub use settings::{Assistant, Runtime};
 use std::sync::Arc;
 
 pub const ROUND_HEADER: &str = "x-ft-assistant-round";
@@ -36,10 +40,8 @@ async fn authorize(
     state: &AppState,
     request: Request,
 ) -> Result<(Arc<Assistant>, WorkspaceAccess, Request), ApiError> {
-    let Some(service) = state.config.assistant.clone() else {
-        crate::principal(state, request.headers()).await?;
-        return Err(unavailable().into());
-    };
+    crate::principal(state, request.headers()).await?;
+    let service = Assistant::current(state).await?;
     let (mut parts, body) = request.into_parts();
     let ReadWorkspace(access) = ReadWorkspace::from_request_parts(&mut parts, state).await?;
     Ok((service, access, Request::from_parts(parts, body)))

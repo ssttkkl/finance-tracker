@@ -170,6 +170,7 @@ pub(super) async fn authenticate(
         return Err("protocol_error".into());
     }
     let value = auth::SessionState {
+        system_admin: response.system_admin,
         user: response.user,
         workspaces: response.workspaces,
         active_workspace_id: response.active_workspace_id,

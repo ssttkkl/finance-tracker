@@ -140,18 +140,22 @@ The Kotlin business modules (`business-contracts`, `business-domain`) run ktlint
 
 `shared` is intentionally outside this gate because it contains Compose UI; Compose rules and Android Lint are not enabled. ktlint formatting rules are limited to unused imports, trailing spaces and final newline until the migrated code is reformatted.
 
-## 账本助手
+## 账本助手与系统配置
 
-服务端通过以下三个环境变量启用推理。三项都省略时，助手接口返回暂不可用。只填写部分配置会阻止服务启动。登录并选择工作区后可运行 `ft assistant policy` 查看上下文预算和技能版本。对话和记账授权在 Compose 中完成。
+系统管理员在独立的 `/admin` 页面配置模型，无需加入工作区。普通用户打开这个地址时回到当前账本，尚未选择工作区时显示工作区选择页。工作区管理员不会自动获得系统权限。
+
+先注册，再从已登录的 `GET /api/v1/auth/session` 响应读取自己的 `user.id`。部署方核实身份后，将这个 ID 加入 `FT_ADMIN_USER_IDS` 并重启服务。刷新会话后，系统管理员可在 Web 侧边导航打开「系统配置」。模型调用、配置保存与自检都在 Rust 服务中执行。
 
 | 变量 | 用途 |
 |---|---|
-| `FT_ASSISTANT_COMPLETIONS_URL` | 支持工具调用的 HTTPS Chat Completions 完整地址 |
-| `FT_ASSISTANT_MODEL` | 该地址所用的模型名称 |
-| `FT_ASSISTANT_API_KEY` | 由服务端保管的供应商凭据 |
-| `FT_ASSISTANT_CONTEXT_WINDOW_TOKENS` | 可选。所配模型实际支持的上下文容量，至少 8192。设置后须同时设置回复上限 |
-| `FT_ASSISTANT_MAX_OUTPUT_TOKENS` | 可选。正常回复的模型输出上限；不设置时使用供应商默认值 |
-| `FT_ASSISTANT_CONTEXT_HEADROOM_TOKENS` | 可选。配置上下文容量时使用的额外余量，默认 65536；小容量模型应配置较小的值 |
+| `FT_ADMIN_USER_IDS` | 逗号分隔的系统管理员用户 ID 列表；缺失时无人能修改系统配置 |
+| `FT_CONFIG_SECRET` | 至少 32 字符的加密密钥，用于落库保存上游凭据；缺失时服务照常启动，但面板的密钥字段只读并提示需配置该变量 |
+
+面板按「账本助手 → 连接 / 高级」组织，两个二级分类分别放连接信息与容量参数：接口形式（OpenAI Chat Completions、Anthropic Messages、Gemini）、接口地址与「完整请求地址」开关、模型名、密钥、上下文窗口、回复上限、额外余量、回合签名密钥。每项改动即时回写，同一时刻只有一套配置生效，下一次推理请求即使用新值。
+
+接口地址填 base URL，服务端按所选协议拼接路径；打开「完整请求地址」后按填写的地址原样请求。模型名可手动填写；展开候选列表才会读取上游模型目录，读取失败不影响手填。「测试连接」发送一次最小真实请求（`Reply OK`），失败时保留上游原文；清除密钥是需要单独点击的显式动作。
+
+模型连接仅从系统配置读取。未配置时助手接口返回 503 和 `assistant_unavailable`。登录并选择工作区后可运行 `ft assistant policy` 查看上下文预算和技能版本。缺少容量参数或预留空间不足时只关闭自动压缩。
 
 `POST /api/v1/ledger-assistant/inference` 使用当前登录会话和工作区，允许仅查看成员查询。它只代理推理，普通记账仍通过原命令及收据接口。服务端日志记录请求路径、状态和耗时。客户端保留设备上的对话，供应商是否留存请求由所选服务和配置决定。
 
@@ -159,7 +163,7 @@ The Kotlin business modules (`business-contracts`, `business-domain`) run ktlint
 
 报告支持 CSV、Markdown 和纯文本，发出的附件正文随本机对话固定保存 30 天，卡片可直接保存，过期后保留消息及文件名。完整文件、逐行读取和工具详情留在本机，显式返回的有界脚本结果可进入下一次模型请求。Web 构建的 QuickJS Worker 和 Wasm 由锁定的 npm 依赖生成，并在首次运行脚本时加载。
 
-请求可提供应用语言和设备 IANA 时区。服务端从可信当前时间计算当地日期，并在当前回合的工具续跑中沿用。默认使用进程内随机签名密钥。多实例或需要跨重启保持既有回合日期时，在各实例设置同一个独立的高熵 `FT_ASSISTANT_ROUND_SIGNING_KEY`（32 至 256 字符）。密钥变更后，旧凭据无法验证时客户端会清除它，并等待用户手动继续。客户端与服务端需同步更新。当前对话保留原确认卡和未决操作，旧格式对话无法接续。
+请求可提供应用语言和设备 IANA 时区。服务端从可信当前时间计算当地日期，并在当前回合的工具续跑中沿用。默认使用进程内随机签名密钥。多实例或需要跨重启保持既有回合日期时，在面板「高级」里设置独立的高熵回合签名密钥（32 至 256 字符）。密钥变更后，旧凭据无法验证时客户端会清除它，并等待用户手动继续。客户端与服务端需同步更新。当前对话保留原确认卡和未决操作，旧格式对话无法接续。
 
 支持会话压缩的客户端先用同一工作区请求 `GET /api/v1/ledger-assistant/inference` 获取预算，再在模型调用前检查历史。未配置模型容量时仍执行 HTTP 字节预算。压力触发后先缩短过大的工具结果，再摘要较旧的已闭合历史。原始消息和结果保存在本机。模型使用仍在窗口内的历史、裁剪后保留的片段及摘要。明确超长且未收到正文或工具片段时，该模型调用最多自动重试一次。摘要请求没有可执行工具，服务器也不保存摘要或对话正文。
 
@@ -342,7 +346,7 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 脚本可用 `ft-cli --json import preview "$FILE"` 获取结构化结果。失败时命令以非零状态退出，标准输出只有一个 JSON 对象。`error.code` 表示原因，`error.parameter` 提示缺少的参数，`error.next_action` 给出可用的处理方法。缺映射或缺币种的详情保留在顶层。若错误码为 `result_unknown`，请按上文的方法用原批次和原操作键查询，避免再次执行一步导入。
 
-Rust 服务端使用版本 7 的空库结构。现金流水必须明确记录为账单导入、手工记账或手工转账。启动时拒绝其他版本，不自动删除或迁移数据。
+Rust 服务端使用版本 8 的空库结构。现金流水必须明确记录为账单导入、手工记账或手工转账。启动时拒绝其他版本，不自动删除或迁移数据。
 
 Compose 通过 `:client-operations` 读取在线收支目录、列表和详情。Rust 的 `POST /api/v1/cash-import/context` 接受创建批次时的 `session_id` 和工作区请求头，返回当前文件、来源和建议账户。文件或预览变化后仍使用同一会话，但确认只能使用最新预览的批次 ID。`selected_account_id` 表示上次选择，`suggested_account_id` 表示当前建议。共享导入任务读取摘要的 `can_commit` 判断是否允许确认。提交前保存会话、计划、修订和原操作键，重启时先向服务端查询结果，只有明确允许重试时才能重发原请求。导入任务绑定当前会话，切换用户或工作区后重新创建。
 

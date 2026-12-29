@@ -6,6 +6,8 @@
 
 ## What Changes
 
+- 保留主分支独立运维面板，将系统配置、连接自检和 OpenAI、Anthropic、Gemini 接入迁往 Rust。管理员改按用户 ID 授权，移除邮箱授权和环境变量模型配置。
+
 本轮交付只覆盖非投资业务。继续完成 Compose 在线化所需的 Rust 服务和 CLI，三端用同一套财务规则。投资相关实现保留当前状态，另行接入与验收。
 
 - Rust 服务端使用 axum 和 sqlx，在 PostgreSQL 和 SQLite 上保持相同的业务约束。
@@ -56,6 +58,8 @@
 无。服务端导入批次对外仍归入既有导入能力，不新设能力目录。
 
 ### Modified Capabilities
+
+- `shared/system-configuration` 按用户 ID 授权。系统管理员无工作区时仍可打开运维面板。
 
 - `cash-ledger/counterparty-account-transfer-matching` 以明确的账号归属筛选，缺少证据时只生成短窗口待确认建议。
 - `authentication/user-workspace-access` 保留注册直接登录与重复邮箱反馈，移除指定邮箱的管理员授权。
