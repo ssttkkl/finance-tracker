@@ -203,7 +203,7 @@
 - [x] 2. 计划。用户选择原订单唯一且来源、金额和关系都有效时自动抵扣，其余消费只建议。微信个人转账及红包退回需唯一的原交易编号，不允许按名称或金额猜测。保留普通转账的待确认行为和手填冲突保护。
 - [x] 3. 拆分。先用实际 CLI 和共享读取测试复现，再做两端唯一性、跨月、来源、明确改选、回放及失效验证。保留现有预览、详情及结果页。
 - [x] 4. 构建。复现原订单只给建议、原路退回未关联、跨昵称同号误抵扣及双新手填冲突漏检。匹配时先双向检查唯一性，再检查来源、时间、完整关系图和手填值。收据沿用实际决定。脱敏工具分别替换支付宝原单前缀和完整编号，临时生成、审计和清理映射。
-- [x] 5. 审查。独立 5a 按产品和工程规范复核范围、金额、权限、事务、复杂度、回放、测试与敏感数据。阻断项为昵称误判唯一和计划内手填值漏检，均已补回归并重审通过。审计脚本缺失时停止生成。5b 契约与 UI 复用复核见[客户端](../compose-online-client/tasks.md#已抵扣的导入关联)。净额合并展示单独验证。
+- [x] 5. 审查。独立 5a 按产品和工程规范复核范围、金额、权限、事务、复杂度、回放、测试与敏感数据。阻断项为昵称误判唯一和计划内手填值漏检，均已补回归并重审通过。审计脚本缺失时停止生成。5b 契约与 UI 复用复核见[客户端](../2026-12-29-compose-online-client/tasks.md#已抵扣的导入关联)。净额合并展示单独验证。
 - [x] 6. 验证。2026-12-22 15:05 CST，HEAD 和基线 4d0d1b044 加本步暂存，隔离副本。cargo build --locked --offline -p ft-server -p ft-cli，cargo test --workspace --locked --offline 242 通过，投资专用 1 忽略。SQLite、PostgreSQL 18 临时专库执行 scripts/verify/{associations,cash-page}.py（含 CLI、跨月、PDF、分页、重放、回滚），scripts/verify/run-all.sh --pg 共 26 组通过。14 份固定脱敏样本 7897 行，新增两组红包退回均已按原始列检查，167 组关联全部命中。test_statement_diff.py 12 通过，real-vs-desensitized.py 仓库外临时目录 1 20261214 --pg，两库各 1 轮、14 份本机只读账单与重新生成的样本两侧各 7897 行、168 组关联、15 张收据、版本 18，逐项一致，临时数据已清理。固定样本未保留支付宝原单前缀。OpenSpec --all --strict 43 通过，变更文件 rustfmt 和 diff 检查通过。全工作区 clippy -D warnings 仍有暂停的投资代码 4 处，见 cash/investment.rs、finance.rs、legacy.rs。
 - [x] 7. 收尾。同步主规格、导入 delta、基线、功能地图、CLI 和测试说明。原订单唯一及微信原路退回为业务规则，无新增通用规则或部署配置。应用与服务一起回退并重新预览，不重写已保存决定。检查关联数和收据回放，不部署。
 
@@ -239,7 +239,7 @@
 
 - [x] 1–3. B 类。按交易关联主规格修复导入仅能处理单对关系的缺口。分别从银行、平台开始，覆盖同批、分批、待确认、手填冲突、金额和证据不足、重复导入、整组回滚。复用已有关系图、合并与收据，不新增表。
 - [x] 4. 实际 CLI 先复现两组全退未合并、原消费后到漏判及同笔支付重复占用。Rust 在预览和写入时检查两组决定、证据和最终净额，事务内同时建立两条同笔支付关系，收据记录实际决定。已合并的消费仍可抵扣退款。
-- [x] 5. 独立 5a 复核财务、权限、扫描、事务、工程边界及失败回放。已排除被占用端点，修正反序漏判，复审无阻断。5b 契约和客户端复核见[合并详情](../compose-online-client/tasks.md#合并已入账的全额退款)。无新增表或外部写入。
+- [x] 5. 独立 5a 复核财务、权限、扫描、事务、工程边界及失败回放。已排除被占用端点，修正反序漏判，复审无阻断。5b 契约和客户端复核见[合并详情](../2026-12-29-compose-online-client/tasks.md#合并已入账的全额退款)。无新增表或外部写入。
 - [x] 6. 2026-12-22 16:33 CST，HEAD 与比较基线 68c2af010 加两步工作树差异，在隔离副本验证，排除暂停中的投资及多付款项修改。cargo build --locked --offline -p ft-server -p ft-cli、cargo test --workspace --locked --offline 243 通过，忽略的投资专库测试在 PostgreSQL 单独通过。scripts/verify/run-all.sh --pg 26 组通过。SQLite 与 PostgreSQL 18 临时专库的 associations.py 和 cash-page.py 验证先后及同批导入、手填冲突、第二条同笔支付写入中断、原计划重试、整组移除保留两组退款、净额与回放。500 笔同商户同向约 234 和 458 ms。scripts/gate/real-vs-desensitized.py 本机只读对比 14 份账单，种子 20261214。两库真实和脱敏结果各 7897 行、168 条关联、15 份收据、版本 18，无差异，临时数据已清理。变更文件 rustfmt、git diff --check 和 openspec validate --all --strict 43 项通过。严格 clippy 仍有暂停投资的四处问题。
 - [x] 7. 主规格、导入 delta、基线、功能地图和 CLI 说明已同步。README 无新增命令或配置，沿用词表的同笔支付和关联流水。规则仅适用于本业务。部分退款合并范围见[后续退款](#已合并消费的后续退款)。回退时同步替换服务与客户端，重新生成预览，保留已确认的关系。用户确认保留两渠道的合并展示。
 
@@ -393,7 +393,7 @@
 - [x] 4. 构建。先复现重复追加标志、格式或来源引用，拼错参数及缺少文件名均返回 200 且原预览不可读。重复密码及修改时间请求头也未拒绝。用单一类型解析批次请求，复用单值请求头校验，先验证参数再打开文件。明确替换、正常追加与重试不变。
 - [x] 5. 审查。独立 5a 和 5b 复核权限、契约、正式调用方和隐私，未发现阻断。补齐同一工作区上传、跨工作区及重复工作区参数回归。三端走独立 multipart 路径，本次未改 UI、客户端及投资。
 - [x] 6. 验证。2026-12-22 06:50 CST，HEAD 与基线 7f560174a 加本步。cargo build --locked -p ft-server -p ft-cli、cargo test --workspace --locked 通过，241 项通过，暂停的投资 PostgreSQL 测试忽略 1 项。SQLite 和专用 PostgreSQL 18 测试库分别通过 legacy.sh 189 项、fault.sh 136 项、cli-e2e.sh 150 项、run-corpus.sh 122 项及 FT_TEST_PDF=1 的 cash-page.py。拒绝后原预览仍可读。SQLite upload-limits.sh 4 项和 parse-worker.py 通过，含密码、重复请求头与并发限额。gen-routes.py --check、gen-entrypoints.py --check、online-client.py、openspec validate --all --strict 和 git diff --check 通过。
-- [x] 7. 收尾。批次上传要求已写入[导入接口](../../../docs/import/cash-import-flow.md#api)。沿用原输入和安全原则，无新通用规则。页面、词表、CLI 命令及功能地图不变。回退无数据迁移，须保留无效请求不覆盖原文件的保护。未发布。
+- [x] 7. 收尾。批次上传要求已写入[导入接口](../../../../docs/import/cash-import-flow.md#api)。沿用原输入和安全原则，无新通用规则。页面、词表、CLI 命令及功能地图不变。回退无数据迁移，须保留无效请求不覆盖原文件的保护。未发布。
 
 ## 独立解析与上传的异常行
 
@@ -432,7 +432,7 @@
 - [x] 3. 拆分。先验证旧路由不返回数据、正式请求绑定工作区及大标识，迁移账户筛选组合支付、流水组成和金额断言，再删除实现，复核诊断和入口清单。
 - [x] 4. 构建。SQLite 上先复现四条旧 GET 全部返回 200，Android 的详情测试也收到 GET。移除请求和旧查询实现，改用真实的在线响应结构。旧集合路径保留投资 POST，GET 返回 405，其余三条未注册 GET 返回 501。正式查询的非法账户值返回 400。
 - [x] 5. 审查。独立复核 5a 和 5b，覆盖工作区隔离、接口调用方、标识精度、读写边界、测试替身和文档。四条 GET 均无正式调用方，未发现阻断项。无 UI 改动，组件审查不适用。
-- [x] 6. 验证。2026-12-22 06:07 CST，HEAD 和比较基线 024588195 加本步。cargo build --locked -p ft-server -p ft-cli 和 cargo test --workspace --locked 通过，241 项通过，投资 PostgreSQL 一项按暂停范围忽略。SQLite 与专用 PostgreSQL 18 测试库分别通过 scripts/verify/legacy.sh 161 项、fault.sh 123 项、scripts/e2e/cli-e2e.sh 149 项及 scripts/corpus/run-corpus.sh 122 项。gen-routes.py --check 和 gen-entrypoints.py --check 通过，114 条 HTTP 与 53 条 CLI，61 条历史必需入口无遗漏。三端检查见[客户端验证](../compose-online-client/tasks.md#清除旧流水查询)。openspec validate --all --strict、git diff --check 通过。
+- [x] 6. 验证。2026-12-22 06:07 CST，HEAD 和比较基线 024588195 加本步。cargo build --locked -p ft-server -p ft-cli 和 cargo test --workspace --locked 通过，241 项通过，投资 PostgreSQL 一项按暂停范围忽略。SQLite 与专用 PostgreSQL 18 测试库分别通过 scripts/verify/legacy.sh 161 项、fault.sh 123 项、scripts/e2e/cli-e2e.sh 149 项及 scripts/corpus/run-corpus.sh 122 项。gen-routes.py --check 和 gen-entrypoints.py --check 通过，114 条 HTTP 与 53 条 CLI，61 条历史必需入口无遗漏。三端检查见[客户端验证](../2026-12-29-compose-online-client/tasks.md#清除旧流水查询)。openspec validate --all --strict、git diff --check 通过。
 - [x] 7. 收尾。同步导入合同、入口清单、性能预算及两端设计。总览、账本功能地图、词表和 CLI 文档仍符合现有在线入口，投资历史架构记录保留。执行已确认的清理决定，无新增通用规则。按提交整体回退，无数据迁移。未发布，迁移仍在进行。
 
 ## 先识别账单渠道再解析
@@ -1653,7 +1653,7 @@ D5、D12 以 Rust 在线批次为唯一现金导入链路，客户端退出写�
 多文件预览（2026-12-16 17:02 CST，HEAD 与比较基线 d26b4b639，工作树差异）。失败用例先复现旧命令无法准备、替换文件仍可使用原 ID、跨文件重复与账本已有流水出现在预览。compose/rust 下 `cargo build --locked`、`cargo test --workspace --locked`（46 项）、SQLite `bash scripts/verify/run-all.sh` 通过。独立 PostgreSQL 18 容器显式设置 FT_TEST_POSTGRES_URL，分别使用 corpus_test、fault_test、cli_test、slice_test、full_test 运行 `scripts/corpus/run-corpus.sh` 与 `scripts/verify/{fault,cli-e2e,real-slice,full-bills}.sh`，与 SQLite 分别通过 131、48、85、39、36 条断言。两库同一来源不同订单重复保存后两条 funding_group_v1 映射修订仍为 1，日志载荷检查无泄漏。`scripts/gen-routes.py --check`、`scripts/gen-entrypoints.py --check`、主规格与 change 严格校验、`git diff --check` 通过。
 
 - [x] 语义语料重放：新实现对固定语料的响应满足语义不变量（字段、空值、分页、错误分类、幂等），覆盖认证、账本读取、导入全流程、收据；与旧实现的差异逐条对照 `design.md` §5.1 偏离清单。实现：`compose/rust/scripts/corpus/{cases.json,run.py,run-corpus.sh}`（14 个 bootstrap + 36 个 case、154 条断言），SQLite 与 PostgreSQL 各跑一遍失败 0 条。
-- [x] 批量导入一致性。2026-12-22 13:32 CST，HEAD 和比较基线 c0fc9345a。运行 `compose/rust/scripts/gate/write_set_gate.py --pg`，1,000 行和 14,424 行各在独立 SQLite 库运行两次，在 PostgreSQL 18 运行一次。每次分别得到 3 张和 19 张导入收据，规范化结果摘要分别为 `5c79e716…` 和 `98f80446…`，双库一致。查询失败、导入不完整、服务指向其他库或两库不一致时拒绝通过。收据按操作统计，随机批次标识不比较。移除旧容器管理脚本，按 [验收说明](../../../compose/rust/scripts/gate/README.md) 运行。
+- [x] 批量导入一致性。2026-12-22 13:32 CST，HEAD 和比较基线 c0fc9345a。运行 `compose/rust/scripts/gate/write_set_gate.py --pg`，1,000 行和 14,424 行各在独立 SQLite 库运行两次，在 PostgreSQL 18 运行一次。每次分别得到 3 张和 19 张导入收据，规范化结果摘要分别为 `5c79e716…` 和 `98f80446…`，双库一致。查询失败、导入不完整、服务指向其他库或两库不一致时拒绝通过。收据按操作统计，随机批次标识不比较。移除旧容器管理脚本，按 [验收说明](../../../../compose/rust/scripts/gate/README.md) 运行。
 - [x] 差分模糊：随机生成的账单 fixture 双实现对比，字段级比对规范化结果与计划。实现：`scripts/gate/gen-fuzz.py`（seed 20231210 生成 24 个 fixture，覆盖微信/支付宝真实表头 × csv/xlsx × 日期与金额变体 × 收支符号 × 逗号引号换行备注）+ `scripts/gate/fuzz.py`（独立 Python oracle：表头定位、列对位、金额规范化、收支符号、身份摘要），字段级差异可定位到行与字段。实测 SQLite 与 PostgreSQL 各 474 条断言全部一致；过程中抓出并修掉一个真实缺陷：支付宝来源检测认「商户订单号」，真实表头是「交易订单号/商家订单号」，已按 Kotlin 契约修正并补单测。
 - [x] CLI 端到端覆盖准备后移走文件、缺映射零写入、错误参数、分页去重、冲突排除、草稿空金额、正式组成项金额与账户、重复导入、旧 ID 拒绝和收据重放。
 
@@ -1877,7 +1877,7 @@ D5、D12 以 Rust 在线批次为唯一现金导入链路，客户端退出写�
 已同步主规格与 delta、compose/README.md、CLI 技能、功能地图和测试文档。根 README 无本步导入示例，版本 5 空库配置无变化。用户选择按来源先选账户、缺映射整批停止、已映射未分摊只存该笔草稿、预览只列即将保存的流水。多来源准备 ID、改选预览 ID 和处理明细命令是本次委托决定的接口。以上约束适用于现金导入，保留在业务规格，未扩展为通用规则。回退需配套恢复 CLI 和服务端，重新准备暂存文件，不自动清库。观察重复、冲突和草稿数。Compose 在线切换和旧写集退役仍待完成，不归档、不发布。
 
 - [x] 归档本变更前同步 delta 到主规格：5 个 delta 已合入主规格（`import/cash-import-session`、`import/local-import-pipeline`、`shared/client-operations`、`shared/kotlin-backend-parity`、`shared/ledger-cli`），其中 12 条要求新增/替换，4 条被取代的旧要求在 delta 里以 `## REMOVED Requirements` 登记后从主规格删除（CLI 端侧解析与端侧核对计算、`--no-wait` 持久受理、Kotlin 接口承载客户端操作）；新增「入口清单替代旧 ABI 清单并登记旧入口下线计划」一条。`openspec validate --all` 42 项全通过。
-- [x] 部署配置。Compose 和 Render 均使用 `compose/rust/Dockerfile`，运行 `ft-server`。API、CI 和局域网 Nginx 使用 `/healthz`，依赖检查使用 `/readyz`。Compose 的 Web 来源由同一组主机和端口配置生成。恢复步骤只适用于相同结构版本的 Rust 备份，见[本地部署说明](../../../docs/deployment/local-docker-postgres.md)。上线前仍需按实际环境检查代理、数据库与 R2。
+- [x] 部署配置。Compose 和 Render 均使用 `compose/rust/Dockerfile`，运行 `ft-server`。API、CI 和局域网 Nginx 使用 `/healthz`，依赖检查使用 `/readyz`。Compose 的 Web 来源由同一组主机和端口配置生成。恢复步骤只适用于相同结构版本的 Rust 备份，见[本地部署说明](../../../../docs/deployment/local-docker-postgres.md)。上线前仍需按实际环境检查代理、数据库与 R2。
 - [x] 文档收尾：`docs/shared/product-coding-rules.md`、`DOMAIN_GLOSSARY.md` 按新技术栈校正；`ui-design-rules` 不改（前端未动）。已完成：`compose/README.md`（服务端/CLI 段与性能门禁段改写为 Rust）、`docs/deployment/local-docker-postgres.md`（api 图标与空库基线说明）、`compose/rust/scripts/perf/README.md`。待改（仍指已删除路径，属历史或待重写正文）：`docs/README.md`、`docs/feature-map.md`、`docs/shared/feature-map.md`、`docs/shared/kotlin-backend-migration.md`、`docs/cash-ledger/cash-ledger.md`、`docs/cash-ledger/feature-map.md`、`docs/import/cash-import-flow.md`、`docs/import/cash-import-fixtures.md`、`docs/import/cash-import-redesign-contracts.md`、`docs/investment/investment-management-architecture.md`、`references/*.md`（微信/建行/工行账单格式参考）、`.agents/skills/{statement-source-onboarding,investment-statement-importer-onboarding,openspec-apply-change}/SKILL.md`。另：`scripts/generate_cash_import_fixtures.py` 的 xls/xlsx 分支随 POI 下线改为明确报错，表格 fixture 需 Rust 侧生成器补齐。 **本轮已改**：`docs/README.md`、`docs/feature-map.md`、`docs/shared/feature-map.md`、`docs/shared/kotlin-backend-migration.md`（开头加「Kotlin 后端与 CLI 已删除」历史说明）、`docs/cash-ledger/cash-ledger.md`、`docs/cash-ledger/feature-map.md`、`docs/import/cash-import-flow.md`、`docs/import/cash-import-fixtures.md`、`docs/import/feature-map.md`、`docs/import/cash-import-redesign-contracts.md`、`docs/investment/investment-management-architecture.md`（表头标历史、实现链接改 Rust）、`references/` 5 份（`wechat-neutral-txns`、`ccb-debit-xls-format`、`icbc-statement-format`、`payment-statement-direction-audit`、`statement-row-handling`）、`.agents/skills` 3 份（`statement-source-onboarding`、`investment-statement-importer-onboarding`、`openspec-apply-change`）。`scripts/generate_cash_import_fixtures.py` 补齐 XLSX 生成（纯 Python zipfile + inlineStr，已用 `ft-import` 解析验证：`wechat` / 1 行 / `-28` / `星巴克`），XLS（BIFF8）显式报错并写明替代路径。
 - [x] Kotlin 服务端、CLI 和依赖它们的工作流已删除。Compose 保留在线操作、表单、助手和投资展示。Rust 继续读取 client-operations 的 cash-import-slice 脱敏样本及 business-domain 的原始对照资源。移除本地计算专用的旧生成脚本和账本快照夹具。
 - [x] 现金导入已切到服务端批次，原写集入口与过渡诊断一并移除。投资仍使用的 Worker 不属于本次退役。

@@ -4,7 +4,7 @@
 
 ## D1 三端保留 Compose
 
-Rust 服务端与 CLI 在本变更中迁移。[Compose 在线客户端](../compose-online-client/proposal.md)按业务流程切换 Web、Android 和 iOS，验证后删除旧入口。
+Rust 服务端与 CLI 在本变更中迁移。[Compose 在线客户端](../2026-12-29-compose-online-client/proposal.md)按业务流程切换 Web、Android 和 iOS，验证后删除旧入口。
 
 ## D2 后端与 CLI 改为 Rust
 
@@ -70,9 +70,9 @@ Rust 服务端与 CLI 在本变更中迁移。[Compose 在线客户端](../compo
 
 只暂存解析结果、逐行原文、文件摘要及继续预览所需的批次信息，不保存上传文件字节、文件名或密码。内存和 R2 使用相同的到期规则。
 
-- [服务配置](../../../compose/rust/crates/ft-server/src/config.rs)要求显式指定 `FT_IMPORT_STAGING_BACKEND` 为 `memory` 或 `r2`。内存模式还须设置 `FT_IMPORT_STAGING_ALLOW_MEMORY=1`。
-- `FT_IMPORT_STAGING_TTL_SECONDS` 默认 1800，范围 1 至 1800 秒。`FT_IMPORT_STAGING_SWEEP_SECONDS` 默认 30，`FT_IMPORT_STAGING_SWEEP_PAGE_SIZE` 默认 100。[暂存层](../../../compose/rust/crates/ft-server/src/import/staging.rs)限制单份解析结果为 25 MiB，单个会话为 128 MiB。
-- [R2 后端](../../../compose/rust/crates/ft-server/src/import/staging/r2.rs)使用 HTTPS 端点、专用桶和条件写入。对象键使用配置前缀、`parsed`、标识摘要和 `session`。真实桶读写和清理保留为上线前检查。
+- [服务配置](../../../../compose/rust/crates/ft-server/src/config.rs)要求显式指定 `FT_IMPORT_STAGING_BACKEND` 为 `memory` 或 `r2`。内存模式还须设置 `FT_IMPORT_STAGING_ALLOW_MEMORY=1`。
+- `FT_IMPORT_STAGING_TTL_SECONDS` 默认 1800，范围 1 至 1800 秒。`FT_IMPORT_STAGING_SWEEP_SECONDS` 默认 30，`FT_IMPORT_STAGING_SWEEP_PAGE_SIZE` 默认 100。[暂存层](../../../../compose/rust/crates/ft-server/src/import/staging.rs)限制单份解析结果为 25 MiB，单个会话为 128 MiB。
+- [R2 后端](../../../../compose/rust/crates/ft-server/src/import/staging/r2.rs)使用 HTTPS 端点、专用桶和条件写入。对象键使用配置前缀、`parsed`、标识摘要和 `session`。真实桶读写和清理保留为上线前检查。
 
 ## D12 删除旧写集入口
 
@@ -89,7 +89,7 @@ Rust 服务端与 CLI 在本变更中迁移。[Compose 在线客户端](../compo
 ## D14 后端选型：axum + sqlx（双池） + 自研领域类型
 
 - **背景**：后端要从 Ktor/jOOQ 换掉，需要定 HTTP、运行时、数据库、金额、JSON、解析与部署的具体 crate。
-- **决定**：HTTP 用 `axum 0.8` + tower 栈；运行时 `tokio`；数据库 `sqlx 0.9` 且**显式两个池**（`SqlitePool` / `PgPool`）而不是 `Any`，查询用运行期 SQL 不用 `query!` 宏；金额用 `rust_decimal`（`Decimal`）加一层领域包装 `ft_core::Money`；JSON 用 `serde_json` + `preserve_order`；解析用 `calamine`/`csv`/`encoding_rs`/`pdfium-render`；三端与 CLI 共用的类型和操作由 [ft-contracts](../../../compose/rust/crates/ft-contracts/) 定义。完整表见 `design-backend.md` §2。
+- **决定**：HTTP 用 `axum 0.8` + tower 栈；运行时 `tokio`；数据库 `sqlx 0.9` 且**显式两个池**（`SqlitePool` / `PgPool`）而不是 `Any`，查询用运行期 SQL 不用 `query!` 宏；金额用 `rust_decimal`（`Decimal`）加一层领域包装 `ft_core::Money`；JSON 用 `serde_json` + `preserve_order`；解析用 `calamine`/`csv`/`encoding_rs`/`pdfium-render`；三端与 CLI 共用的类型和操作由 [ft-contracts](../../../../compose/rust/crates/ft-contracts/) 定义。完整表见 `design-backend.md` §2。
 - **依据**：`Any` 会丢掉方言类型（`numeric`/`json`），金额被迫走字符串转换；`query!` 宏要求编译期连库，双后端 CI 会退化成数据库驱动；金额自研一套十进制只换来 38 位上限，而 28 位（`rust_decimal` 的 96 位尾数）对账单场景绰绰有余。
 - **影响**：金额与时间只在领域层运算，SQL 不做金额聚合（现状即如此）；精度上限由 NUMERIC(38,18) 收紧到 28 位有效数字，超限拒绝（`cash_amount_out_of_range`），已在 `design.md` §5.1 登记；新增依赖需走同一份表格登记版本与拒绝理由。
 - **撤销条件**：无（若某 crate 停维护，按同一表格替换单项）。

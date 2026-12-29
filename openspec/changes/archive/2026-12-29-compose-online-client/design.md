@@ -72,7 +72,7 @@ Web、Android、iOS 提交普通记账和转账、按原操作键查询、助手
 
 ## 账单关联来源
 
-按 [服务端来源约束](../rust-server-migration/specs/shared/kotlin-backend-parity/spec.md)，三端仅允许来自账单导入的流水查询和维护账单关联。手工转账仍走自身的双端编辑。保留原来合法操作的界面与流程。
+按 [服务端来源约束](../2026-12-29-rust-server-migration/specs/shared/kotlin-backend-parity/spec.md)，三端仅允许来自账单导入的流水查询和维护账单关联。手工转账仍走自身的双端编辑。保留原来合法操作的界面与流程。
 
 ## 流水详情只走在线查询
 

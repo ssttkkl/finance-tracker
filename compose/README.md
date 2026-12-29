@@ -58,7 +58,7 @@ Android、iOS 和 Web 都从共享模块的 BuildKonfig 读取 `FT_COMPOSE_DEMO_
 
 UI 页面结构和样式以共享 Compose 实现为准；业务行为与验收位于 `openspec/specs/`，token 位于 `openspec/specs/shared/design-system/tokens/`。Compose Web 及其 QA 工具位于 `compose/webApp` 和 `compose/qa/web/`。
 
-iOS 的 SQLCipher 4.20.0 由 Kotlin SwiftPM 导入及 Xcode 的本地 `KotlinMultiplatformLinkedPackage` 链接；首次构建需下载官方 XCFramework。版本固定在 Gradle catalog、生成包和 `compose/.swiftpm-locks/`，不需要 CocoaPods。修改 Swift 包依赖后，在 `compose/` 执行 `XCODEPROJ_PATH="$PWD/iosApp/iosApp.xcodeproj" ./gradlew :shared:integrateLinkagePackage`，核对生成包、Xcode 工程及锁文件一并提交。当前 Kotlin 2.4.20 的 SwiftPM 集成仍为 Alpha，升级时须重跑真实驱动测试和最终 Xcode 构建。该依赖用于内部加密驱动。三端接入情况与构建验证见[在线客户端任务](../openspec/changes/compose-online-client/tasks.md)。
+iOS 的 SQLCipher 4.20.0 由 Kotlin SwiftPM 导入及 Xcode 的本地 `KotlinMultiplatformLinkedPackage` 链接；首次构建需下载官方 XCFramework。版本固定在 Gradle catalog、生成包和 `compose/.swiftpm-locks/`，不需要 CocoaPods。修改 Swift 包依赖后，在 `compose/` 执行 `XCODEPROJ_PATH="$PWD/iosApp/iosApp.xcodeproj" ./gradlew :shared:integrateLinkagePackage`，核对生成包、Xcode 工程及锁文件一并提交。当前 Kotlin 2.4.20 的 SwiftPM 集成仍为 Alpha，升级时须重跑真实驱动测试和最终 Xcode 构建。该依赖用于内部加密驱动。三端接入情况与构建验证见[在线客户端任务](../openspec/changes/archive/2026-12-29-compose-online-client/tasks.md)。
 Compose Web 在应用脚本与 Wasm 加载期间先显示居中 Logo 呼吸动画，首个 Compose 内容帧绘制后自动撤下；减少动态效果时显示静止 Logo。Wasm 启动前按实际能力检查运行要求，不支持时显示浏览器升级提示、四种主流浏览器的最低版本和 iPhone/iPad 系统要求，不继续下载应用包；版本依据见 [Kotlin 官方兼容说明](https://kotlinlang.org/docs/wasm-configuration.html#browser-versions)。JS 开发目标不要求 WasmGC。启动层不提供下载百分比，也不改变应用内字体和会话恢复加载态。
 
 * [/iosApp](./iosApp/iosApp) contains an iOS application. Even if you’re sharing your UI with Compose Multiplatform,
@@ -119,7 +119,7 @@ Android 使用 Keystore 和 SQLCipher，默认目录为应用的 `noBackupFilesD
 
 同一 `FinanceApiClient` 串行处理登录令牌的读写和条件删除。会话重试绑定发起请求的凭据和服务地址，迟到的 401 或退出响应只能清理仍匹配原请求的令牌。
 
-内部 `LedgerSessionDirectory` 只保存范围引用、current 与发布代次，原生限定当前单应用进程，Web 通过同源短锁执行 CAS。登录结果固定同次响应身份及凭据；内部绑定操作 ticket 的登录／注册入口在请求前核服务地址和代次，响应后在原凭据互斥内重验代次及请求令牌，再保存响应令牌，避免旧响应覆盖后来已成功的登录。身份发布在原凭据互斥内保存绑定记录，再发布 current 并读回核对。工厂在真实范围租约内登记／移除引用；独立 `LedgerCacheErasure` 处理无需成功开库的坏材料清理，失败须保留同一资源所有者重试。应用默认清理入口强制原操作 ticket，在取得真实租约后核对代次；过期操作只释放原租约，已完成擦除的旧对象只重试释放。内部 `LedgerSessionCacheCleanup` 按原操作、使用者及仍可访问的工作区选取固定目标，失败保留原擦除对象；不会清理其他使用者，也不会在重试时加入新登记范围。在线记账按登录会话清理恢复记录，详见[在线记账的中断恢复](../openspec/changes/compose-online-client/design.md#在线记账的中断恢复)。
+内部 `LedgerSessionDirectory` 只保存范围引用、current 与发布代次，原生限定当前单应用进程，Web 通过同源短锁执行 CAS。登录结果固定同次响应身份及凭据；内部绑定操作 ticket 的登录／注册入口在请求前核服务地址和代次，响应后在原凭据互斥内重验代次及请求令牌，再保存响应令牌，避免旧响应覆盖后来已成功的登录。身份发布在原凭据互斥内保存绑定记录，再发布 current 并读回核对。工厂在真实范围租约内登记／移除引用；独立 `LedgerCacheErasure` 处理无需成功开库的坏材料清理，失败须保留同一资源所有者重试。应用默认清理入口强制原操作 ticket，在取得真实租约后核对代次；过期操作只释放原租约，已完成擦除的旧对象只重试释放。内部 `LedgerSessionCacheCleanup` 按原操作、使用者及仍可访问的工作区选取固定目标，失败保留原擦除对象；不会清理其他使用者，也不会在重试时加入新登记范围。在线记账按登录会话清理恢复记录，详见[在线记账的中断恢复](../openspec/changes/archive/2026-12-29-compose-online-client/design.md#在线记账的中断恢复)。
 
 正式客户端启动时通过服务端恢复身份，校验工作区并清理已失去权限的本地范围。发送失败时显示“网络异常”。收支列表、记账恢复和正式账单导入均不下载完整账本。导入预览和确认通过 Rust 服务执行。账本助手通过 Rust 在线查账，设备保存本机对话和文件。
 

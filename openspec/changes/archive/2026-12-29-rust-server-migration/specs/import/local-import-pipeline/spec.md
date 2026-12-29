@@ -43,7 +43,7 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 - **WHEN** 调用方使用 `ft import preview --batch-id BATCH_ID --decide SUGGESTION_ID=accept`，或改用 `defer`、`ignore`
 - **THEN** 服务端 MUST 只处理当前工作区、用户及最新计划里的合法建议，返回新预览 ID 和实际选择，接受时给出预计合并结果。旧 ID 立即失效
 - **AND** `--decide` 可重复指定不同建议，重复、未知、过期的建议或同时改选账户 MUST 整批拒绝。确认前不改动账本
-- **AND** 最终确认 MUST 在同一事务中应用预览已确定的自动抵扣和用户明确接受的关系、保留延后建议、关闭被忽略的建议。符合[交易关联规则](../../../../../specs/cash-ledger/transaction-relations/spec.md)的唯一原订单全额退款或微信原路全额退回默认抵扣。银行和支付平台的同笔消费符合自动确认条件时保留两条流水，只计一次支出。未选择的普通转账和其他退款建议仍待确认
+- **AND** 最终确认 MUST 在同一事务中应用预览已确定的自动抵扣和用户明确接受的关系、保留延后建议、关闭被忽略的建议。符合[交易关联规则](../../../../../../specs/cash-ledger/transaction-relations/spec.md)的唯一原订单全额退款或微信原路全额退回默认抵扣。银行和支付平台的同笔消费符合自动确认条件时保留两条流水，只计一次支出。未选择的普通转账和其他退款建议仍待确认
 - **AND** 平台与银行的消费和退款都将合并时，CLI 的 `relations[].payment_mirrors` MUST 列出消费及退款各自的两条流水引用。在线预览详情的 `relations[].merged_refund` MUST 给出将合并的已入账退款关系标识及两条流水的独立金额、币种、账户、时间、交易对方和备注
 
 #### Scenario: 一笔消费有多条退款建议
@@ -67,7 +67,7 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 
 #### Scenario: 银行与平台记载同一笔部分退款
 
-- **WHEN** 同一笔消费的两条来源记录各有一笔部分退款，消费、退款分别符合[同笔支付与联合确认条件](../../../../../specs/cash-ledger/transaction-relations/spec.md)
+- **WHEN** 同一笔消费的两条来源记录各有一笔部分退款，消费、退款分别符合[同笔支付与联合确认条件](../../../../../../specs/cash-ledger/transaction-relations/spec.md)
 - **THEN** 部分退款 MUST 各自先作为待确认建议。两端抵扣均已接受后才能合并，确认后净支出只扣除一次退款额，四条流水的原始金额保持不变
 - **AND** 若退款金额不同、对侧不唯一、存在冲突或任一端未接受，不得自动合并两组
 

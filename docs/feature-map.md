@@ -140,6 +140,6 @@ Rust 通过表头或工行 PDF 首页识别账单渠道。无法确定唯一渠�
 
 ## Kotlin 后端迁移状态
 
-后端和 CLI 使用 Rust，见[运行说明](../compose/README.md)和[服务端变更](../openspec/changes/rust-server-migration/tasks.md)。Compose Web、Android、iOS 通过[应用入口](../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)绑定当前会话。收支查询、记账、账户、分类与批量删除请求在线服务。现金账单由 Rust 解析、生成预览和确认，见[导入模块](import/feature-map.md)。
+后端和 CLI 使用 Rust，见[运行说明](../compose/README.md)和[服务端变更](../openspec/changes/archive/2026-12-29-rust-server-migration/tasks.md)。Compose Web、Android、iOS 通过[应用入口](../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)绑定当前会话。收支查询、记账、账户、分类与批量删除请求在线服务。现金账单由 Rust 解析、生成预览和确认，见[导入模块](import/feature-map.md)。
 
-确认导入后等待结果，连接中断时查询原操作。Web 启动不再预加载导入 Worker。收支详情、关联、工作区和助手使用在线服务。客户端按会话保留操作恢复记录和本机对话。非投资验证范围及剩余事项见[客户端验收](../openspec/changes/compose-online-client/tasks.md#非投资范围验收)。投资迁移暂停。
+确认导入后等待结果，连接中断时查询原操作。Web 启动不再预加载导入 Worker。收支详情、关联、工作区和助手使用在线服务。客户端按会话保留操作恢复记录和本机对话。非投资验证范围及剩余事项见[客户端验收](../openspec/changes/archive/2026-12-29-compose-online-client/tasks.md#非投资范围验收)。投资迁移暂停。

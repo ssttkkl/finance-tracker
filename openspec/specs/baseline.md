@@ -58,7 +58,7 @@
 
 | 入口 | 工作树可见范围 | 尚不能作为已交付行为的部分 |
 |---|---|---|
-| [在线客户端](../changes/compose-online-client/proposal.md) | 未提交的[新增关联预览](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashDetailRelations.kt)检查两端流水、修订及选中的支付项。无法对应时阻止确认，仅在任一侧有多个支付项时展示选择摘要。 | 多支付项展示仍待确认。已提交的联合建议整组拒绝不依赖此调整。 |
+| [在线客户端](../changes/archive/2026-12-29-compose-online-client/proposal.md) | 未提交的[新增关联预览](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashDetailRelations.kt)检查两端流水、修订及选中的支付项。无法对应时阻止确认，仅在任一侧有多个支付项时展示选择摘要。 | 多支付项展示仍待确认。已提交的联合建议整组拒绝不依赖此调整。 |
 | [投资组合](investment/portfolio-valuation/spec.md) | [行情模块](../../compose/rust/crates/ft-market/src/)已有证券、加密资产及汇率报价实现。多来源调度和适配改动未提交，预测市场的 `prediction.rs` 和同名子目录尚未跟踪。 | [组合接口](../../compose/rust/crates/ft-server/src/legacy.rs)按账户、币种和类型累加付出、换入及费用。`total` 不能作为持仓市值，刷新时间也不能作为行情时间。 |
 
 [客户端性能变更](../changes/add-client-operations-performance-gate/proposal.md)仍以 CLI 加密 SQLite、整份快照及本地增量刷新为前提，与当前在线读取方式不同。其离线场景不适用于当前 CLI，归档前需要重新确定性能验证对象。

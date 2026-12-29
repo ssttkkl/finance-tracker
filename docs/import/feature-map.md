@@ -20,7 +20,7 @@ Compose 共享层的在线准备接口支持逐个上传文件、改选账户、
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)
 
-正式入口在[应用依赖配置](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)按登录会话创建在线任务，演示仍使用合成数据。Web 的 Worker 不再解析账单、生成预览或组装导入结果。共享客户端按服务返回的来源和处理结果展示，不自行生成导入计划，见[在线流程](cash-import-flow.md)。确认前可以退出。确认后等待服务端返回收据，中断后按原操作查询。共享存储只保留在线导入恢复引用，不再读写本地导入批次。投资展示仍依赖 Worker。已合并收支的账单变化可随导入更新，暂不支持留到详情处理。完整验收范围见[在线客户端任务](../../openspec/changes/compose-online-client/tasks.md)。
+正式入口在[应用依赖配置](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)按登录会话创建在线任务，演示仍使用合成数据。Web 的 Worker 不再解析账单、生成预览或组装导入结果。共享客户端按服务返回的来源和处理结果展示，不自行生成导入计划，见[在线流程](cash-import-flow.md)。确认前可以退出。确认后等待服务端返回收据，中断后按原操作查询。共享存储只保留在线导入恢复引用，不再读写本地导入批次。投资展示仍依赖 Worker。已合并收支的账单变化可随导入更新，暂不支持留到详情处理。完整验收范围见[在线客户端任务](../../openspec/changes/archive/2026-12-29-compose-online-client/tasks.md)。
 
 ## F-05 现金账单导入
 
@@ -69,11 +69,11 @@ flowchart TD
 
 导入预览复用 Paging3 连续加载、时间分组吸顶和右侧序号滚动条；月度收支合计按整份预计结果及当前筛选计算；compact 的月份独占首行，下方每币种的收入和支出横排右对齐；详情在宽屏侧滑、小屏切入；返回保留列表位置与筛选。用户已确认账户分组和密码操作方向，Material 3 排版及准确验证范围见 [账户分组变更任务](../../openspec/changes/archive/2026-10-29-cash-import-source-account-grouping/tasks.md)。
 
-Web 用合成账单验证多账户选择、预览、刷新恢复、整批确认和本次待处理筛选。另测目录加载失败后重试及工作区切换。Android 与 iOS 共用入口，未做原生设备交互验证。详见[客户端验收记录](../../openspec/changes/compose-online-client/tasks.md)。
+Web 用合成账单验证多账户选择、预览、刷新恢复、整批确认和本次待处理筛选。另测目录加载失败后重试及工作区切换。Android 与 iOS 共用入口，未做原生设备交互验证。详见[客户端验收记录](../../openspec/changes/archive/2026-12-29-compose-online-client/tasks.md)。
 
 ### 实现与验证证据
 
-- [格式回归夹具](cash-import-fixtures.md)列出账单样本。Rust 迁移的执行范围以[服务端验收记录](../../openspec/changes/rust-server-migration/tasks.md)为准。
+- [格式回归夹具](cash-import-fixtures.md)列出账单样本。Rust 迁移的执行范围以[服务端验收记录](../../openspec/changes/archive/2026-12-29-rust-server-migration/tasks.md)为准。
 - [`CashImportTaskScreen.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashImportTaskScreen.kt)
 - [`CashImportTaskViewModel.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashImportTaskViewModel.kt)
 - [`CashImportItemsPagingSource.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashImportItemsPagingSource.kt)

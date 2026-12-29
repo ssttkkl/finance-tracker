@@ -485,4 +485,4 @@ erDiagram
 
 ## 6. 验证范围
 
-[服务端迁移](../../openspec/changes/rust-server-migration/tasks.md)记录 SQLite、PostgreSQL 和 CLI 验证。[在线客户端](../../openspec/changes/compose-online-client/tasks.md)记录共享逻辑、浏览器流程和原生端构建的覆盖与限制。
+[服务端迁移](../../openspec/changes/archive/2026-12-29-rust-server-migration/tasks.md)记录 SQLite、PostgreSQL 和 CLI 验证。[在线客户端](../../openspec/changes/archive/2026-12-29-compose-online-client/tasks.md)记录共享逻辑、浏览器流程和原生端构建的覆盖与限制。

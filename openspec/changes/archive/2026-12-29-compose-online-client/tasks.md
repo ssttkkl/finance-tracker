@@ -2,7 +2,7 @@
 
 ## 非投资范围验收
 
-本机试用包的产品代码为 e3da0b605。后续校验只改测试、构建输入和说明。下表按已提交的业务流程归集审查和修复，验证范围见本页各项及[Rust 验收](../rust-server-migration/tasks.md)。
+本机试用包的产品代码为 e3da0b605。后续校验只改测试、构建输入和说明。下表按已提交的业务流程归集审查和修复，验证范围见本页各项及[Rust 验收](../2026-12-29-rust-server-migration/tasks.md)。
 
 | 模块 | 审查和已验证的边界 |
 |---|---|
@@ -13,7 +13,7 @@
 | 助手 | v3 对话和写入授权，取消草稿不写入，确认后复用原收据。未配置模型的本机包不提供对话。 |
 | 运行边界 | 已检查本机 Rust 服务、CLI、Web 及请求诊断。按用户决定，真实 R2 桶、生产代理和诊断接收端留到上线前。未执行生产迁移或部署。 |
 
-投资按用户决定暂停。原生验证限编译和单元测试，Web 仅覆盖代表流程和视口。Compose Web 关闭弹层后无障碍树恢复仍有[已知限制](../../../docs/shared/feature-map.md#web-已知缺陷与历史验证)。本次未引入新的产品规则。保留未提交的付款组成预览和投资工作，不将其计入试用包。非投资范围随 Rust 服务端归档，合并主分支后的验证见[Rust 验收](../rust-server-migration/tasks.md)。
+投资按用户决定暂停。原生验证限编译和单元测试，Web 仅覆盖代表流程和视口。Compose Web 关闭弹层后无障碍树恢复仍有[已知限制](../../../../docs/shared/feature-map.md#web-已知缺陷与历史验证)。本次未引入新的产品规则。保留未提交的付款组成预览和投资工作，不将其计入试用包。非投资范围随 Rust 服务端归档，合并主分支后的验证见[Rust 验收](../2026-12-29-rust-server-migration/tasks.md)。
 
 ## Web 表单替换输入测试
 
@@ -29,7 +29,7 @@
 - [x] 4. android-fixtures.py 在旧配置复现损坏响应仍通过。Gradle 改按相对路径和内容跟踪目录，删去旧变量。未配置目录时普通单测可运行，读取实际响应的测试不跳过。
 - [x] 5. 独立复核输入边界、缓存、回归和差异，无阻断。脚本只接受离线模式和初始化脚本，避免强制重跑掩盖故障。临时副本仅含两份合成响应。5b 不涉及产品契约或 UI。
 - [x] 6. 2026-12-29 17:58 CST，HEAD 和比较基线 e3da0b605 加本步，隔离副本。用真实 PostgreSQL 18 与 SQLite 的 cash-page.py、associations.py 生成 FT_PAGE_FIXTURES，python3 scripts/verify/android-fixtures.py 通过三阶段回归。未设置目录时 ImportTaskResultTest 通过。Gradle 离线使用依赖镜像缓存，:shared:testAndroidHostTest 在外部初始化脚本排除暂停的 KotlinPortfolioResponseIntegrationTest、KotlinPortfolioLiveIntegrationTest 和 KotlinInvestmentReadResponseIntegrationTest 共 5 项，其余 909 项通过。:business-contracts:jvmTest、:business-domain:jvmTest、:client-operations:jvmTest 共 56 项通过，:androidApp:assembleDebug 成功。标准 iOS 目标使用原 SQLCipher 配置，:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 通过，报告 872 项。未做设备交互。
-- [x] 7. [主机测试说明](../../../compose/rust/scripts/verify/README.md#android-主机测试)和 Compose 入口同步。没有新增业务决定、运行时依赖或数据迁移。可单独回退 Gradle 输入和验证脚本。
+- [x] 7. [主机测试说明](../../../../compose/rust/scripts/verify/README.md#android-主机测试)和 Compose 入口同步。没有新增业务决定、运行时依赖或数据迁移。可单独回退 Gradle 输入和验证脚本。
 
 ## Web 管理目录定位测试
 
@@ -51,7 +51,7 @@
 
 - [x] 1–3. B 类。Web、Android、iOS 的详情读取和展示都受影响。复用关联建议列表，验证单笔、多个建议、成员重复和金额。沿用现有设计。
 - [x] 4. 详情读取多条建议，复用列表和成员摘要，校验重复 ID、引用和允许的操作。
-- [x] 5–6. 独立审查、三端验证和浏览器截图见[服务端](../rust-server-migration/tasks.md#同一订单的多笔部分退款)。
+- [x] 5–6. 独立审查、三端验证和浏览器截图见[服务端](../2026-12-29-rust-server-migration/tasks.md#同一订单的多笔部分退款)。
 - [x] 7. 用户确认保留两条退款建议及结果页的待关联收支笔数。客户端、服务端和暂存版本一起回退。
 
 ## 合并已入账的全额退款
@@ -59,22 +59,22 @@
 - [x] 1–3. B 类。先在银行消费及退款已入账的场景复现详情缺少合并对象。Web、Android 和 iOS 共享在线详情与关联流水展示，不做本地匹配。
 - [x] 4. 先复现合并对象缺失和两条银行流水使用相同收支备注。服务端按流水返回摘要，三端共用关联流水区和原文区。已补账户、币种、金额、重复标识和错误动作回归。
 - [x] 5. 独立工程、契约和 UI 复用复核。修正详情未传合并影响和本次退款对侧账户、币种漏校验，失败用例转绿，复审无阻断。Hallmark、独立设计及四个语言资源的用词检查通过。沿用关联摘要及原有间距，无新增控件。
-- [x] 6. 2026-12-22 16:33 CST，HEAD 与基线 68c2af010 加同笔支付及合并预览两步。隔离副本 python3 rust/scripts/gen-identity.py --check、Gradle :shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDistribution、:shared:testAndroidHostTest 非投资 909 项、三个模块 JVM 56 项、:shared:compileKotlinIosArm64 与 :shared:iosSimulatorArm64Test 872 项通过。iOS 沿用本地同版 SQLCipher 和 18.3 运行时，未做设备交互。Chromium 1440×1100 在 http://127.0.0.1:29888 登录、先从 CLI 接受银行退款，再上传微信消费和退款、选择账户、打开预览详情、确认并查看结果。twin-browser.H3Qzgh 与 Rqrddy 的 list、selected、saved 一致，净额 0，四条流水分别显示备注，收据无待确认。另测两份消费均选同一账户，mirror-browser.5BFHj4 与 Wnf8vo 实图一致。仅 Wasm 弃用提示，无请求失败。后端见[双库验证](../rust-server-migration/tasks.md#跨渠道的两组全额退款)。
+- [x] 6. 2026-12-22 16:33 CST，HEAD 与基线 68c2af010 加同笔支付及合并预览两步。隔离副本 python3 rust/scripts/gen-identity.py --check、Gradle :shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDistribution、:shared:testAndroidHostTest 非投资 909 项、三个模块 JVM 56 项、:shared:compileKotlinIosArm64 与 :shared:iosSimulatorArm64Test 872 项通过。iOS 沿用本地同版 SQLCipher 和 18.3 运行时，未做设备交互。Chromium 1440×1100 在 http://127.0.0.1:29888 登录、先从 CLI 接受银行退款，再上传微信消费和退款、选择账户、打开预览详情、确认并查看结果。twin-browser.H3Qzgh 与 Rqrddy 的 list、selected、saved 一致，净额 0，四条流水分别显示备注，收据无待确认。另测两份消费均选同一账户，mirror-browser.5BFHj4 与 Wnf8vo 实图一致。仅 Wasm 弃用提示，无请求失败。后端见[双库验证](../2026-12-29-rust-server-migration/tasks.md#跨渠道的两组全额退款)。
 - [x] 7. 已同步功能地图和契约。用户确认保留双渠道全额退款的合并展示。回退随服务端一起执行。
 
 ## 同笔支付预览
 
 - [x] 1–3. B 类。已确认同笔支付的两条新增流水预览合为一项，未经确认分开显示。补共享读取和真实浏览器回归。
-- [x] 4–7. 用户确认同笔消费只计一次。实施、审查、验证和收尾见[服务端](../rust-server-migration/tasks.md#同笔支付在平台与银行重复出现)。
+- [x] 4–7. 用户确认同笔消费只计一次。实施、审查、验证和收尾见[服务端](../2026-12-29-rust-server-migration/tasks.md#同笔支付在平台与银行重复出现)。
 
 ## 全额抵扣预览按收支展示
 
 - [x] 1–3. 思考、计划与拆分。B 类。按收支账本主规格修复已抵扣预览仍分两项的问题，保持双方金额、收据、CLI 和写入不变。先用跨月退款和原路退回复现，再检查分页、计数、跨批和待确认两种显示。
-- [x] 4–7. 三端采用服务端净额与分页笔数，详情保留原始值。独立复审、三端测试、浏览器和用户演示通过，见[验证与收尾](../rust-server-migration/tasks.md#全额抵扣预览按收支展示)。
+- [x] 4–7. 三端采用服务端净额与分页笔数，详情保留原始值。独立复审、三端测试、浏览器和用户演示通过，见[验证与收尾](../2026-12-29-rust-server-migration/tasks.md#全额抵扣预览按收支展示)。
 
 ## 已抵扣的导入关联
 
-- [x] 1–3. 思考、计划及拆分。B 类。客户端只接受待确认关联，服务端自动抵扣后打开详情将失败。沿用“关联流水”和“关联建议”，补已确认、待确认及矛盾响应回归。服务端范围见 [Rust 变更](../rust-server-migration/tasks.md#消费原订单和微信原路退回)。
+- [x] 1–3. 思考、计划及拆分。B 类。客户端只接受待确认关联，服务端自动抵扣后打开详情将失败。沿用“关联流水”和“关联建议”，补已确认、待确认及矛盾响应回归。服务端范围见 [Rust 变更](../2026-12-29-rust-server-migration/tasks.md#消费原订单和微信原路退回)。
 - [x] 4. 构建。先复现客户端拒收抵扣结果和详情误显示“待处理”。三端验证关联动作和统计资格，正式流水缺抵扣说明时拒绝残缺响应。
 - [x] 5. 独立 5a、5b 核对契约和组件复用。修复误报待处理和缺少关联仍接受响应两项，复审无阻断。Hallmark、文字搜索与独立设计复核未发现新增问题，复用原详情与关联组件。
 - [x] 6. 2026-12-22 15:05 CST，HEAD 和基线 4d0d1b044 加本步暂存。共享层、Web、Android、iOS 同一读取和状态逻辑。隔离副本 :shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDistribution、:shared:testAndroidHostTest 非投资 908、三个业务模块 jvmTest 56、:shared:compileKotlinIosArm64、:shared:iosSimulatorArm64Test 871 通过。iOS 沿用本地 SQLCipher 临时互操作和 18.3 模拟器运行时，未做原生设备交互。Chromium 1440×1100，http://127.0.0.1:29888 注册登录、上传、选账户、查看消费与退款、提交。auto-browser.XsmMtm 已抵扣无待办，normal-browser.bN5Rp5 两笔待关联。仅 Wasm 内存访问弃用提示，未见请求失败。
@@ -215,17 +215,17 @@
 
 ## 清除旧流水查询
 
-[七阶段记录](../rust-server-migration/tasks.md#清除旧流水查询)。Web、Android、iOS 共用在线详情请求。移除未使用的旧读取方法和 Web 模拟路由，界面与交互不变。
+[七阶段记录](../2026-12-29-rust-server-migration/tasks.md#清除旧流水查询)。Web、Android、iOS 共用在线详情请求。移除未使用的旧读取方法和 Web 模拟路由，界面与交互不变。
 
 2026-12-22 06:07 CST，HEAD 和基线 024588195 加本步。online-client.py、非投资 Android 主机单测 878 项、client-operations JVM 31 项、共享 JS 和 Wasm 编译及 Web 生产构建通过。iOS Arm64 及模拟器编译、模拟器 CashMaintenanceApiTest 和 FinanceApiClientTest 共 38 项通过。因本机缺少所需的 Xcode iOS 26.2 构建目标，隔离副本直接链接同一 SQLCipher 框架，未验证标准 SwiftPM 构建和真机。Chromium 151，1440×1050，http://127.0.0.1:29658/ 进入工作区，首笔记账内新建账户、修改金额和备注、模拟保存响应 503 后取回收据、手工转账修改两端通过。详情均带工作区发 POST，无旧查询。除注入的 503 和 Wasm 访问内存的弃用提示外无异常。
 
 ## 文件渠道未识别
 
-三端按统一错误码恢复不能识别的文件，使用原有文件提示和重选操作。识别、失败恢复、独立审查、Web 和原生端验证见[七阶段记录](../rust-server-migration/tasks.md#先识别账单渠道再解析)。
+三端按统一错误码恢复不能识别的文件，使用原有文件提示和重选操作。识别、失败恢复、独立审查、Web 和原生端验证见[七阶段记录](../2026-12-29-rust-server-migration/tasks.md#先识别账单渠道再解析)。
 
 ## 成员列表只返回一份
 
-三端按身份合同读取唯一的成员列表。使用仅含 members 的正常响应和仅含 items 的错误响应覆盖解码行为。共享调用、界面影响、独立评审、Web 与原生端验证见[七阶段记录](../rust-server-migration/tasks.md#成员列表只返回一份)。
+三端按身份合同读取唯一的成员列表。使用仅含 members 的正常响应和仅含 items 的错误响应覆盖解码行为。共享调用、界面影响、独立评审、Web 与原生端验证见[七阶段记录](../2026-12-29-rust-server-migration/tasks.md#成员列表只返回一份)。
 
 ## 导入恢复只接收当前会话的结果
 
