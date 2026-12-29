@@ -268,6 +268,23 @@ with tempfile.TemporaryDirectory() as temp:
             sql(f"DELETE FROM cash_categories WHERE depth={level} AND workspace_id='{workspace}' AND id LIKE 'perf-%'")
     assert [a["id"] for a in first_catalog["accounts"]] == [int(account)]
     account_path = f"accounts/by-id/{account}"
+    summary = catalog(path=account_path)
+    assert catalog(path="accounts") == {"items":[summary],"count":1}
+    assert summary["active"] is True and summary["revision"] == 1 and summary["currencies"] == ["CNY"]
+    assert summary["id"] == int(account) and summary["name"] == "零钱" and summary["type"] == "cash"
+    assert summary["created_at"] and summary["updated_at"]
+    sql(f"UPDATE accounts SET currencies=NULL,active=false WHERE id={int(account)}")
+    try:
+        inactive = dict(summary, active=False, currencies=None)
+        assert catalog(path=account_path) == inactive
+        assert catalog(path="accounts") == {"items":[inactive],"count":1}
+        assert catalog(path="accounts?active=true") == {"items":[],"count":0}
+        sql(f"UPDATE accounts SET active=true,currencies='{{}}' WHERE id={int(account)}")
+        for path in ("accounts", account_path):
+            assert catalog(500, path=path)["error"]["code"] == "storage_decode_failed"
+    finally:
+        sql(f"""UPDATE accounts SET active=true,currencies='["CNY"]' WHERE id={int(account)}""")
+    assert catalog(path=account_path) == summary
     if pg:
         deny_during_read("accounts", lambda: catalog(403))
         deny_during_read("cash_categories", lambda: catalog(403, path="cash-categories"))

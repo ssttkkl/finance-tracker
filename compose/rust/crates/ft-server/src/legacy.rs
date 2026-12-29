@@ -1,4 +1,4 @@
-//! 账户与投资查询。
+//! 投资查询。
 //!
 //! 这套入口只在 Compose 迁移完成前保留（D12），语义与分页读一致，不引入第二套事实来源。
 //! SQL 以 SQLite 结构书写，PostgreSQL 侧只把 `?` 换成 `$n`，两端共享同一份语句。
@@ -196,55 +196,6 @@ fn text_field(row: &Value, name: &str) -> Value {
 
 fn money_field(row: &Value, name: &str) -> Value {
     money(&text_field(row, name))
-}
-
-fn json_field(row: &Value, name: &str, fallback: Value) -> Value {
-    match row.get(name).and_then(Value::as_str) {
-        Some(text) => serde_json::from_str(text).unwrap_or(fallback),
-        None => row.get(name).cloned().unwrap_or(fallback),
-    }
-}
-
-fn bool_field(row: &Value, name: &str) -> Value {
-    match row.get(name) {
-        Some(Value::Bool(value)) => Value::from(*value),
-        Some(Value::Number(number)) => Value::from(number.as_i64().unwrap_or(0) != 0),
-        Some(Value::String(text)) => Value::from(text == "1" || text.eq_ignore_ascii_case("true")),
-        _ => Value::from(false),
-    }
-}
-
-fn account_row(row: &Value) -> Value {
-    json!({
-        "id": row.get("id").cloned().unwrap_or(Value::Null),
-        "name": text_field(row, "name"),
-        "type": text_field(row, "type"),
-        "active": bool_field(row, "active"),
-        "currencies": json_field(row, "currencies", json!([])),
-        "revision": row.get("revision").cloned().unwrap_or(Value::from(1)),
-        "created_at": text_field(row, "created_at"),
-        "updated_at": text_field(row, "updated_at"),
-    })
-}
-
-const ACCOUNT_COLUMNS: &str = "id, name, type, active, revision, cast(created_at AS TEXT) AS created_at, cast(updated_at AS TEXT) AS updated_at, cast(currencies AS TEXT) AS currencies";
-
-pub async fn list_accounts(state: &AppState, workspace: &str, active_only: bool) -> FtResult<Value> {
-    // 布尔列在两端写法不同（SQLite 存 1/0，PostgreSQL 是 boolean），过滤放在应用层。
-    let sql = format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE workspace_id = ? ORDER BY id LIMIT 1000");
-    let rows = select(state, &sql, &[Bind::Text(workspace.to_string())]).await?;
-    let items: Vec<Value> = rows
-        .iter()
-        .map(account_row)
-        .filter(|account| !active_only || account.get("active") == Some(&Value::Bool(true)))
-        .collect();
-    Ok(json!({ "items": items, "count": items.len() }))
-}
-
-pub async fn get_account(state: &AppState, workspace: &str, account_id: i64) -> FtResult<Value> {
-    let sql = format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE workspace_id = ? AND id = ?");
-    let rows = select(state, &sql, &[Bind::Text(workspace.to_string()), Bind::Int(account_id)]).await?;
-    rows.first().map(account_row).ok_or_else(|| FtError::not_found("account_not_found"))
 }
 
 pub async fn list_investment_events(state: &AppState, workspace: &str, after_id: i64, limit: usize) -> FtResult<Value> {

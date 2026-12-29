@@ -846,9 +846,8 @@ async fn list_accounts(
         return Ok(Json(json!({ "items": items })));
     }
     let active_only = matches!(query.active.as_deref(), Some("true" | "1"));
-    let result = legacy::list_accounts(&state, &access.workspace, active_only).await?;
-    access.recheck_read(&state).await?;
-    Ok(Json(result))
+    let items = account::summaries(&state, &access, None, active_only).await?;
+    Ok(Json(json!({"items": items, "count":items.len()})))
 }
 
 async fn get_account(
@@ -865,11 +864,10 @@ async fn get_account(
         Some("cash-details") => json!(account::details(&state, &access, id).await?),
         Some("cash") => json!(account::read(&state, &access, id).await?),
         Some(_) => return Err(FtError::bad_request("invalid_filter").into()),
-        None => {
-            let result = legacy::get_account(&state, &access.workspace, id).await?;
-            access.recheck_read(&state).await?;
-            result
-        }
+        None => account::summaries(&state, &access, Some(id), false)
+            .await?
+            .pop()
+            .ok_or_else(|| FtError::not_found("account_not_found"))?,
     };
     Ok(Json(result))
 }

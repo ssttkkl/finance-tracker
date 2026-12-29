@@ -66,6 +66,63 @@ pub(crate) fn invalid() -> FtError {
         .with_details(json!({"commit_state":"not_committed"}))
 }
 
+// 未指定 view 时，列表和单项使用相同的字段及币种结构。
+pub async fn summaries(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    id: Option<i64>,
+    active_only: bool,
+) -> FtResult<Vec<Value>> {
+    type Row = (
+        i64,
+        String,
+        String,
+        bool,
+        Option<String>,
+        i64,
+        String,
+        String,
+    );
+    macro_rules! fetch {
+        ($db:expr) => {{
+            const BASE: &str =
+                "SELECT CAST(id AS BIGINT),name,type,active,CAST(currencies AS TEXT),
+                CAST(revision AS BIGINT),CAST(created_at AS TEXT),CAST(updated_at AS TEXT)
+                FROM accounts WHERE workspace_id=";
+            let mut query = sqlx::QueryBuilder::new(BASE);
+            query.push_bind(&access.workspace);
+            if let Some(id) = id {
+                query.push(" AND id=").push_bind(id);
+            } else {
+                query.push(" ORDER BY id LIMIT 1000");
+            }
+            query.build_query_as::<Row>().fetch_all(&mut **$db).await
+        }};
+    }
+    let (mut tx, _) = access.begin_read(state).await?;
+    let rows = match &mut tx {
+        WorkspaceTx::Sqlite(db) => fetch!(db),
+        WorkspaceTx::Postgres(db) => fetch!(db),
+    }
+    .map_err(storage)?;
+    tx.commit().await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for (id, name, kind, active, raw, revision, created_at, updated_at) in rows {
+        if active_only && !active {
+            continue;
+        }
+        let currencies: Option<Vec<String>> =
+            serde_json::from_str(raw.as_deref().unwrap_or("null"))
+                .map_err(|_| FtError::internal("storage_decode_failed"))?;
+        items.push(json!({
+            "id":id, "name":name, "type":kind, "active":active, "currencies":currencies,
+            "revision":revision, "created_at":created_at, "updated_at":updated_at,
+        }));
+    }
+    access.recheck_read(state).await?;
+    Ok(items)
+}
+
 pub async fn read(
     state: &AppState,
     access: &WorkspaceAccess,
