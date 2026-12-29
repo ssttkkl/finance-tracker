@@ -153,8 +153,7 @@ impl Output<'_> {
                 self.base, args.transaction_id
             ))
             .query(&args);
-        let raw: Box<serde_json::value::RawValue> =
-            self.request(args.workspace, request, false).await?;
+        let raw: Box<serde_json::value::RawValue> = self.request(args.workspace, request).await?;
         let Some(page) = decode_page(raw.get()) else {
             return self.fail(json!({"code":"protocol_error"}));
         };
@@ -228,7 +227,6 @@ impl Output<'_> {
                         .json(&CashRecordRequest {
                             transaction_id: input.transaction_id.clone(),
                         }),
-                    false,
                 )
                 .await?;
             if current.transaction_id != input.transaction_id
@@ -251,7 +249,6 @@ impl Output<'_> {
                 self.client
                     .post(format!("{}/api/v1/cash-mutations/plans", self.base))
                     .json(&body),
-                false,
             )
             .await?;
         self.show_plan(view, None)
@@ -265,15 +262,11 @@ impl Output<'_> {
         let url = format!("{}/api/v1/cash-mutations/plans/{id}", self.base);
         if let Some(item) = args.item {
             let detail = self
-                .request(
-                    workspace,
-                    self.client.get(format!("{url}/items/{item}")),
-                    false,
-                )
+                .request(workspace, self.client.get(format!("{url}/items/{item}")))
                 .await?;
             return self.show_item(detail, item);
         }
-        let view = self.request(workspace, self.client.get(url), false).await?;
+        let view = self.request(workspace, self.client.get(url)).await?;
         self.show_plan(view, Some(&id))
     }
 }

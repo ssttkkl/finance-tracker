@@ -23,7 +23,6 @@ impl Output<'_> {
                 self.client
                     .post(format!("{}/api/v1/cash-ledger/evidence", self.base))
                     .json(&body),
-                false,
             )
             .await?;
         let p = &evidence.projection;

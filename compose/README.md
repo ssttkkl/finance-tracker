@@ -271,6 +271,8 @@ ft-cli cash delete "$PROJECTION_ID" --ledger-seq "$SEQ" --confirm --json
 
 ### 管理收支分类
 
+分类变动或删除操作返回 `result_unknown` 时，请先刷新分类目录和收支列表，查看实际结果。查询影响返回 `protocol_error` 时，请勿据此确认删除。重复设置相同分类且没有实际修改时，账本版本保持不变。
+
 用 `ft-cli category list --json` 获取目录和版本。创建、编辑和排序后使用返回的新 `revision`。编辑时可传 `--parent ID` 或 `--root`，清空说明用 `--clear-description`。同级排序支持 `before`、`after`、`last` 和 `before_target --target ID`。
 
 ```bash

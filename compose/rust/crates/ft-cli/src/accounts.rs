@@ -125,7 +125,7 @@ impl Output<'_> {
         url: String,
         items: &str,
     ) -> Result<T, String> {
-        let value: Value = self.request(workspace, self.client.get(url), false).await?;
+        let value: Value = self.request(workspace, self.client.get(url)).await?;
         if !value[items]
             .as_array()
             .is_some_and(|rows| rows.iter().all(Value::is_object))

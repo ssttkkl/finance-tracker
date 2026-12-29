@@ -76,7 +76,7 @@ impl Output<'_> {
             "{}/api/v1/accounts/by-id/{id}?view=cash",
             self.base
         ));
-        let current = self.request(None, read, false).await?;
+        let current = self.request(None, read).await?;
         let Some(append) = Append::prepare(current, &id, &currency) else {
             return self.fail(json!({"code":"account_response_invalid"}));
         };

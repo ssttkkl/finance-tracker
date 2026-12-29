@@ -47,7 +47,7 @@ async fn submit<I: Serialize, O: serde::de::DeserializeOwned>(
     token: &str,
 ) -> Result<O, String> {
     let request = identity_request(client, url, operation, body)?;
-    let (status, value) = exchange(request, Some(token)).await.map_err(|err| {
+    let response = request.bearer_auth(token).send().await.map_err(|err| {
         if err.is_connect() {
             "network_unavailable 网络异常"
         } else if err.is_builder() {
@@ -56,24 +56,13 @@ async fn submit<I: Serialize, O: serde::de::DeserializeOwned>(
             UNKNOWN
         }
     })?;
-    if status.is_client_error() && status != reqwest::StatusCode::REQUEST_TIMEOUT {
-        let error = &value["error"];
-        let code = error["code"]
-            .as_str()
-            .filter(|code| maintenance::safe_code(code) && *code != "result_unknown")
-            .ok_or(UNKNOWN)?;
-        for field in [&value, error, &error["details"]] {
-            if field
-                .get("commit_state")
-                .is_some_and(|s| s != "not_committed")
-            {
-                return Err(UNKNOWN.into());
-            }
-        }
-        return Err(format!("{code} (HTTP {})", status.as_u16()));
-    }
+    let status = response.status();
+    let value = maintenance::response_object(response)
+        .await
+        .ok_or(UNKNOWN)?;
     if status != reqwest::StatusCode::OK {
-        return Err(UNKNOWN.into());
+        let code = maintenance::rejection_code(status, &value).ok_or(UNKNOWN)?;
+        return Err(format!("{code} (HTTP {})", status.as_u16()));
     }
     decode_identity(value).map_err(|_| UNKNOWN.into())
 }

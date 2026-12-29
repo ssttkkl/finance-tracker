@@ -114,7 +114,6 @@ impl Output<'_> {
                 self.client
                     .post(format!("{}{}", self.base, CASH_RECORD.path))
                     .json(&input),
-                false,
             )
             .await?;
         let Some(seq) = record.ledger_seq.filter(|s| *s >= 0) else {

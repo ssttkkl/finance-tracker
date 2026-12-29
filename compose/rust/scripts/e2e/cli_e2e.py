@@ -328,6 +328,11 @@ def interrupted_write(args, mode, other_batch=None, *, other_account=None, sessi
                 if mode == "disconnect":
                     self.close_connection = True
                     return
+                if mode == "repeated_state":
+                    self.send_response(409)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":{"code":"conflict"},"commit_state":"unknown","commit_state":"not_committed"}')
+                    return
                 if mode == "ambiguous_conflict":
                     self.send_response(409)
                     self.end_headers()
@@ -462,7 +467,7 @@ def unknown_workspace_write(mode, *args, session=None):
 
 
 def check_workspace_writes(original_id):
-    for mode in ("ambiguous_conflict", "broken_rejection"):
+    for mode in ("ambiguous_conflict", "broken_rejection", "repeated_state"):
         unknown_workspace_write(mode, "use", original_id)
     for mode in ("disconnect", "wrong_name", "conflicting"):
         name = "断线测试" + mode

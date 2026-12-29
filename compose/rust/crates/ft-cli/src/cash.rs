@@ -143,7 +143,7 @@ impl Output<'_> {
             .client
             .post(format!("{}{}", self.base, CASH_PAGE.path))
             .json(&body);
-        let mut result: CashPage = self.request(filters.workspace, request, false).await?;
+        let mut result: CashPage = self.request(filters.workspace, request).await?;
         if ledger_seq.is_some_and(|seq| seq != result.projection_version) {
             return self.fail(json!({"code":"read_snapshot_changed"}));
         }

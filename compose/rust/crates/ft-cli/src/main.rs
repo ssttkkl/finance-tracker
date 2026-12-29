@@ -693,6 +693,9 @@ fn decode_identity<O: serde::de::DeserializeOwned>(value: Value) -> Result<O, St
         || value.get("error").is_some()
         || value.get("commit_state").is_some()
         || value.get("ok").is_some_and(|ok| ok != true)
+        || value
+            .get("committed")
+            .is_some_and(|committed| committed != true)
         || ["user", "workspace"]
             .iter()
             .any(|k| value.get(*k).is_some_and(|v| !v.is_object()))
@@ -733,28 +736,15 @@ async fn send_with_status(
     request: reqwest::RequestBuilder,
     token: Option<&str>,
 ) -> Result<(reqwest::StatusCode, Value), &'static str> {
-    exchange(request, token).await.map_err(|err| {
-        if err.is_decode() {
-            "protocol_error"
-        } else {
-            "network_unavailable"
-        }
-    })
-}
-
-async fn exchange(
-    request: reqwest::RequestBuilder,
-    token: Option<&str>,
-) -> Result<(reqwest::StatusCode, Value), reqwest::Error> {
     let request = match token {
         Some(token) => request.bearer_auth(token),
         None => request,
     };
-    let response = request.send().await?;
+    let response = request.send().await.map_err(|_| "network_unavailable")?;
     let status = response.status();
     let value = match response.json::<Value>().await {
         Ok(value) => value,
-        Err(err) if status.is_success() => return Err(err),
+        Err(_) if status.is_success() => return Err("protocol_error"),
         Err(_) => Value::Null,
     };
     Ok((status, value))

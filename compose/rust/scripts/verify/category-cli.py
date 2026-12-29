@@ -42,7 +42,67 @@ class TestServer(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(self.server.body)
 
-    do_GET = do_POST = do_PUT = respond
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = respond
+
+
+def check_maintenance_responses(fake, server):
+    def reject(args, payload, *, read=False, status=200):
+        fake.status = status
+        fake.body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        fake.calls.clear()
+        error = ft(*args, "--json", server=server, fail=True)["error"]
+        assert len(fake.calls) == 1
+        if read:
+            assert error == {"code": "protocol_error"}
+        else:
+            assert error["code"] == "result_unknown" and error["commit_state"] == "unknown"
+
+    preview = ("cash", "delete", "cash-entry:test", "--ledger-seq", 1)
+    delete = (*preview, "--confirm")
+    impact = dict(projection_count=1, transaction_count=2, relation_group_count=1)
+    deleted = dict(impact, deleted=True, projection_version=2)
+    for patch in (dict(deleted=False), dict(projection_version=1), dict(projection_version=3),
+                  dict(commit_state="unknown"), dict(ok=False), dict(committed=False),
+                  dict(error=dict(code="version_conflict"))):
+        reject(delete, dict(deleted, **patch))
+    for patch in (dict(projection_count=2), dict(transaction_count=0),
+                  dict(relation_group_count=-1), dict(relation_group_count=2)):
+        reject(preview, dict(impact, **patch), read=True)
+        reject(delete, dict(deleted, **patch))
+    reject(delete, {"error":{"code":"conflict"}, "committed":True}, status=409)
+    reject(delete, b'{"error":{"code":"conflict"},"commit_state":"unknown","commit_state":"not_committed"}',
+           status=409)
+    reject(preview, impact, status=202, read=True)
+    reject(delete, deleted, status=202)
+    reject(delete, {"error":{"code":"conflict"}, "commit_state":"unknown"}, status=409)
+    reject(delete, b"gateway error", status=409)
+    reject(delete, b'{"deleted":false,"deleted":true,"projection_version":2,"projection_count":1,'
+                   b'"transaction_count":2,"relation_group_count":1}')
+    classify = ("cash", "categorize", "cash-entry:test", "--ledger-seq", 1, "--category", "foo")
+    result = dict(projection_version=2, projection_count=1, updated_transaction_count=2, category_id="foo")
+    for patch in (dict(category_id=None), dict(category_id="other"), dict(projection_count=2),
+                  dict(updated_transaction_count=0), dict(projection_version=3)):
+        reject(classify, dict(result, **patch))
+    reject(classify, list(result.values()))
+    reject(("category","impact","foo"), dict(category_id="other", revision=1, category_revision=1,
+                                               direct_usage_count=2, child_count=0), read=True)
+    remove = ("category","delete","foo","--revision",1,"--category-revision",1,"--usage",2,"--confirm")
+    cleared = dict(deleted="foo", category_id="foo", cleared_transaction_count=2, revision=2)
+    for patch in (dict(category_id="other"), dict(deleted="other"), dict(cleared_transaction_count=1),
+                  dict(revision=1)):
+        reject(remove, dict(cleared, **patch))
+    item = dict(id="foo", name="餐饮", revision=2, depth=1, parent_id=None,
+                description=None, path=["餐饮"], sort_order=1)
+    reject(("category","edit","other","--name","餐饮","--revision",1), item)
+    reject(("category","create","--name","早餐","--revision",1), item)
+    reject(("category","reorder","foo","--direction","last","--revision",2), item)
+    child = dict(item, id="child", parent_id="foo", name="早餐", depth=2, path=["餐饮", "早餐"])
+    reject(("category","list"), dict(revision=2, count=1, items=[child]), read=True)
+    reject(("category","list"), dict(revision=2, count=2, items=[item, dict(child, path=["食物","早餐"])]), read=True)
+    reject(("category","list"), dict(revision=2, count=2, items=[item, item]), read=True)
+    reject(("category","list"), dict(revision=3, count=1, items=[item]), read=True)
+    reject(("category","list"), dict(revision=2, items=[item], count=2), read=True)
+    reject(("category","list"), dict(revision=2, count=1, items=[["foo",None,"餐饮",None,["餐饮"],1,0,2]]), read=True)
 
 
 def check_transport(tmp):
@@ -61,6 +121,7 @@ def check_transport(tmp):
             path = Path(tmp)/"mock.json"
             os.environ["FT_CLI_STATE"] = str(path)
             path.write_text(json.dumps(dict(server=server, token="dummy", active_workspace_id="local")))
+            check_maintenance_responses(fake, server)
             for fake.status in [0, 503, 200, 307]:
                 fake.calls.clear()
                 error = ft(*create,server=server,fail=True)["error"]
@@ -79,7 +140,7 @@ def check_transport(tmp):
                 assert ft(*listing,server=server,fail=True) == {"error":{"code":code,"status":fake.status}}
             fake.status = 0
             assert ft(*listing,server=server,fail=True) == {"error":{"code":"network_unavailable"}}
-            fake.status, fake.body = 200, b'{"revision":9007199254740993,"items":[]}'
+            fake.status, fake.body = 200, b'{"revision":9007199254740993,"items":[],"count":0}'
             assert ft(*listing,server=server)["revision"] == "9007199254740993"
         finally:
             os.environ["FT_CLI_STATE"] = original
@@ -136,6 +197,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert ft("ledger","pages","--section","cash_entries")["ledger_seq"] == seq
     assigned = ft(*action,"--ledger-seq",seq,"--category",child)
     assert assigned == dict(projection_version=str(seq+1),projection_count=2,updated_transaction_count=2,category_id=child)
+    assert ft(*action,"--ledger-seq",seq+1,"--category",child) == assigned
     ft(*action,"--ledger-seq",seq,"--clear",fail=True)
     impact = ft("category","impact",child,"--json")
     assert set(impact) == {"category_id","revision","category_revision","direct_usage_count","child_count"}
@@ -176,4 +238,12 @@ with tempfile.TemporaryDirectory() as tmp:
     restored, latest = import_one()
     assert balances()[0]["balance"] == "-28.00"
     assert restored != original and latest == version + 2
+    label = "餐饮\n早餐\x1b[2J"
+    revision = ft("category","list","--json")["revision"]
+    command = ["target/debug/ft-cli","category"]
+    created = subprocess.check_output([*command,"create","--name",label,"--revision",revision],text=True)
+    listed = subprocess.check_output([*command,"list"],text=True)
+    assert any(item["name"] == label for item in ft("category","list","--json")["items"])
+    for text in (created, listed):
+        assert r"餐饮\n早餐\u{1b}[2J" in text and "\x1b" not in text
     print("分类与收支删除 CLI 命令及 JSON 输出通过")

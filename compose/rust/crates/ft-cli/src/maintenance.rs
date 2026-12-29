@@ -1,17 +1,20 @@
 //! 收支维护命令沿用公开 JSON 字段。版本用十进制字符串，笔数保留数字。
-use super::{print_value, State};
+use super::{cash::terminal, print_value, State};
 use clap::{Args, Subcommand};
 use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{json, Value};
 
-fn path_id(value: &str) -> Result<String, String> {
-    if value.is_empty()
-        || value.len() > 64
-        || !value
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
-    {
+}
+
+fn path_id(value: &str) -> Result<String, String> {
+    if !valid_id(value) {
         return Err("分类 ID 无效".into());
     }
     Ok(value.into())
@@ -144,6 +147,8 @@ fn exact<S: Serializer>(v: &i64, s: S) -> Result<S::Ok, S::Error> {
 
 #[derive(Deserialize, Serialize)]
 struct Directory {
+    #[serde(skip_serializing)]
+    count: usize,
     #[serde(serialize_with = "exact")]
     revision: i64,
     items: Vec<Item>,
@@ -174,6 +179,8 @@ struct Impact {
 }
 #[derive(Deserialize, Serialize)]
 struct Deleted {
+    #[serde(skip_serializing)]
+    deleted: String,
     category_id: String,
     cleared_transaction_count: i32,
     #[serde(serialize_with = "exact")]
@@ -187,6 +194,110 @@ struct Classified {
     updated_transaction_count: i32,
     #[serde(deserialize_with = "Option::deserialize")]
     category_id: Option<String>,
+}
+
+impl DeletionImpact {
+    fn matches(&self, selected: usize) -> bool {
+        usize::try_from(self.projection_count) == Ok(selected)
+            && self.transaction_count >= self.projection_count
+            && (0..=self.projection_count).contains(&self.relation_group_count)
+    }
+}
+
+impl Item {
+    fn valid(&self) -> bool {
+        valid_id(&self.id)
+            && !self.name.trim().is_empty()
+            && self.path.last() == Some(&self.name)
+            && usize::try_from(self.depth) == Ok(self.path.len())
+            && self.parent_id.is_some() == (self.depth > 1)
+    }
+
+    fn matches(&self, command: &CategoryCommand) -> bool {
+        if !self.valid() {
+            return false;
+        }
+        let advanced = |revision: &i64| revision.checked_add(1) == Some(self.revision);
+        let description =
+            |text: &str| self.description.as_deref() == Some(text.trim()).filter(|s| !s.is_empty());
+        match command {
+            CategoryCommand::Create {
+                name,
+                revision,
+                parent,
+                description: input,
+            } => {
+                advanced(revision)
+                    && self.name == name.trim()
+                    && self.parent_id == *parent
+                    && description(input.as_deref().unwrap_or_default())
+            }
+            CategoryCommand::Edit {
+                id,
+                revision,
+                name,
+                parent,
+                root,
+                description: input,
+                clear_description,
+            } => {
+                advanced(revision)
+                    && self.id == *id
+                    && name.as_ref().is_none_or(|n| self.name == n.trim())
+                    && (!*root && parent.is_none() || self.parent_id == *parent)
+                    && (!*clear_description || self.description.is_none())
+                    && input.as_deref().is_none_or(description)
+            }
+            CategoryCommand::Reorder { id, revision, .. } => advanced(revision) && self.id == *id,
+            _ => false,
+        }
+    }
+}
+
+impl Directory {
+    fn valid(&self) -> bool {
+        let paths: std::collections::HashMap<_, _> = self
+            .items
+            .iter()
+            .map(|item| (&item.id, item.path.as_slice()))
+            .collect();
+        self.revision >= 0
+            && self.count == self.items.len()
+            && self.count == paths.len()
+            && self.items.iter().all(|item| {
+                item.valid()
+                    && item.revision == self.revision
+                    && item.parent_id.as_ref().is_none_or(|parent| {
+                        paths.get(parent).copied() == item.path.split_last().map(|(_, path)| path)
+                    })
+            })
+    }
+}
+
+pub(crate) async fn response_object(response: reqwest::Response) -> Option<Value> {
+    let bytes = response.bytes().await.ok()?;
+    ft_contracts::cash_ledger::command_object(&bytes)
+}
+
+pub(crate) fn rejection_code(status: reqwest::StatusCode, value: &Value) -> Option<&str> {
+    if !status.is_client_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT {
+        return None;
+    }
+    let error = &value["error"];
+    for field in [value, error, &error["details"]] {
+        if ["ok", "committed"]
+            .iter()
+            .any(|key| field.get(*key).is_some_and(|v| v != false))
+            || field
+                .get("commit_state")
+                .is_some_and(|s| s != "not_committed")
+        {
+            return None;
+        }
+    }
+    error["code"]
+        .as_str()
+        .filter(|code| safe_code(code) && *code != "result_unknown")
 }
 
 pub(crate) fn safe_code(code: &str) -> bool {
@@ -237,9 +348,32 @@ impl Output<'_> {
         scope: Option<String>,
         request: RequestBuilder,
         mutates: bool,
+        valid: impl FnOnce(&T) -> bool,
         text: impl FnOnce(&T) -> String,
     ) -> Result<(), String> {
-        let value = self.request(scope, request, mutates).await?;
+        let response = self.response(scope, request, mutates).await?;
+        let value = response_object(response)
+            .await
+            .filter(|obj| {
+                obj.get("error").is_none()
+                    && obj.get("commit_state").is_none()
+                    && ["ok", "committed"]
+                        .iter()
+                        .all(|key| obj.get(*key).is_none_or(|v| v == true))
+                    && obj.get("items").is_none_or(|items| {
+                        items
+                            .as_array()
+                            .is_some_and(|items| items.iter().all(Value::is_object))
+                    })
+            })
+            .and_then(|obj| serde_json::from_value(obj).ok())
+            .filter(valid);
+        let Some(value) = value else {
+            if mutates {
+                return self.uncertain(None);
+            }
+            return self.fail(json!({"code":"protocol_error"}));
+        };
         if self.machine {
             print_value(&value)
         } else {
@@ -252,8 +386,20 @@ impl Output<'_> {
         &self,
         scope: Option<String>,
         request: RequestBuilder,
-        mutates: bool,
     ) -> Result<T, String> {
+        let response = self.response(scope, request, false).await?;
+        match response.json().await {
+            Ok(value) => Ok(value),
+            Err(_) => self.fail(json!({"code":"protocol_error"})),
+        }
+    }
+
+    async fn response(
+        &self,
+        scope: Option<String>,
+        request: RequestBuilder,
+        mutates: bool,
+    ) -> Result<reqwest::Response, String> {
         let Some(token) = self.state.token.as_deref() else {
             return self.fail(json!({"code":"authentication_required"}));
         };
@@ -271,11 +417,14 @@ impl Output<'_> {
             return self.fail(json!({"code":"network_unavailable"}));
         };
         let status = response.status();
-        if mutates && (status.is_server_error() || status.is_redirection()) {
-            return self.uncertain(Some(status.as_u16()));
-        }
-        if !status.is_success() {
-            let body = response.json::<Value>().await.unwrap_or_default();
+        if status != reqwest::StatusCode::OK {
+            if !mutates && status.is_success() {
+                return self.fail(json!({"code":"protocol_error"}));
+            }
+            let body = response_object(response).await.unwrap_or_default();
+            if mutates && rejection_code(status, &body).is_none() {
+                return self.uncertain(Some(status.as_u16()));
+            }
             let fallback = match status.as_u16() {
                 401 => "authentication_required",
                 403 => "workspace_forbidden",
@@ -291,13 +440,7 @@ impl Output<'_> {
             }
             return self.fail(error);
         }
-        let Ok(value) = response.json::<T>().await else {
-            if mutates {
-                return self.uncertain(None);
-            }
-            return self.fail(json!({"code":"protocol_error"}));
-        };
-        Ok(value)
+        Ok(response)
     }
 
     fn validate(&self, args: &Selection) -> Result<(), String> {
@@ -316,18 +459,25 @@ impl Output<'_> {
     pub async fn delete(&self, args: Delete) -> Result<(), String> {
         let selection = args.selection;
         self.validate(&selection)?;
+        let selected = selection.ids.len();
         let url = format!("{}/api/v1/cash-projections", self.base);
         let mut body =
             json!({"projection_ids":selection.ids, "projection_version":selection.ledger_seq});
         if !args.confirm {
             let request = self.client.post(format!("{url}/delete-impact")).json(&body);
             return self
-                .submit(selection.workspace, request, false, |r: &DeletionImpact| {
-                    format!(
+                .submit(
+                    selection.workspace,
+                    request,
+                    false,
+                    |r: &DeletionImpact| r.matches(selected),
+                    |r| {
+                        format!(
                         "将删除 {} 笔收支、{} 笔流水，涉及 {} 个关联组。加 --confirm 确认删除。",
                         r.projection_count, r.transaction_count, r.relation_group_count
                     )
-                })
+                    },
+                )
                 .await;
         }
         body["confirmed"] = json!(true);
@@ -336,6 +486,11 @@ impl Output<'_> {
             self.client.delete(url).json(&body),
             true,
             |r: &DeletionResult| {
+                r.deleted
+                    && r.impact.matches(selected)
+                    && selection.ledger_seq.checked_add(1) == Some(r.projection_version)
+            },
+            |r| {
                 format!(
                     "已删除 {} 笔收支、{} 笔流水。",
                     r.impact.projection_count, r.impact.transaction_count
@@ -356,9 +511,20 @@ impl Output<'_> {
             "projection_version": args.selection.ledger_seq,
             "category_id": args.category
         }));
-        self.submit(args.selection.workspace, request, true, |r: &Classified| {
-            format!("已处理 {} 笔流水。", r.updated_transaction_count)
-        })
+        let base = args.selection.ledger_seq;
+        self.submit(
+            args.selection.workspace,
+            request,
+            true,
+            |r: &Classified| {
+                r.category_id == args.category
+                    && usize::try_from(r.projection_count) == Ok(args.selection.ids.len())
+                    && r.updated_transaction_count >= r.projection_count
+                    && (r.projection_version == base
+                        || base.checked_add(1) == Some(r.projection_version))
+            },
+            |r| format!("已处理 {} 笔流水。", r.updated_transaction_count),
+        )
         .await
     }
 
@@ -366,15 +532,15 @@ impl Output<'_> {
         let url = format!("{}/api/v1/cash-categories", self.base);
         let client = self.client;
         let scope = args.workspace;
-        let request = match args.action {
+        let request = match &args.action {
             CategoryCommand::List => {
                 return self
-                    .submit(scope, client.get(url), false, |r: &Directory| {
+                    .submit(scope, client.get(url), false, Directory::valid, |r| {
                         let mut lines = vec![format!("目录版本 {}", r.revision)];
                         lines.extend(
                             r.items
                                 .iter()
-                                .map(|i| format!("{}  {}", i.id, i.path.join(" / "))),
+                                .map(|i| format!("{}  {}", i.id, terminal(&i.path.join(" / ")))),
                         );
                         lines.join("\n")
                     })
@@ -387,7 +553,7 @@ impl Output<'_> {
                 description,
             } => client.post(url).json(&json!({
                 "name": name, "expected_revision": revision,
-                "parent_id": parent, "description": description.unwrap_or_default()
+                "parent_id": parent, "description": description.as_deref().unwrap_or_default()
             })),
             CategoryCommand::Edit {
                 id,
@@ -402,11 +568,11 @@ impl Output<'_> {
                 if let Some(name) = name {
                     patch["name"] = json!(name)
                 }
-                if root || parent.is_some() {
+                if *root || parent.is_some() {
                     patch["parent_id"] = json!(parent)
                 }
-                if clear_description || description.is_some() {
-                    patch["description"] = json!(description.unwrap_or_default())
+                if *clear_description || description.is_some() {
+                    patch["description"] = json!(description.as_deref().unwrap_or_default())
                 }
                 if patch.as_object().is_some_and(|p| p.len() == 1) {
                     return self.fail(json!({"code":"missing_parameter","parameter":"--name"}));
@@ -424,12 +590,27 @@ impl Output<'_> {
             CategoryCommand::Impact { id } => {
                 let request = client.get(format!("{url}/{id}/deletion-impact"));
                 return self
-                    .submit(scope, request, false, |r: &Impact| {
-                        format!(
-                            "涉及 {} 笔流水，{} 个子分类。目录版本 {}，分类版本 {}。",
-                            r.direct_usage_count, r.child_count, r.revision, r.category_revision
-                        )
-                    })
+                    .submit(
+                        scope,
+                        request,
+                        false,
+                        |r: &Impact| {
+                            r.category_id == *id
+                                && r.revision >= 0
+                                && r.category_revision > 0
+                                && r.direct_usage_count >= 0
+                                && r.child_count >= 0
+                        },
+                        |r| {
+                            format!(
+                                "涉及 {} 笔流水，{} 个子分类。目录版本 {}，分类版本 {}。",
+                                r.direct_usage_count,
+                                r.child_count,
+                                r.revision,
+                                r.category_revision
+                            )
+                        },
+                    )
                     .await;
             }
             CategoryCommand::Delete {
@@ -447,15 +628,28 @@ impl Output<'_> {
                     "expected_usage_count": usage, "confirmed": confirm
                 }));
                 return self
-                    .submit(scope, request, true, |r: &Deleted| {
-                        format!("已删除分类 {}。", r.category_id)
-                    })
+                    .submit(
+                        scope,
+                        request,
+                        true,
+                        |r: &Deleted| {
+                            r.category_id == *id
+                                && r.deleted == *id
+                                && r.cleared_transaction_count == *usage
+                                && revision.checked_add(1) == Some(r.revision)
+                        },
+                        |r| format!("已删除分类 {}。", r.category_id),
+                    )
                     .await;
             }
         };
-        self.submit(scope, request, true, |r: &Item| {
-            format!("{}  {}", r.id, r.name)
-        })
+        self.submit(
+            scope,
+            request,
+            true,
+            |r: &Item| r.matches(&args.action),
+            |r| format!("{}  {}", r.id, terminal(&r.name)),
+        )
         .await
     }
 }
