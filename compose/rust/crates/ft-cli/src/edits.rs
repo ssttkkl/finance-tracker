@@ -22,6 +22,15 @@ pub struct Edit {
 }
 #[derive(Args, Debug)]
 pub struct Plan {
+    #[command(flatten)]
+    plan: PlanRef,
+    /// 输出该预览项目的 JSON 详情，包含关联建议和备选流水
+    #[arg(long, value_name = "ID", value_parser = clap::value_parser!(i64).range(1..))]
+    item: Option<i64>,
+}
+
+#[derive(Args, Debug)]
+struct PlanRef {
     #[arg(long)]
     workspace: Option<String>,
     #[arg(value_name = "PLAN")]
@@ -30,7 +39,7 @@ pub struct Plan {
 #[derive(Args, Debug)]
 pub struct Commit {
     #[command(flatten)]
-    plan: Plan,
+    plan: PlanRef,
     #[arg(long,value_parser=clap::value_parser!(i64).range(1..i64::MAX))]
     review: i64,
 }
@@ -249,20 +258,23 @@ impl Output<'_> {
     }
 
     pub async fn plan(&self, args: Plan) -> Result<(), String> {
-        if !valid_plan(&args.id) {
+        let PlanRef { workspace, id } = args.plan;
+        if !valid_plan(&id) {
             return self.fail(json!({"code":"invalid_parameter","parameter":"PLAN"}));
         }
-        let view = self
-            .request(
-                args.workspace,
-                self.client.get(format!(
-                    "{}/api/v1/cash-mutations/plans/{}",
-                    self.base, args.id
-                )),
-                false,
-            )
-            .await?;
-        self.show_plan(view, Some(&args.id))
+        let url = format!("{}/api/v1/cash-mutations/plans/{id}", self.base);
+        if let Some(item) = args.item {
+            let detail = self
+                .request(
+                    workspace,
+                    self.client.get(format!("{url}/items/{item}")),
+                    false,
+                )
+                .await?;
+            return self.show_item(detail, item);
+        }
+        let view = self.request(workspace, self.client.get(url), false).await?;
+        self.show_plan(view, Some(&id))
     }
 }
 
@@ -309,7 +321,7 @@ impl EditReceipt {
 
 impl Output<'_> {
     pub async fn commit(&self, args: Commit) -> Result<(), String> {
-        let Plan { workspace, id } = args.plan;
+        let PlanRef { workspace, id } = args.plan;
         if !valid_plan(&id) {
             return self.fail(json!({"code":"invalid_parameter","parameter":"PLAN"}));
         }

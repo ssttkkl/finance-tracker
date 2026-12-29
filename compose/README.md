@@ -252,6 +252,8 @@ ft-cli cash commit "$PLAN_ID" --review "$PLAN_REVISION" --json
 
 `edit` 仅预览，`plan` 用于再次查看。确认结果符合预期且 `can_commit` 为 true 后，再用原 `plan_id` 和 `plan_revision` 提交。计划过期或流水有变化时，重新查看流水并预览。结果不明时，CLI 在当前进程查询一次收据，仍不明确会返回操作 ID。
 
+已有建议时，先用 `{"intent":"maintain_relations","transaction_id":"42","expected_revision":1,"patch":{}}` 生成预览。把预览的 `plan_id` 和 `items[].preview_item_id` 传给 `ft-cli cash plan "$PLAN_ID" --item "$ITEM_ID" --json`。从 `relation_choices` 读取建议和允许的操作。在输入文件里加入 `"relation_choices":[{"suggestion_id":"实际建议标识","action":"accept"}]`，有多个备选时在同一对象里指定选中的 `candidate_id`。拒绝建议用 `ignore`。再运行 `cash edit`，检查新的预览，按新计划和版本提交。
+
 要把退款关联到消费，用 `ft-cli cash candidates "$TRANSACTION_ID" --kind refund_offset --json` 查询。可传 `--keyword`、`--account`、`--date-from`、`--date-to`、`--timezone`、`--amount` 和 `--cursor`。从目标流水的 `component_choices` 中选择实际支付项。预览文件的 `intent` 用 `maintain_relations`，`relation_additions` 放一个对象，包含 `kind`、`target_transaction_id`、`expected_target_revision`、`anchor_component_id` 和 `target_component_id`。沿用上面的预览和提交流程。
 
 ### 删除收支

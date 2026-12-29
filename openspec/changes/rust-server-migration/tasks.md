@@ -1,5 +1,13 @@
 # 任务
 
+## 终端读取收支修改项目
+
+- [x] 1–3. B 类。终端有修改预览和提交，但没有逐项读取建议的命令。沿用已授权的 CLI 契约决定，在 cash plan 增加只读 --item，保持已有计划摘要、提交与候选查询不变。用 rel.sh 先复现需要额外调用 HTTP 的缺口，再验证纯 CLI 操作、工作区、错误、版本与最终结果。
+- [x] 4. rel.sh 先复现 --item 参数被拒绝。读取计划详情时沿用工作区和计划 ID 校验，限制项目编号为正整数，只发 GET。提交命令单独复用计划引用，不能传 --item。
+- [x] 5. 5a 独立审查发现账单更新和草稿合并返回的 entry 被拒绝。先用该详情复现失败，支持可选 entry，并补两种真实响应的比对。5b 契约审查补充提交后再查原计划的拒绝断言。两项复审通过。覆盖工作区不匹配、项目错位、标识精度、原文和多备选。无三端实现及 UI 改动。
+- [x] 6. 2026-12-29 16:04 +08，HEAD 和基线 82b1cb95b。隔离副本 cargo build --locked --offline -p ft-cli、cargo test --workspace --offline --locked 246 项通过，投资测试忽略 1 项。cargo clippy -p ft-cli --all-targets --offline --locked -- -D warnings、rustfmt、gen-entrypoints.py 与 gen-routes.py --check、openspec validate --all --strict、git diff --check 通过。SQLite、PostgreSQL 18 临时 _test 库分别通过 scripts/verify/rel.sh、associations.py 和 cash-page.py。终端获取建议、保留 20 个备选、接受退款与忽略转账。解压本机候选包，在 390×844 Chromium 访问 http://127.0.0.1:29888，终端与 Web 对同一笔消费均给出两个备选。选择第二笔后合并，重启仍为 -28 元。截图 v10-test.QU7Q8P，控制台仅 Wasm 弃用提示。
+- [x] 7. 同步 CLI delta、README、操作技能和两级功能地图。沿用主规格的预览与提交区分，无新增通用规则、词表、配置或存储变化。回退终端会失去逐项查询，不影响账本和服务端。未部署，迁移未归档。
+
 ## 移除逐条决定现金关联的入口
 
 - [x] 1–3. B 类。按 cash-ledger-browser 的“公开现金写入不能绕过统一合同”，移除逐条决定现金关联的旧入口。正式三端和终端已使用计划。先验证旧请求不再写入，再通过修改计划验证接受、拒绝、权限、候选失效、回滚和并发重放。确认生成的接口清单和预算一致，不调整投资接口或存储。

@@ -25,14 +25,11 @@ expect_rows "select state from transaction_relations order by id" $'draft\ndraft
 
 python3 - "$CLI" "$D" <<'PY'
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
-import urllib.request
 
 cli, folder = sys.argv[1:]
-session = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())
 source = Path(folder) / "relation.json"
 
 
@@ -46,18 +43,27 @@ for row, action in [("1", "accept"), ("3", "ignore")]:
     inspection = cash("edit", "--input", str(source))
     assert not inspection["can_commit"]
     item, = inspection["items"]
-    path = f"/api/v1/cash-mutations/plans/{inspection['plan_id']}/items/{item['preview_item_id']}"
-    request = urllib.request.Request(os.environ["FT_SERVER_URL"] + path, headers={
-        "Authorization": "Bearer " + session["token"],
-        "X-FT-Workspace-ID": session["active_workspace_id"],
-    })
-    with urllib.request.urlopen(request, timeout=10) as response:
-        suggestion, = json.load(response)["relation_choices"]
+    item_id = item["preview_item_id"]
+    detail = cash("plan", inspection["plan_id"], "--item", item_id)
+    assert detail["preview_item_id"] == item_id
+    suggestion, = detail["relation_choices"]
+    assert action in suggestion["allowed_actions"]
+    for flags, code in [
+        (["--item", "999"], "plan_item_not_found"),
+        (["--item", item_id, "--workspace", "other"], "workspace_conflict"),
+    ]:
+        failed = subprocess.run([cli, "cash", "plan", inspection["plan_id"], *flags, "--json"],
+                                capture_output=True, text=True)
+        assert failed.returncode and json.loads(failed.stdout)["error"]["code"] == code
+    assert cash("plan", inspection["plan_id"]) == inspection
     command["relation_choices"] = [dict(suggestion_id=suggestion["suggestion_id"], action=action)]
     source.write_text(json.dumps(command))
     plan = cash("edit", "--input", str(source))
     assert plan["can_commit"]
     cash("commit", plan["plan_id"], "--review", str(plan["plan_revision"]))
+    closed = subprocess.run([cli, "cash", "plan", plan["plan_id"], "--item", item_id, "--json"],
+                            capture_output=True, text=True)
+    assert closed.returncode and json.loads(closed.stdout)["error"]["code"] == "plan_changed"
 PY
 
 expect_rows "select kind,state,primary_role,secondary_role,applied_amount from transaction_relations order by id" \

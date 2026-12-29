@@ -18,6 +18,11 @@
 
 CLI MUST 恢复 cash edit --input FILE、cash plan PLAN、cash candidates TRANSACTION_ID 和 cash commit PLAN --review N，均接受 --workspace，并返回 Kotlin 命令的业务 JSON。编辑和查询不得提交财务变动。提交 MUST 绑定预览 ID 和版本，结果不明时仅在当前进程查询原收据，不自动重发。
 
+#### Scenario: 从修改预览查看关联建议
+
+- **WHEN** 用户调用 ft cash plan PLAN --item ID --json，ID 取自预览中的 preview_item_id
+- **THEN** 终端 MUST 返回该项目的成员、字段变化、问题、关联影响与可选建议。建议标识和备选标识可用于下一次预览。项目不属于计划、工作区不匹配或计划失效时查询失败。查询不提交决定或改变账本，不带 --item 时仍返回计划摘要
+
 #### Scenario: 查看关联候选
 
 - **WHEN** 用户按关键词、时区、类型、账户、起止日期、金额或游标查找可关联流水

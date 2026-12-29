@@ -3554,7 +3554,10 @@ with tempfile.TemporaryDirectory() as temp:
         third = add("third",dict(note="不要填回",counterparty="第三家"))
         protected = mutation("plans",request(third))
         assert protected["additional_effects"] == [dict(kind="field_value_changed",reference=tid,field="note")]
-        diff, = [d for d in mutation("plans/"+protected["plan_id"]+"/items/"+tid)["field_diffs"] if d["field"]=="note"]
+        detail = mutation("plans/"+protected["plan_id"]+"/items/"+tid)
+        item = cli("cash", "plan", protected["plan_id"], "--item", tid, "--json")
+        assert item["entry"] == detail["entry"] and item["field_diffs"] == detail["field_diffs"]
+        diff, = [d for d in item["field_diffs"] if d["field"]=="note"]
         assert diff == dict(transaction_id=tid,field="note",current="",effective="",incoming="不要填回",resolution="protected")
         receipt = save(protected,"apply-auto")
         assert receipt["summary"] == dict(updated_posted=1,resolved_issues=1)
@@ -4304,7 +4307,10 @@ with tempfile.TemporaryDirectory() as temp:
         assert item["display"]["note"] == "" and item["anticipated_state"] == target["state"]
         assert any(e["kind"]=="new_attention" and e["reference"]==tid for e in plan["additional_effects"])
         detail = mutation(path_of(plan)+"/items/"+item["preview_item_id"])
+        merged = cli("cash", "plan", plan["plan_id"], "--item", item["preview_item_id"], "--json")
+        assert merged["entry"] == detail["entry"]
         member, = detail["members"]
+        assert merged["members"][0]["row_revision"] == str(member["row_revision"])
         assert member["transaction_id"] == tid and record(sid)==before and record(tid)==original
         assert item["display"]["occurred_at"]==member["fields"]["occurred_at"]==target["fields"]["occurred_at"]
         sql("""CREATE FUNCTION abort_merge() RETURNS trigger LANGUAGE plpgsql AS $$

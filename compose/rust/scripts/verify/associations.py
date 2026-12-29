@@ -918,6 +918,13 @@ with tempfile.TemporaryDirectory() as temp:
             return group["suggestion_id"],values
         key,values=bound_options()
         if start==1800:
+            source.write_text(json.dumps(decide(start)))
+            plan = cli("cash", "edit", "--input", str(source), "--json")
+            item, = plan["items"]
+            view = cli("cash", "plan", plan["plan_id"], "--item", item["preview_item_id"], "--json")
+            option, = view["relation_choices"]
+            assert option["suggestion_id"] == key
+            assert {c["candidate_id"] for c in option["candidates"]} == set(values.values())
             assert len(values)==20 and start+1 in values,values.keys()
             continue
         assert values.keys()=={start+1,start+2}

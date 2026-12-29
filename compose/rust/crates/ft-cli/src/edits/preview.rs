@@ -103,7 +103,35 @@ fn decode(value: Value, expected: Option<&str>) -> Option<Preview> {
     Some(view)
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Detail {
+    preview_item_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entry: Option<serde_json::Map<String, Value>>,
+    members: Vec<serde_json::Map<String, Value>>,
+    issues: Vec<serde_json::Map<String, Value>>,
+    field_diffs: Vec<serde_json::Map<String, Value>>,
+    relation_choices: Vec<serde_json::Map<String, Value>>,
+    relation_effects: Vec<serde_json::Map<String, Value>>,
+}
+
+fn decode_item(value: Value, item: i64) -> Option<Detail> {
+    value.as_object()?;
+    let detail: Detail = serde_json::from_value(value).ok()?;
+    (detail.preview_item_id == item.to_string() && !detail.members.is_empty()).then_some(detail)
+}
+
 impl Output<'_> {
+    pub(super) fn show_item(&self, value: Value, item: i64) -> Result<(), String> {
+        let Some(detail) = decode_item(value, item) else {
+            return self.fail(json!({"code":"protocol_error"}));
+        };
+        let mut result = json!(detail);
+        exact_ids(&mut result);
+        print_value(&result)
+    }
+
     pub(super) fn show_plan(&self, value: Value, expected: Option<&str>) -> Result<(), String> {
         let Some(view) = decode(value, expected) else {
             return self.fail(json!({"code":"protocol_error"}));
@@ -145,4 +173,24 @@ fn counted_items_must_be_visible() {
         "pages":{"items":null},"additional_effects":[],"invalidated_choices":[]
     });
     assert!(decode(view, None).is_none());
+}
+
+#[test]
+fn item_detail_binds_the_requested_id_and_requires_named_fields() {
+    let detail = json!({
+        "preview_item_id":"9007199254740993","members":[{"transaction_id":"9007199254740993"}],
+        "issues":[],"field_diffs":[],"relation_choices":[],"relation_effects":[]
+    });
+    let id = 9007199254740993;
+    assert!(decode_item(detail.clone(), id).is_some());
+    let mut updated = detail.clone();
+    updated["entry"] = json!({"fields":{"note":"手工备注"},"editable_fields":[]});
+    assert_eq!(json!(decode_item(updated.clone(), id).unwrap()), updated);
+    assert!(decode_item(detail.clone(), id - 1).is_none());
+    assert!(decode_item(json!([id.to_string(), [{}], [], [], [], []]), id).is_none());
+    for bad in [json!([]), json!([null])] {
+        let mut invalid = detail.clone();
+        invalid["members"] = bad;
+        assert!(decode_item(invalid, id).is_none());
+    }
 }
