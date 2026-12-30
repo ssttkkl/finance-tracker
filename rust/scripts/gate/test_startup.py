@@ -46,14 +46,15 @@ def ready(db, work):
     server = Server(db, work)
     try:
         with urlopen(server.base + "/readyz", timeout=5) as res:
-            assert json.load(res) == {"status": "ready", "schema_version": 8}
+            assert json.load(res) == {"status": "ready", "schema_version": 9}
     finally:
         server.stop()
 
 
 def snapshot(db):
-    return [db.query("SELECT * FROM " + table) for table in (
-        "workspaces", "users", "workspace_memberships", "accounts",
+    return [db.query("SELECT workspace_id, user_id, role, created_at FROM workspace_memberships")] + [
+        db.query("SELECT * FROM " + table) for table in (
+        "workspaces", "users", "accounts",
         "cash_transactions", "cash_mutation_receipts",
     )]
 
@@ -102,7 +103,12 @@ def check(db, work):
             reject(tls, error="storage_unavailable")
     facts = snapshot(db)
     assert all(facts)
-    # 版本 7 与 8 之间唯一的 DDL 差异为新增系统配置表。
+    if db.dialect == "postgres":
+        execute(db, "ALTER TABLE workspace_memberships DROP COLUMN import_pairing_revision, DROP COLUMN import_auto_pairing; UPDATE ft_schema_version SET version=8")
+        ready(db, work)
+        assert db.query("SELECT import_auto_pairing, import_pairing_revision FROM workspace_memberships") == [["t", "1"]]
+        assert snapshot(db) == facts
+        execute(db, "ALTER TABLE workspace_memberships DROP COLUMN import_pairing_revision, DROP COLUMN import_auto_pairing")
     execute(db, "DROP TABLE system_settings; UPDATE ft_schema_version SET version=7")
     before = versions(db)
     for flag in (None, "false", "1", "TRUE"):
@@ -112,7 +118,7 @@ def check(db, work):
         reject(db)
         assert versions(db) == before and snapshot(db) == facts
         execute(db, "INSERT INTO ft_schema_version SELECT * FROM ft_schema_version; "
-                    "UPDATE ft_schema_version SET version=8")
+                    "UPDATE ft_schema_version SET version=9")
         reject(db)
         return
 
@@ -133,7 +139,7 @@ def check(db, work):
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(lambda _: ready(db, work), range(2)))
     after = versions(db)
-    assert len(after) == 1 and after[0][0] == "8"
+    assert len(after) == 1 and after[0][0] == "9"
     assert settings_schema(db) == original_settings
     assert db.query("SELECT * FROM public.system_settings") == []
     assert db.query("SELECT count(*) FROM pg_tables WHERE schemaname='shadow'") == [["0"]]
@@ -144,7 +150,7 @@ def check(db, work):
     assert versions(db) == after * 2
     execute(db, "DELETE FROM ft_schema_version")
     reject(db)
-    for version in (6, 9):
+    for version in (6, 10):
         execute(db, f"INSERT INTO ft_schema_version VALUES ({version},now())")
         reject(db)
         assert versions(db)[0][0] == str(version)

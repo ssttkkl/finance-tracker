@@ -9,6 +9,7 @@ import com.finance.tracker.core.NoOpDiagnosticLogger
 import com.finance.tracker.core.invitationLinkFor
 import com.finance.tracker.domain.DomainFailure
 import com.finance.tracker.domain.FailureCategory
+import com.finance.tracker.domain.ImportPairing
 import com.finance.tracker.domain.Session
 import com.finance.tracker.domain.SessionRepository
 import com.finance.tracker.domain.WorkspaceMembers
@@ -24,6 +25,11 @@ data class GeneratedWorkspaceInvitation(val link: String, val role: WorkspaceRol
 }
 
 data class WorkspaceManagementUiState(
+    val pairing: ImportPairing? = null,
+    val pairingAttempt: Boolean? = null,
+    val pairingBusy: Boolean = false,
+    val pairingSaved: Boolean = false,
+    val pairingError: String? = null,
     val details: WorkspaceMembers? = null,
     val loading: Boolean = true,
     val errorCode: String? = null,
@@ -43,6 +49,7 @@ data class WorkspaceManagementUiState(
     val nameSaved: Boolean = false,
     val deletedSession: Session? = null,
 ) {
+    val pairingLocked: Boolean get() = pairingBusy || (pairingAttempt != null && pairingError != "pairing_not_saved")
     val invitationLink: String get() = generatedInvitation?.link.orEmpty()
 }
 
@@ -75,6 +82,70 @@ class WorkspaceManagementViewModel(
                 cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.WORKSPACE, DiagnosticAction.LOAD_DETAILS)
                 if (requestId == loadRequestId) mutableState.value = mutableState.value.copy(loading = false, errorCode = cause.safeErrorCode())
             }
+        }
+    }
+
+    fun loadPairing() {
+        // 重进页面时由核对协程接续，避免普通加载丢弃尚待核实的选择。
+        if (mutableState.value.pairingBusy || mutableState.value.pairingError == "pairing_unconfirmed") return
+        mutableState.value = mutableState.value.copy(pairingBusy = true, pairingSaved = false, pairingError = null)
+        viewModelScope.launch { readPairing(null) }
+    }
+
+    fun savePairing(enabled: Boolean) {
+        val state = mutableState.value
+        val current = state.pairing ?: return
+        if (state.pairingLocked || enabled == current.enabled) return
+        mutableState.value = state.copy(
+            pairingBusy = true, pairingSaved = false, pairingError = null, pairingAttempt = enabled,
+        )
+        viewModelScope.launch {
+            try {
+                val saved = repository.saveImportPairing(current.copy(enabled = enabled))
+                mutableState.value = mutableState.value.copy(
+                    pairing = saved, pairingBusy = false, pairingSaved = true, pairingAttempt = null,
+                )
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Throwable) {
+                cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.WORKSPACE, DiagnosticAction.UPDATE)
+                // 只回读原会话中的设置，不重发可能已生效的修改。
+                readPairing(enabled)
+            }
+        }
+    }
+
+    // 只在管理页可用期间核对结果。离开页面由 LaunchedEffect 取消。
+    suspend fun reconcilePairing() {
+        var waitMillis = 1500L
+        while (mutableState.value.pairingError == "pairing_unconfirmed") {
+            val attempt = mutableState.value.pairingAttempt ?: return
+            kotlinx.coroutines.delay(waitMillis)
+            if (mutableState.value.pairingError != "pairing_unconfirmed") return
+            readPairing(attempt)
+            waitMillis = (waitMillis * 2).coerceAtMost(30_000L)
+        }
+    }
+
+    private suspend fun readPairing(attempt: Boolean?) {
+        try {
+            val current = repository.importPairing()
+            val failed = attempt != null && current.enabled != attempt
+            mutableState.value = mutableState.value.copy(
+                pairing = current, pairingBusy = false, pairingSaved = current.enabled == attempt,
+                pairingAttempt = attempt.takeIf { failed },
+                pairingError = if (failed) "pairing_not_saved" else null,
+            )
+        } catch (cause: CancellationException) {
+            throw cause
+        } catch (cause: Throwable) {
+            cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.WORKSPACE, DiagnosticAction.LOAD_DETAILS)
+            mutableState.value = mutableState.value.copy(
+                pairingBusy = false, pairingAttempt = attempt,
+                pairingError = if (attempt != null && cause.safeErrorCode() == "network_unavailable") {
+                    "pairing_unconfirmed"
+                } else cause.safeErrorCode(),
+            )
         }
     }
 

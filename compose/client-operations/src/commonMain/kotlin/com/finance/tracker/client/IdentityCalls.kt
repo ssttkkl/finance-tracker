@@ -9,6 +9,7 @@ import com.finance.tracker.business.contracts.CreatedInvitationDto
 import com.finance.tracker.business.contracts.CreatedWorkspaceDto
 import com.finance.tracker.business.contracts.CredentialsDto
 import com.finance.tracker.business.contracts.DeletedWorkspaceDto
+import com.finance.tracker.business.contracts.ImportPairingDto
 import com.finance.tracker.business.contracts.InvitationPreviewDto
 import com.finance.tracker.business.contracts.RemovedMemberDto
 import com.finance.tracker.business.contracts.RenamedWorkspaceDto
@@ -19,6 +20,22 @@ import com.finance.tracker.business.contracts.WorkspaceMembersDto
 import com.finance.tracker.business.contracts.WorkspaceNameDto
 
 internal class IdentityCalls(private val http: ClientHttp) {
+    suspend fun getImportPairing(token: String?, encodedWorkspaceId: String): ImportPairingDto {
+        val response = http.request(
+            ClientHttpRequest("GET", "/api/v1/auth/import-pairing?workspace_id=$encodedWorkspaceId", token,
+                null, emptyMap()),
+        )
+        return readClientResponse(ImportPairingDto.serializer(), response)
+    }
+
+    suspend fun setImportPairing(token: String?, encodedWorkspaceId: String, body: ImportPairingDto): ImportPairingDto {
+        val response = http.request(
+            ClientHttpRequest("PUT", "/api/v1/auth/import-pairing?workspace_id=$encodedWorkspaceId", token,
+                ClientHttpBody.Json(clientJson.encodeToString(ImportPairingDto.serializer(), body)), emptyMap()),
+        )
+        return readClientResponse(ImportPairingDto.serializer(), response)
+    }
+
     suspend fun register(token: String?, body: CredentialsDto): AuthResponseDto {
         val response = http.request(
             ClientHttpRequest("POST", "/api/v1/auth/register", token,

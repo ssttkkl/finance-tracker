@@ -214,8 +214,10 @@ internal class SessionCacheRepository(
     override fun forWorkspace(id: String, principalEmail: String): SessionRepository {
         val scope = ManagementScope(id, principalEmail)
         return object : SessionRepository by this {
-            override suspend fun workspaceDetails() = workspaceRead(scope)
-            override suspend fun members() = workspaceRead(scope)
+            override suspend fun importPairing() = workspaceRead(scope) { importPairing() }
+            override suspend fun saveImportPairing(value: ImportPairing) = workspaceWrite(scope) { saveImportPairing(value) }
+            override suspend fun workspaceDetails() = workspaceRead(scope) { workspaceDetails() }
+            override suspend fun members() = workspaceRead(scope) { workspaceDetails() }
             override suspend fun updateWorkspace(name: String) = changeSession(write = true, managementScope = scope) { updateWorkspace(name) }
             override suspend fun deleteWorkspace(name: String) = changeSession(write = true, managementScope = scope) { deleteWorkspace(name) }
             override suspend fun invite(role: WorkspaceRole) = workspaceWrite(scope) { invite(role) }
@@ -224,16 +226,18 @@ internal class SessionCacheRepository(
         }
     }
 
-    override suspend fun workspaceDetails(): WorkspaceMembers = workspaceRead(null)
-    override suspend fun members(): WorkspaceMembers = workspaceRead(null)
+    override suspend fun importPairing() = workspaceRead(null) { importPairing() }
+    override suspend fun saveImportPairing(value: ImportPairing) = workspaceWrite(null) { saveImportPairing(value) }
+    override suspend fun workspaceDetails(): WorkspaceMembers = workspaceRead(null) { workspaceDetails() }
+    override suspend fun members(): WorkspaceMembers = workspaceRead(null) { workspaceDetails() }
 
-    private suspend fun workspaceRead(managementScope: ManagementScope?): WorkspaceMembers {
-        val original = publishedLocal.value ?: if (managementScope == null) return delegate.workspaceDetails()
+    private suspend fun <T> workspaceRead(managementScope: ManagementScope?, call: suspend SessionRepository.() -> T): T {
+        val original = publishedLocal.value ?: if (managementScope == null) return delegate.call()
             else throw DomainFailure("workspace_conflict", 409, FailureCategory.RECOVERABLE)
         checkWorkspace(original, managementScope)
         mutex.withLock { requireCurrentPublication(original) }
         return withRejectionCleanup(original, workspaceRead = true) {
-            bindSession(ApiCredentialSnapshot(original.local.token, origin, original.session.activeWorkspaceId)).workspaceDetails()
+            bindSession(ApiCredentialSnapshot(original.local.token, origin, original.session.activeWorkspaceId)).call()
         }.also {
             currentCoroutineContext().ensureActive()
             mutex.withLock { requireCurrentPublication(original) }

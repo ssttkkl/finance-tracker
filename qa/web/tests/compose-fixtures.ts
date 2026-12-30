@@ -381,6 +381,7 @@ export async function installComposeApiFixtures(
     return { ...category, path: [...ancestors.map(row => row.name), item.name] };
   }
 
+  const pairing = new Map<string, { enabled: boolean; revision: number }>();
   let members = [
     { user_id: "owner-id", email: "owner@example.com", role: "admin", is_self: true, created_at: "2026-12-01T12:00:00" },
     { user_id: "member-id", email: "member@example.com", role: "editor", is_self: false, created_at: "2026-12-01T12:00:01" },
@@ -465,6 +466,17 @@ export async function installComposeApiFixtures(
           }],
       };
       return json(state.session);
+    }
+    if (pathname === "/api/v1/auth/import-pairing") {
+      const workspace = searchParams.get("workspace_id");
+      if (!workspace || workspace !== state.session?.active_workspace_id) return json({ error: { code: "workspace_access_denied" } }, 403);
+      const current = pairing.get(workspace) ?? { enabled: true, revision: 1 };
+      if (method === "PUT") {
+        const input = JSON.parse(body ?? "{}");
+        if (input.revision !== current.revision) return json({ error: { code: "workspace_conflict" } }, 409);
+        if (input.enabled !== current.enabled) pairing.set(workspace, { enabled: input.enabled, revision: current.revision + 1 });
+      }
+      return json(pairing.get(workspace) ?? current);
     }
     if (pathname === "/api/v1/auth/members" && method === "GET") return json(workspaceMembers());
     if (pathname === "/api/v1/auth/workspace" && method === "PUT") {

@@ -40,6 +40,8 @@ data class WorkspaceMember(
     val isSelf: Boolean,
 )
 
+data class ImportPairing(val enabled: Boolean, val revision: Long)
+
 data class WorkspaceDetails(val id: String, val name: String)
 
 data class WorkspaceMembers(
@@ -63,6 +65,8 @@ interface SessionRepository {
     suspend fun invitationPreview(token: String): InvitationPreview
     suspend fun acceptInvitation(token: String): Session
     fun forWorkspace(id: String, principalEmail: String): SessionRepository = this
+    suspend fun importPairing(): ImportPairing
+    suspend fun saveImportPairing(value: ImportPairing): ImportPairing
     suspend fun workspaceDetails(): WorkspaceMembers
     suspend fun updateWorkspace(name: String): Session
     suspend fun deleteWorkspace(name: String): Session

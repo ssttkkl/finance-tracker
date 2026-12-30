@@ -5,6 +5,7 @@ use ft_core::error::FtError;
 use serde::Deserialize;
 
 use crate::{auth, principal, ApiError, AppState};
+use ft_contracts::auth::ImportPairing;
 use ft_core::{error::FtResult, time::LedgerTime};
 use ft_store::Db;
 
@@ -103,6 +104,109 @@ impl WorkspaceAccess {
     }
 }
 
+pub(crate) struct PersonalWorkspace(WorkspaceAccess);
+
+impl FromRequestParts<AppState> for PersonalWorkspace {
+    type Rejection = ApiError;
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let access = WorkspaceAccess::extract(parts, state, true).await?;
+        let Query(scope) = Query::<RequestedScope>::try_from_uri(&parts.uri)
+            .map_err(|_| FtError::bad_request("workspace_scope_invalid"))?;
+        if scope.workspace_id.is_none() {
+            return Err(FtError::bad_request("workspace_scope_invalid").into());
+        }
+        Ok(Self(access))
+    }
+}
+impl PersonalWorkspace {
+    pub async fn get(&self, state: &AppState) -> FtResult<ImportPairing> {
+        let (mut tx, _) = self.0.begin_read(state).await?;
+        let preference = self.0.import_pairing(&mut tx).await?;
+        tx.commit().await?;
+        Ok(preference)
+    }
+
+    pub async fn set(&self, state: &AppState, input: ImportPairing) -> FtResult<ImportPairing> {
+        let a = &self.0;
+        let (mut tx, _) = begin_write(
+            state,
+            &a.digest,
+            &a.user_id,
+            &a.workspace,
+            WriteScope::Personal,
+        )
+        .await?;
+        let mut current = a.import_pairing(&mut tx).await?;
+        if current.revision != input.revision {
+            return Err(FtError::conflict("workspace_conflict"));
+        }
+        if current.enabled != input.enabled {
+            current.revision = current
+                .revision
+                .checked_add(1)
+                .ok_or_else(|| FtError::internal("storage_unavailable"))?;
+            current.enabled = input.enabled;
+            const SQL: &str = "UPDATE workspace_memberships SET import_auto_pairing=$3, import_pairing_revision=$4
+                               WHERE workspace_id=$1 AND user_id=$2 AND import_pairing_revision=$5";
+            macro_rules! update {
+                ($db:expr) => {
+                    sqlx::query(SQL)
+                        .bind(&a.workspace)
+                        .bind(&a.user_id)
+                        .bind(current.enabled)
+                        .bind(current.revision)
+                        .bind(input.revision)
+                        .execute(&mut **$db)
+                        .await
+                        .map_err(storage)?
+                        .rows_affected()
+                };
+            }
+            let affected = match &mut tx {
+                WorkspaceTx::Sqlite(db) => update!(db),
+                WorkspaceTx::Postgres(db) => update!(db),
+            };
+            if affected != 1 {
+                return Err(FtError::conflict("workspace_conflict"));
+            }
+        }
+        tx.commit().await?;
+        Ok(current)
+    }
+}
+
+impl WorkspaceAccess {
+    pub async fn import_pairing(&self, tx: &mut WorkspaceTx) -> FtResult<ImportPairing> {
+        const SQL: &str =
+            "SELECT import_auto_pairing, import_pairing_revision FROM workspace_memberships
+                           WHERE workspace_id=$1 AND user_id=$2";
+        macro_rules! load {
+            ($db:expr) => {
+                sqlx::query_as::<_, (bool, i64)>(SQL)
+                    .bind(&self.workspace)
+                    .bind(&self.user_id)
+                    .fetch_optional(&mut **$db)
+                    .await
+                    .map_err(storage)?
+            };
+        }
+        match tx {
+            WorkspaceTx::Sqlite(db) => load!(db),
+            WorkspaceTx::Postgres(db) => load!(db),
+        }
+        .map(|(enabled, revision)| ImportPairing { enabled, revision })
+        .ok_or_else(|| FtError::forbidden("workspace_access_denied"))
+    }
+}
+enum WriteScope {
+    Admin,
+    Editor,
+    Personal,
+}
+
 pub(crate) struct AdminWorkspace {
     pub workspace: String,
     pub user_id: String,
@@ -154,7 +258,14 @@ fn storage(error: sqlx::Error) -> FtError {
 impl AdminWorkspace {
     /// 请求体读取期间会话可能变化。取得写锁后检查原会话，直到管理操作提交。
     pub async fn begin(&self, state: &AppState) -> FtResult<(WorkspaceTx, String)> {
-        begin_write(state, &self.digest, &self.user_id, &self.workspace, false).await
+        begin_write(
+            state,
+            &self.digest,
+            &self.user_id,
+            &self.workspace,
+            WriteScope::Admin,
+        )
+        .await
     }
 }
 
@@ -222,9 +333,15 @@ impl WorkspaceAccess {
     }
 
     pub async fn begin_write(&self, state: &AppState) -> FtResult<WorkspaceTx> {
-        begin_write(state, &self.digest, &self.user_id, &self.workspace, true)
-            .await
-            .map(|(tx, _)| tx)
+        begin_write(
+            state,
+            &self.digest,
+            &self.user_id,
+            &self.workspace,
+            WriteScope::Editor,
+        )
+        .await
+        .map(|(tx, _)| tx)
     }
 }
 
@@ -233,7 +350,7 @@ async fn begin_write(
     digest: &str,
     user: &str,
     workspace: &str,
-    editor_allowed: bool,
+    scope: WriteScope,
 ) -> FtResult<(WorkspaceTx, String)> {
     let (tx, row) = match &state.db {
         Db::Sqlite(pool) => {
@@ -242,8 +359,8 @@ async fn begin_write(
                     "SELECT w.name, s.expires_at FROM user_sessions s
                      JOIN workspaces w ON w.id = s.active_workspace_id
                      JOIN workspace_memberships m ON m.workspace_id = w.id AND m.user_id = s.user_id
-                     WHERE s.token_digest = $1 AND s.user_id = $2 AND w.id = $3 AND (m.role = 'admin' OR ($4 AND m.role = 'editor'))")
-                    .bind(digest).bind(user).bind(workspace).bind(editor_allowed)
+                     WHERE s.token_digest = $1 AND s.user_id = $2 AND w.id = $3 AND (m.role = 'admin' OR ($4 AND m.role = 'editor') OR ($5 AND m.role = 'viewer'))")
+                    .bind(digest).bind(user).bind(workspace).bind(!matches!(scope,WriteScope::Admin)).bind(matches!(scope,WriteScope::Personal))
                     .fetch_optional(&mut *tx).await.map_err(storage)?;
             (WorkspaceTx::Sqlite(tx), row)
         }
@@ -253,12 +370,12 @@ async fn begin_write(
                     "SELECT w.name, s.expires_at::text FROM user_sessions s
                      JOIN workspaces w ON w.id = s.active_workspace_id
                      JOIN workspace_memberships m ON m.workspace_id = w.id AND m.user_id = s.user_id
-                     WHERE s.token_digest = $1 AND s.user_id = $2 AND w.id = $3 AND (m.role = 'admin' OR ($4 AND m.role = 'editor'))
+                     WHERE s.token_digest = $1 AND s.user_id = $2 AND w.id = $3 AND (m.role = 'admin' OR ($4 AND m.role = 'editor') OR ($5 AND m.role = 'viewer'))
                      FOR UPDATE OF w, s, m",
                 )
                 .bind(digest)
                 .bind(user)
-                .bind(workspace).bind(editor_allowed)
+                .bind(workspace).bind(!matches!(scope,WriteScope::Admin)).bind(matches!(scope,WriteScope::Personal))
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(storage)?;

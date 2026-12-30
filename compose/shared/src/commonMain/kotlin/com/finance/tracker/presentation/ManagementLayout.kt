@@ -56,6 +56,9 @@ internal fun ManagementSection.directoryEntry(): SettingsEntry<ManagementSection
     value = this,
 )
 
+internal val managementLabelWidth = 160.dp
+internal val managementColumnGap = 24.dp
+
 @Composable
 internal fun ManagementSettingRow(
     label: String,
@@ -63,8 +66,8 @@ internal fun ManagementSettingRow(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (sizeClass == WindowSizeClass.WIDE) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            Text(label, Modifier.width(160.dp).alignByBaseline(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(managementColumnGap)) {
+            Text(label, Modifier.width(managementLabelWidth).alignByBaseline(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Box(Modifier.weight(1f).alignByBaseline()) {
                 Column(Modifier.widthIn(max = 720.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
             }

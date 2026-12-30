@@ -14,6 +14,7 @@ INVESTMENT = json.loads((ROOT / "crates/ft-contracts/investment.json").read_text
 CASH = json.loads((ROOT / "crates/ft-contracts/cash-ledger.json").read_text())
 HEADER = "// 由 rust/scripts/gen-identity.py 生成，请修改 ft-contracts/identity.json。"
 TYPES = {
+    "ImportPairing": "ImportPairingDto",
     "String": "String", "bool": "Boolean", "Role": "Role", "UserSummary": "UserDto",
     "WorkspaceSummary": "WorkspaceDto", "SessionState": "SessionDto",
     "SessionResponse": "AuthResponseDto", "Credentials": "CredentialsDto",

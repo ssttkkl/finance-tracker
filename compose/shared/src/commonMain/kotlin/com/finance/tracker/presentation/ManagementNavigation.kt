@@ -13,6 +13,7 @@ internal enum class ManagementSection(val key: String, val titleKey: String, val
     DANGER("danger", "management_danger", ManagementGroup.WORKSPACE),
     MEMBERS("members", "management_members", ManagementGroup.ACCESS),
     INVITATIONS("invitations", "copy_37f99c470a", ManagementGroup.ACCESS),
+    PERSONAL("personal", "management_personal", ManagementGroup.CASH_LEDGER),
     CATEGORIES("categories", "navigation_cash_categories", ManagementGroup.CASH_LEDGER),
 }
 

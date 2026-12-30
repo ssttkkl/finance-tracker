@@ -13,6 +13,12 @@ enum class Role(val canWrite: Boolean) {
 }
 
 @Serializable
+data class ImportPairingDto(
+    val enabled: Boolean,
+    val revision: Long,
+)
+
+@Serializable
 data class CredentialsDto(
     val email: String,
     val password: String,

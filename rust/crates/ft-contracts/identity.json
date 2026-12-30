@@ -4,7 +4,9 @@
     "Credentials": {"email": "", "password": ""},
     "CreateInvitationRequest": {"ttl_seconds": 604800}
   },
+  "inputs": ["ImportPairing"],
   "models": {
+    "ImportPairing": {"enabled": "bool", "revision": "i64"},
     "Credentials": {"email": "String", "password": "String"},
     "UserSummary": {"email": "String", "id": "String"},
     "WorkspaceSummary": {"id": "String", "name": "String", "role": "Role"},
@@ -27,8 +29,10 @@
     "InvitationPreview": {"workspace": "InvitationWorkspace", "role": "Role", "valid": "bool"},
     "Acknowledgement": {"ok": "bool"}
   },
-  "workspace_query": ["rename_workspace", "delete_workspace", "create_invitation", "set_member_role", "delete_member"],
+  "workspace_query": ["get_import_pairing", "set_import_pairing", "rename_workspace", "delete_workspace", "create_invitation", "set_member_role", "delete_member"],
   "operations": {
+    "get_import_pairing": ["GET", "/api/v1/auth/import-pairing", null, "ImportPairing"],
+    "set_import_pairing": ["PUT", "/api/v1/auth/import-pairing", "ImportPairing", "ImportPairing"],
     "register": ["POST", "/api/v1/auth/register", "Credentials", "SessionResponse"],
     "login": ["POST", "/api/v1/auth/login", "Credentials", "SessionResponse"],
     "session": ["GET", "/api/v1/auth/session", null, "SessionState"],

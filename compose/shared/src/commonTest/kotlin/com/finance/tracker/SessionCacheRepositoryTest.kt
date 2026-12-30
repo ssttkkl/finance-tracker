@@ -338,6 +338,9 @@ class SessionCacheRepositoryTest {
         override suspend fun createWorkspace(name: String) = next.also { calls += "create" }
         override suspend fun invitationPreview(token: String) = InvitationPreview(InvitationWorkspace("x"), WorkspaceRole.VIEWER, true)
         override suspend fun acceptInvitation(token: String) = next.also { calls += "accept" }
+        private var pairing = ImportPairing(true, 1)
+        override suspend fun importPairing() = pairing
+        override suspend fun saveImportPairing(value: ImportPairing) = value.copy(revision = value.revision + 1).also { pairing = it }
         override suspend fun workspaceDetails() = WorkspaceMembers(WorkspaceDetails("first", "First"), emptyList())
         override suspend fun updateWorkspace(name: String) = next.also { calls += "update" }
         override suspend fun deleteWorkspace(name: String) = next.also { calls += "delete" }
