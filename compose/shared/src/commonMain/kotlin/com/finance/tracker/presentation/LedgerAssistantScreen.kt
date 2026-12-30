@@ -142,7 +142,8 @@ internal class LedgerAssistantUi(
     var options by mutableStateOf(LedgerOptions())
         private set
 
-    private var workspace: AssistantSession? = null
+    private var workspace by mutableStateOf<AssistantSession?>(null)
+    val historyLoaded: Boolean get() = workspace != null
     val current: AssistantConversation? get() = conversations.firstOrNull { it.id == selectedId }
 
     private val deletedHistory = mutableSetOf<String>()
@@ -220,15 +221,22 @@ internal class LedgerAssistantUi(
         }
     }
 
-    fun load() = run {
+    fun loadHistory() = run { restoreHistory() }
+
+    private suspend fun restoreHistory(): AssistantSession {
         val bound = open()
-        workspace = bound
+        conversations = bound.load().filterNot { it.id in deletedHistory }
         canWrite = bound.canWrite
+        workspace = bound
+        return bound
+    }
+
+    fun load() = run(refreshHistoryOnFailure = false) {
+        val bound = workspace ?: restoreHistory()
         val catalog = bound.draftCatalog()
         accounts = catalog.accounts
         categories = catalog.categories
         options = catalog.options
-        conversations = bound.load().filterNot { it.id in deletedHistory }
         ready = true
     }
 
@@ -338,7 +346,7 @@ internal class LedgerAssistantUi(
         diagnostics.record(DiagnosticFeature.LEDGER_ASSISTANT, DiagnosticAction.UPDATE, null, null, failure::class.simpleName)
     }
 
-    private fun run(action: suspend () -> Unit) {
+    private fun run(refreshHistoryOnFailure: Boolean = true, action: suspend () -> Unit) {
         if (busy) return
         busy = true
         failureMessage = null
@@ -349,6 +357,7 @@ internal class LedgerAssistantUi(
                 throw cancelled
             } catch (failure: Exception) {
                 report(failure)
+                if (!refreshHistoryOnFailure) return@launch
                 workspace?.let { bound ->
                     try { conversations = bound.load().filterNot { it.id in deletedHistory } }
                     catch (cancelled: CancellationException) { throw cancelled }
