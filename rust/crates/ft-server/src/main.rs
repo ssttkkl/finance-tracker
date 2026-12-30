@@ -394,12 +394,30 @@ async fn import_sources(
     Ok(Json(result?))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MappingQuery {
+    #[serde(default)]
+    summary_only: bool,
+    // WorkspaceAccess 已核对当前会话的工作区。
+    #[serde(rename = "workspace_id")]
+    _workspace_id: Option<String>,
+}
+
 async fn import_mapping(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(batch_id): Path<String>,
+    Query(query): Query<MappingQuery>,
 ) -> ApiResult<Value> {
-    let result = import::mapping(&state, &access.workspace, &access.user_id, &batch_id).await;
+    let result = import::mapping(
+        &state,
+        &access.workspace,
+        &access.user_id,
+        &batch_id,
+        query.summary_only,
+    )
+    .await;
     access.recheck_read(&state).await?;
     Ok(Json(result?))
 }

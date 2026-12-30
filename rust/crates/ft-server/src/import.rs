@@ -247,13 +247,39 @@ pub async fn mapping(
     workspace: &str,
     user_id: &str,
     batch_id: &str,
+    summary_only: bool,
 ) -> FtResult<Value> {
     let batch = batch_metadata(state, workspace, user_id, batch_id).await?;
     let (_, entry) = staged(state, &batch).await?;
-    let source_type = &batch["source_type"];
-    let account = entry.single();
-    let mut items = Vec::new();
-    let mut pending_category = 0;
+    let lines = &entry.data.scan.lines;
+    let pending_category = lines
+        .iter()
+        .filter(|line| {
+            let row = entry.row(line).1;
+            row.issue.is_none() && row.category.trim().is_empty()
+        })
+        .count();
+    let pending_rows = entry
+        .plan
+        .rows
+        .iter()
+        .filter(|row| {
+            row.assigned.parts.is_empty() || row.assigned.parts.iter().any(|p| p.account.is_none())
+        })
+        .count();
+    let mut result = json!({
+        "batch_id": batch_id,
+        "source_type": batch["source_type"],
+        "row_count": lines.len(),
+        "account_id": entry.single(),
+        "mappings": entry.mappings(),
+        "preview_input_id": entry.plan.preview_input_id,
+        "pending": { "rows": pending_rows, "category": pending_category },
+    });
+    if summary_only {
+        return Ok(result);
+    }
+    let mut items = Vec::with_capacity(lines.len());
     for (index, (line, identity)) in entry.identified().enumerate() {
         let (_, row) = entry.row(line);
         let account = if row.issue.is_some() || entry.accounts.is_empty() {
@@ -261,34 +287,18 @@ pub async fn mapping(
         } else {
             allocation(&entry, line)?.account()
         };
-        let category = if row.category.trim().is_empty() {
-            if row.issue.is_none() {
-                pending_category += 1;
-            }
-            Value::Null
-        } else {
-            Value::from(row.category.clone())
-        };
         items.push(json!({
             "index": index,
             "identity": identity,
             "account_id": account,
-            "category": category,
+            "category": (!row.category.trim().is_empty()).then_some(&row.category),
             "counterparty": row.counterparty,
             "amount": row.amount,
             "occurred_at": row.occurred_at,
         }));
     }
-    Ok(json!({
-        "batch_id": batch_id,
-        "source_type": source_type,
-        "row_count": items.len(),
-        "account_id": account,
-        "mappings": entry.mappings(),
-        "preview_input_id": entry.plan.preview_input_id,
-        "pending": { "rows": 0, "category": pending_category },
-        "items": items,
-    }))
+    result["items"] = Value::Array(items);
+    Ok(result)
 }
 
 fn source_ref(index: usize) -> String {
@@ -349,10 +359,12 @@ pub async fn preparation(
 async fn resolve(
     state: &AppState,
     workspace: &str,
-    batch_id: &str,
     entry: &Entry,
     input: ImportPreview,
-) -> FtResult<Vec<i64>> {
+) -> FtResult<Vec<Option<i64>>> {
+    if entry.data.scan.lines.is_empty() {
+        return Err(FtError::new(422, "import_no_rows"));
+    }
     let mut choices = BTreeMap::new();
     if let Some(account) = input.account_id {
         if entry.data.scan.groups.len() != 1 || !input.mappings.is_empty() {
@@ -365,45 +377,25 @@ async fn resolve(
             return Err(FtError::bad_request("import_mapping_duplicate"));
         }
     }
-    let mut missing = Vec::new();
-    let mut accounts = Vec::new();
-    for (index, source) in sources(state, workspace, entry)
-        .await?
-        .into_iter()
-        .enumerate()
-    {
-        match choices
-            .remove(&source.r#ref)
-            .or_else(|| entry.accounts.get(index).copied().flatten())
-            .or(source.suggested_account_id)
-        {
-            Some(id) => accounts.push(id),
-            None => missing.push(source),
+    let mut accounts = if input.reselect {
+        entry.check_preview()?;
+        entry.accounts.clone()
+    } else {
+        sources(state, workspace, entry)
+            .await?
+            .into_iter()
+            .map(|source| source.suggested_account_id)
+            .collect()
+    };
+    for (index, account) in accounts.iter_mut().enumerate() {
+        if let Some(id) = choices.remove(&source_ref(index)) {
+            *account = Some(id);
         }
     }
     if !choices.is_empty() {
         return Err(FtError::bad_request("import_mapping_unknown"));
     }
-    let unresolved: Vec<_> = entry
-        .data
-        .scan
-        .lines
-        .iter()
-        .filter(|l| l.issue.is_some())
-        .map(|l| json!({"file":l.file + 1,"line":entry.source_line(l),"code":l.issue}))
-        .collect();
-    if !missing.is_empty() || !unresolved.is_empty() || entry.data.scan.lines.is_empty() {
-        return Err(
-            FtError::new(422, "import_account_required").with_details(json!({
-                "preparation_id":batch_id, "missing_sources":missing, "unresolved_rows": unresolved
-            })),
-        );
-    }
-    for id in accounts.iter().copied().collect::<BTreeSet<_>>() {
-        active_account(state, workspace, id)
-            .await?
-            .ok_or_else(|| FtError::new(422, "import_account_unavailable"))?;
-    }
+    // 发布预览时统一校验所有已选账户及其币种，未选组保留原位置。
     Ok(accounts)
 }
 
@@ -568,7 +560,7 @@ impl Entry {
                     return (
                         line,
                         ft_import::identity::file_occurrence(source, &file.digest, row.line),
-                    )
+                    );
                 }
             };
             let key = ft_import::identity::derive(&format!("{source}:{scope}"), row);
@@ -581,26 +573,6 @@ impl Entry {
             (line, id)
         })
     }
-}
-
-async fn active_account(state: &AppState, workspace: &str, selected: i64) -> FtResult<Option<i64>> {
-    const SQL: &str = "SELECT id FROM accounts WHERE workspace_id = ?1 AND active = 1 AND type IN ('cash','loan','lend') AND id = ?2";
-    const SQL_PG: &str = "SELECT id::bigint FROM accounts WHERE workspace_id = $1 AND active = true AND type IN ('cash','loan','lend') AND id = $2::bigint";
-    let id = match &state.db {
-        Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>(SQL)
-            .bind(workspace)
-            .bind(selected)
-            .fetch_optional(pool)
-            .await
-            .map_err(storage)?,
-        Db::Postgres(pool) => sqlx::query_scalar::<_, i64>(SQL_PG)
-            .bind(workspace)
-            .bind(selected)
-            .fetch_optional(pool)
-            .await
-            .map_err(storage)?,
-    };
-    Ok(id)
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -1057,11 +1029,7 @@ pub async fn preview(
         }
         Some((entry.plan.clone(), input.relation_choices))
     } else {
-        entry.accounts = resolve(state, workspace, batch_id, &entry, input)
-            .await?
-            .into_iter()
-            .map(Some)
-            .collect();
+        entry.accounts = resolve(state, workspace, &entry, input).await?;
         None
     };
     let mut plan = build_plan(state, workspace, &entry).await?;
@@ -1358,7 +1326,7 @@ async fn confirm_plan(
     } else {
         batch_id
     });
-    let increment = i64::from(command.is_none() || !entry.plan.rows.is_empty());
+    let increment = i64::from(!entry.plan.rows.is_empty());
     let mut saved = Vec::new();
     let receipt_id = uuid::Uuid::new_v4().to_string();
     let now = LedgerTime::now();
@@ -1607,8 +1575,14 @@ async fn confirm_plan(
         }};
     }
     match &mut locked {
-        WorkspaceTx::Sqlite(tx) => save_receipt!(tx,"INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,context_kind,context_digest,result_summary,created_at,plan_id) VALUES (?1,?2,?3,?4,?5,'import_confirm','import_batch',?6,?7,?8,?9)"),
-        WorkspaceTx::Postgres(tx) => save_receipt!(tx,"INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,context_kind,context_digest,result_summary,created_at,plan_id) VALUES ($1,$2,$3,$4,$5,'import_confirm','import_batch',$6,$7::json,$8::timestamptz,$9)"),
+        WorkspaceTx::Sqlite(tx) => save_receipt!(
+            tx,
+            "INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,context_kind,context_digest,result_summary,created_at,plan_id) VALUES (?1,?2,?3,?4,?5,'import_confirm','import_batch',?6,?7,?8,?9)"
+        ),
+        WorkspaceTx::Postgres(tx) => save_receipt!(
+            tx,
+            "INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,context_kind,context_digest,result_summary,created_at,plan_id) VALUES ($1,$2,$3,$4,$5,'import_confirm','import_batch',$6,$7::json,$8::timestamptz,$9)"
+        ),
     };
     confirmation::save_relations(&mut locked, workspace, &receipt_id, &relations)
         .await

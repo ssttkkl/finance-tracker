@@ -83,7 +83,7 @@ def compare(case, items):
 
 
 def main():
-    bootstrap()
+    workspace = bootstrap()
     document = json.load(open(CASES, encoding="utf-8"))
     cases = document["cases"]
     failures = []
@@ -109,7 +109,7 @@ def main():
         if payload.get("source_type") != case["source"]:
             failures.append((case["name"], [("upload", "source_type", case["source"], str(payload.get("source_type")))]))
             continue
-        status, mapping = call("GET", "/api/v1/cash-import/batches/%s/mapping" % batch_id)
+        status, mapping = call("GET", "/api/v1/cash-import/batches/%s/mapping?workspace_id=%s" % (batch_id, workspace))
         if status != 200:
             failures.append((case["name"], [("mapping", "status", "200", str(status))]))
             continue

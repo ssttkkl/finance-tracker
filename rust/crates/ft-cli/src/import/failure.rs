@@ -1,13 +1,6 @@
-use crate::{maintenance::safe_code, parse_import_id, print_value};
+use crate::{parse_import_id, print_value};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-
-#[derive(Deserialize, Serialize)]
-struct UnresolvedRow {
-    file: usize,
-    line: usize,
-    code: String,
-}
 
 #[derive(Deserialize, Serialize)]
 struct MissingCurrency {
@@ -70,32 +63,7 @@ impl Failure {
                 fields.insert("missing_currencies".into(), json!(missing));
                 format!("请先用 ft account add-currency ID --currency CODE 补齐账户币种，再用 {flag} 重试")
             }
-            "import_account_required" => {
-                let (Some(id), Ok(sources), Ok(rows)) = (
-                    reference(&details["preparation_id"]),
-                    Vec::<ft_contracts::ImportSource>::deserialize(&details["missing_sources"]),
-                    Vec::<UnresolvedRow>::deserialize(&details["unresolved_rows"]),
-                ) else {
-                    return "protocol_error".into();
-                };
-                if rows.iter().any(|row| !safe_code(&row.code))
-                    || sources.iter().any(|src| {
-                        !src.r#ref
-                            .strip_prefix('s')
-                            .is_some_and(|n| n.parse::<usize>().is_ok())
-                    })
-                {
-                    return "protocol_error".into();
-                }
-                fields.insert("preparation_id".into(), json!(id));
-                fields.insert("missing_sources".into(), json!(sources));
-                fields.insert("unresolved_rows".into(), json!(rows));
-                if !rows.is_empty() {
-                    "有流水无法识别来源账户，请检查列出的行并重新导入文件".into()
-                } else {
-                    "请用 --map 指定缺失的账户，单来源也可用 --account-id".into()
-                }
-            }
+            "import_no_rows" => "没有可预览的流水，请检查账单内容".into(),
             "plan_changed" | "ledger_version_mismatch" => {
                 let subject = if code == "plan_changed" {
                     "账单内容"
