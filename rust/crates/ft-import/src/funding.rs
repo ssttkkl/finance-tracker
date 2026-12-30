@@ -32,7 +32,7 @@ pub struct Scan {
     pub lines: Vec<Line>,
 }
 
-fn unique(values: impl Iterator<Item = String>) -> Option<String> {
+pub(crate) fn unique(values: impl Iterator<Item = String>) -> Option<String> {
     let mut items = values.filter(|v| !v.is_empty()).collect::<HashSet<_>>();
     if items.len() == 1 {
         items.drain().next()
@@ -72,16 +72,14 @@ pub(crate) fn card_number(raw: &str) -> Option<String> {
     (value.len() <= 19 && valid.is_match(&value)).then_some(value)
 }
 
-pub fn pdf_owner(source: SourceType, text: &str) -> Option<String> {
-    if source != SourceType::IcbcDebit {
-        return None;
-    }
-    let (header, _) = text.split_once("交易日期")?;
-    let card = regex_lite::Regex::new(r"(?m)(?:^|[\s，,；;])卡号[：: ]*([0-9*＊ -]+)").unwrap();
-    unique(
-        card.captures_iter(header)
-            .filter_map(|m| card_number(&m[1])),
-    )
+pub(crate) fn debit_header_cards(page: &str) -> impl Iterator<Item = String> + '_ {
+    static CARD: OnceLock<regex_lite::Regex> = OnceLock::new();
+    let header = page.split_once("交易日期").map_or("", |(header, _)| header);
+    CARD.get_or_init(|| {
+        regex_lite::Regex::new(r"(?m)(?:^|[\s，,；;])卡号[：:\s]*([0-9*＊\s-]+)").unwrap()
+    })
+    .captures_iter(header)
+    .filter_map(|m| card_number(&m[1].replace(['\n', '\r', '\t'], "")))
 }
 
 fn normalize_method(text: &str) -> Option<String> {
@@ -362,10 +360,10 @@ mod tests {
             "卡号：**************** 交易日期",
             "卡号：123456789012345678901 交易日期",
         ] {
-            assert_eq!(pdf_owner(SourceType::IcbcDebit, text), None);
+            assert_eq!(unique(debit_header_cards(text)), None);
         }
         assert_eq!(
-            pdf_owner(SourceType::IcbcDebit, "卡号：622202******5678 交易日期").as_deref(),
+            unique(debit_header_cards("卡号：622202******5678 交易日期")).as_deref(),
             Some("622202******5678")
         );
         let mut doc = bill(&[""]);

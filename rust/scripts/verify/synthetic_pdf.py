@@ -11,20 +11,32 @@ DEBIT = ["中国工商银行借记账户历史明细（电子版）",
          "2025-02-0111:00:010000000000000000201活期00000人民币钞银联入账0001+12,345.6713,345.67小店0000****0301网上银行"]
 
 
-def statement(lines, password=None, algorithm="AES-128"):
+def statement(lines, password=None, algorithm="AES-128", *, rotation=0, x=10, columns=None):
     def obj(**fields):
         return DictionaryObject({NameObject("/"+k): v for k, v in fields.items()})
 
     writer = PdfWriter()
-    page = writer.add_blank_page(width=1200, height=800)
+    page = writer.add_blank_page(width=columns[-1] + 200 if columns else 1200, height=800)
     font = obj(Type=NameObject("/Font"), Subtype=NameObject("/Type0"),
                BaseFont=NameObject("/STSong-Light"), Encoding=NameObject("/UniGB-UCS2-H"),
                DescendantFonts=ArrayObject([obj(Type=NameObject("/Font"), Subtype=NameObject("/CIDFontType0"),
                    BaseFont=NameObject("/STSong-Light"), DW=NumberObject(1000))]))
     page[NameObject("/Resources")] = obj(Font=obj(F=font))
     stream = DecodedStreamObject()
-    stream.set_data("".join(f"BT /F 12 Tf 10 {740-i*20} Td <{s.encode('utf-16-be').hex()}> Tj ET\n"
-                            for i,s in enumerate(lines)).encode())
+    if rotation:
+        page.rotate(rotation)
+    # 单元格分别定位，使 PDFium 在间隙生成空格。单元格文本保留字面空格。
+    commands = []
+    for i, line in enumerate(lines):
+        left = x
+        for n, cell in enumerate(line.split("\t")):
+            if columns and "\t" in line:
+                left = columns[n] - len(cell) * 6
+            if not cell:
+                continue
+            commands.append(f"BT /F 12 Tf {left} {740-i*20} Td <{cell.encode('utf-16-be').hex()}> Tj ET\n")
+            left += (len(cell) + 1) * 12
+    stream.set_data("".join(commands).encode())
     page[NameObject("/Contents")] = writer._add_object(stream)
     if password:
         writer.encrypt(password, "test-owner", algorithm=algorithm)

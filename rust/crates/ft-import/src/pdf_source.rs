@@ -6,6 +6,9 @@
 //!
 //! 信用卡取入账币种和入账金额，按借贷确定符号。借记卡保留金额自带的符号。
 
+mod layout;
+pub use layout::Page;
+
 use std::sync::OnceLock;
 
 use ft_core::error::FtResult;
@@ -38,6 +41,8 @@ const CREDIT_SUMMARIES: &[&str] = &[
     "取现",
     "还款",
     "利息",
+    "手续费",
+    "冲正",
     "费用",
     "年费",
     "调账",
@@ -48,6 +53,9 @@ const CREDIT_SUMMARIES: &[&str] = &[
 
 /// 借记卡「渠道」词表（行尾）。
 const DEBIT_CHANNELS: &[&str] = &[
+    "中间业务后台方式",
+    "ATM交易",
+    "POS交易",
     "快捷支付",
     "网上银行",
     "手机银行",
@@ -71,7 +79,7 @@ fn credit_row() -> &'static regex_lite::Regex {
     static ROW: OnceLock<regex_lite::Regex> = OnceLock::new();
     ROW.get_or_init(|| {
         regex_lite::Regex::new(
-            r"(\d{4}-\d{2}-\d{2})(\d{2}:\d{2}:\d{2})(\d{6,20})([^0-9,.+-]{0,8}?)(人民币元|人民币|美元|港币|日元|欧元|英镑|[A-Za-z]{3})([+-]?[0-9,]+\.\d{2})([^0-9,.+-]{1,16})([+-]?[0-9,]+\.\d{2})(-?[0-9,]+\.\d{2})(.*)",
+            r"(\d{4}-\d{2}-\d{2})(\d{2}:\d{2}:\d{2})(\d{6,20})([^0-9,.+-]{0,8}?)(人民币元|人民币|美元|港币|日元|欧元|英镑|[A-Za-z]{3})([+-]?[0-9,]+\.\d{2})([^0-9,.+-]{1,16})([+-]?[0-9,]+\.\d{2})(-?[0-9,]+\.\d{2})?(.*)",
         )
         .expect("credit row")
     })
@@ -89,14 +97,24 @@ fn debit_row() -> &'static regex_lite::Regex {
 
 fn account_number() -> &'static regex_lite::Regex {
     static ACCOUNT: OnceLock<regex_lite::Regex> = OnceLock::new();
-    ACCOUNT.get_or_init(|| regex_lite::Regex::new(r"([0-9*]{8,})$").expect("account"))
+    ACCOUNT.get_or_init(|| {
+        regex_lite::Regex::new(r"([0-9]{4,6}\*{2,11}[A-Za-z0-9]{4}|[0-9*]{8,}|（空）|\(空\))$")
+            .expect("account")
+    })
 }
 
 /// 只有首页唯一匹配后才会请求下一页，首页文本也参与正式解析。
-pub fn parse_pages(mut pages: impl Iterator<Item = FtResult<String>>) -> FtResult<ParsedDocument> {
+pub fn parse_pages(pages: impl Iterator<Item = FtResult<String>>) -> FtResult<ParsedDocument> {
+    parse_positioned_pages(pages.map(|r| r.map(Page::from)))
+}
+
+pub fn parse_positioned_pages(
+    mut pages: impl Iterator<Item = FtResult<Page>>,
+) -> FtResult<ParsedDocument> {
     let unknown = || ft_core::FtError::bad_request("import_channel_unrecognized");
-    let mut raw = pages.next().ok_or_else(unknown)??;
+    let raw = pages.next().ok_or_else(unknown)??;
     let first: String = raw
+        .text
         .chars()
         .take(64 * 1024)
         .filter(|ch| !matches!(ch, '\n' | '\r'))
@@ -111,63 +129,86 @@ pub fn parse_pages(mut pages: impl Iterator<Item = FtResult<String>>) -> FtResul
         (false, true) => SourceType::IcbcDebit,
         _ => return Err(unknown()),
     };
-    for page in pages {
-        raw.push('\n');
-        raw.push_str(&page?);
-    }
-    let text: String = raw
-        .chars()
-        .filter(|ch| !matches!(ch, '\n' | '\r'))
-        .collect();
-    let parse = if credit {
-        parse_credit_row
-    } else {
-        parse_debit_row
+    let mut document = ParsedDocument {
+        source_type: Some(source),
+        ..Default::default()
     };
-    let rows: Vec<_> = chunks(&text)
-        .into_iter()
-        .map(|(line, chunk)| {
-            parse(line, chunk).unwrap_or_else(|issue| ParsedRow::rejected(line, issue))
-        })
-        .collect();
-    if rows.is_empty() {
+    let mut cards = Vec::new();
+    for (index, page) in std::iter::once(Ok(raw)).chain(pages).enumerate() {
+        let page = page?;
+        if debit {
+            cards.extend(crate::funding::debit_header_cards(&page.text));
+        }
+        // 下载时间和水印也带有日期。只让表格正文参与切行，最后一笔在本页结束。
+        let compact: String = page.text.lines().collect();
+        let body = before_footer(&compact);
+        let (credit_columns, debit_columns) = if credit {
+            (
+                page.columns(
+                    body,
+                    [
+                        "入账金额",
+                        "账户余额",
+                        "对方户名",
+                        "对方账号",
+                        "摘要",
+                        "交易场所",
+                    ],
+                ),
+                None,
+            )
+        } else {
+            (
+                None,
+                page.columns(
+                    body,
+                    ["收入/支出金额", "余额", "对方户名", "对方账号", "渠道"],
+                ),
+            )
+        };
+        let start = document.rows.len();
+        for (at, chunk) in chunks(body) {
+            let line = document.rows.len() + 1;
+            let row = if credit {
+                parse_credit_row(line, chunk, at, credit_columns.as_ref())
+            } else {
+                parse_debit_row(line, chunk, at, debit_columns.as_ref())
+            };
+            document
+                .rows
+                .push(row.unwrap_or_else(|issue| ParsedRow::rejected(line, issue)));
+        }
+        let count = document.rows.len() - start;
+        if let Some(declared) = declared_count(&compact).filter(|n| *n != count) {
+            document.warnings.push(format!(
+                "PDF 第 {} 页声明 {declared} 笔，实际解析 {count} 笔",
+                index + 1
+            ));
+        }
+    }
+    if document.rows.is_empty() {
         return Err(ft_core::FtError::new(422, "import_pdf_rows_empty"));
     }
-    let mut document = ParsedDocument {
-        position: None,
-        coverage: None,
-        source_type: Some(source),
-        owner: crate::funding::pdf_owner(source, &raw),
-        rows,
-        warnings: Vec::new(),
-    };
+    document.owner = crate::funding::unique(cards.into_iter());
     crate::classify_rows(source, &mut document);
-    document
-        .warnings
-        .extend(declaration_warnings(&text, &document.rows));
     Ok(document)
 }
 
-/// 页码声明自检：`本页交易笔数：N` 之和必须等于解析出的行数。
-fn declaration_warnings(text: &str, rows: &[ParsedRow]) -> Vec<String> {
-    let mut declared = 0usize;
-    let mut rest = text;
-    while let Some(index) = rest.find("本页交易笔数：") {
-        let tail = &rest[index + "本页交易笔数：".len()..];
-        let digits: String = tail.chars().take_while(|ch| ch.is_ascii_digit()).collect();
-        if let Ok(count) = digits.parse::<usize>() {
-            declared += count;
-        }
-        rest = tail;
-    }
-    if declared > 0 && declared != rows.len() {
-        vec![format!(
-            "PDF 声明 {declared} 笔，实际解析 {} 笔",
-            rows.len()
-        )]
-    } else {
-        Vec::new()
-    }
+fn before_footer(text: &str) -> &str {
+    let Some((body, _)) = text.rsplit_once("本页交易笔数：") else {
+        return text;
+    };
+    body.rsplit_once("本页支出算术合计：")
+        .map_or(body, |(rows, _)| rows)
+}
+
+fn declared_count(page: &str) -> Option<usize> {
+    let (_, tail) = page.rsplit_once("本页交易笔数：")?;
+    let digits = tail
+        .trim_start()
+        .split(|ch: char| !ch.is_ascii_digit())
+        .next()?;
+    digits.parse().ok()
 }
 
 fn row_tail(text: &str) -> &str {
@@ -195,23 +236,31 @@ fn snapshot(fields: &[(&str, &str)]) -> crate::OriginalRow {
     )
 }
 
-fn parse_credit_row(line: usize, chunk: &str) -> Result<ParsedRow, RowIssue> {
+fn parse_credit_row(
+    line: usize,
+    chunk: &str,
+    at: usize,
+    columns: Option<&layout::Columns<'_, 6>>,
+) -> Result<ParsedRow, RowIssue> {
     let caps = credit_row().captures(chunk).ok_or(RowIssue::Structure)?;
-    let date = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
-    let time = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
-    let direction = caps.get(4).map(|m| m.as_str()).unwrap_or_default();
-    let settled = caps.get(8).map(|m| m.as_str()).unwrap_or_default();
-    let balance = caps
-        .get(9)
-        .map(|m| m.as_str())
-        .unwrap_or_default()
-        .trim_start_matches('-')
-        .to_string();
-    let tail = caps.get(10).map(|m| m.as_str()).unwrap_or_default();
-    let (summary, place) = split_credit_tail(row_tail(tail));
+    let (date, time, direction, settled) = (&caps[1], &caps[2], &caps[4], &caps[8]);
+    let (balance, name, account, summary, place) = if let Some(columns) = columns {
+        let start = caps.get(8).ok_or(RowIssue::Amount)?.start();
+        let [amount, balance, name, account, summary, place] =
+            columns.read(at + start, row_tail(&chunk[start..]))?;
+        if amount != settled || (!balance.is_empty() && parse_amount(balance).is_none()) {
+            return Err(RowIssue::Amount);
+        }
+        (balance, name, account, summary, place)
+    } else {
+        // 紧凑文本无法证明唯一的数字在入账列还是余额列，必须同时存在。
+        let balance = caps.get(9).ok_or(RowIssue::Structure)?.as_str();
+        let (summary, place) = split_credit_tail(row_tail(&caps[10]).trim());
+        (balance, "", "", summary, place)
+    };
     let occurred_at = normalize_wall_clock(&format!("{date} {time}")).ok_or(RowIssue::Time)?;
     let signed = parse_amount(settled).ok_or(RowIssue::Amount)?;
-    Ok(ParsedRow {
+    let mut row = ParsedRow {
         issue: None,
         counterparty_account: String::new(),
         counterparty_account_attrs: Vec::new(),
@@ -223,31 +272,33 @@ fn parse_credit_row(line: usize, chunk: &str) -> Result<ParsedRow, RowIssue> {
             ("交易金额", &caps[6]),
             ("入账币种", &caps[7]),
             ("入账金额", settled),
-            ("账户余额", &caps[9]),
-            ("摘要", &summary),
-            ("交易场所", &place),
+            ("账户余额", balance),
+            ("对方户名", name),
+            ("对方账号", account),
+            ("摘要", summary),
+            ("交易场所", place),
         ]),
         line,
         occurred_at,
         amount: signed,
         currency: crate::bank_currency(&caps[7]).unwrap_or_default().into(),
-        counterparty: place.clone(),
-        note: summary.clone(),
-        record_type: summary,
+        counterparty: if name.is_empty() { place } else { name }.to_owned(),
+        note: summary.to_owned(),
+        record_type: summary.to_owned(),
         record_subtype: String::new(),
         category: String::new(),
         provider_id: String::new(),
         direction: direction.to_string(),
-        balance: balance.clone(),
+        balance: balance.trim_start_matches('-').to_owned(),
         status: String::new(),
-        card: caps.get(3).map(|m| m.as_str().to_string()),
+        card: Some(caps[3].to_owned()),
         payment_method: String::new(),
-    })
+    };
+    row.read_counterparty_account(account);
+    Ok(row)
 }
 
-/// 信用卡行尾：`对方户名 对方账号 摘要 交易场所`。户名/账号多数为空，摘要按词表取。
-fn split_credit_tail(tail: &str) -> (String, String) {
-    let tail = tail.trim();
+fn split_credit_tail(tail: &str) -> (&str, &str) {
     // 汇款可附带汇兑或收费业务，完整摘要优先于较短的词条。
     static REMITTANCE: OnceLock<regex_lite::Regex> = OnceLock::new();
     let remittance = REMITTANCE.get_or_init(|| {
@@ -255,37 +306,38 @@ fn split_credit_tail(tail: &str) -> (String, String) {
             .expect("remittance summary")
     });
     if let Some(summary) = remittance.find(tail) {
-        return (
-            summary.as_str().to_owned(),
-            tail[summary.end()..].trim().to_owned(),
-        );
+        return (summary.as_str(), tail[summary.end()..].trim());
     }
     for summary in CREDIT_SUMMARIES {
         if let Some(rest) = tail.strip_prefix(summary) {
-            return ((*summary).to_string(), rest.trim().to_string());
+            return (summary, rest.trim());
         }
     }
-    let head: String = tail.chars().take(2).collect();
-    let rest = &tail[head.len()..];
-    (head, rest.trim().to_string())
+    ("", tail)
 }
 
-fn parse_debit_row(line: usize, chunk: &str) -> Result<ParsedRow, RowIssue> {
+fn parse_debit_row(
+    line: usize,
+    chunk: &str,
+    at: usize,
+    columns: Option<&layout::Columns<'_, 5>>,
+) -> Result<ParsedRow, RowIssue> {
     let caps = debit_row().captures(chunk).ok_or(RowIssue::Structure)?;
-    let date = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
-    let time = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
-    let summary = caps.get(8).map(|m| m.as_str()).unwrap_or_default().trim();
-    let balance = caps
-        .get(11)
-        .map(|m| m.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let amount = caps.get(10).map(|m| m.as_str()).unwrap_or_default();
-    let tail = caps.get(12).map(|m| m.as_str()).unwrap_or_default();
+    let (date, time, summary, amount, balance) =
+        (&caps[1], &caps[2], caps[8].trim(), &caps[10], &caps[11]);
     let occurred_at = normalize_wall_clock(&format!("{date} {time}")).ok_or(RowIssue::Time)?;
-    // 借记卡导出自带正负号（`+` 入账、`-` 支出），符号不能按固定方向补。
     let signed = parse_amount(amount).ok_or(RowIssue::Amount)?;
-    let (name, account, channel) = split_debit_tail(row_tail(tail));
+    let (name, account, channel) = if let Some(columns) = columns {
+        let start = caps.get(10).ok_or(RowIssue::Amount)?.start();
+        let [money, rest, name, account, channel] =
+            columns.read(at + start, row_tail(&chunk[start..]))?;
+        if money != amount || rest != balance {
+            return Err(RowIssue::Amount);
+        }
+        (name, account, channel)
+    } else {
+        split_debit_tail(row_tail(&caps[12]))
+    };
     let counterparty = if matches!(name, "（空）" | "(空)") {
         String::new()
     } else {
@@ -305,7 +357,7 @@ fn parse_debit_row(line: usize, chunk: &str) -> Result<ParsedRow, RowIssue> {
             ("摘要", &caps[8]),
             ("地区", &caps[9]),
             ("收入/支出金额", amount),
-            ("余额", &balance),
+            ("余额", balance),
             ("对方户名", name),
             ("对方账号", account),
             ("渠道", channel),
@@ -325,7 +377,7 @@ fn parse_debit_row(line: usize, chunk: &str) -> Result<ParsedRow, RowIssue> {
         } else {
             "收入".to_string()
         },
-        balance: balance.clone(),
+        balance: balance.to_owned(),
         status: String::new(),
         card: None,
         payment_method: String::new(),
@@ -356,7 +408,7 @@ fn split_debit_tail(tail: &str) -> (&str, &str, &str) {
     (rest, "", method)
 }
 
-/// 按「以日期时间开头」切块，块序号即行号（PDF 的物理行，给错误定位用）。
+/// 返回每行在本页紧凑文本中的起点，供金额列定位。
 fn chunks(text: &str) -> Vec<(usize, &str)> {
     let starts: Vec<usize> = record_start()
         .find_iter(text)
@@ -372,7 +424,7 @@ fn chunks(text: &str) -> Vec<(usize, &str)> {
     let mut out = Vec::with_capacity(starts.len());
     for (index, start) in starts.iter().enumerate() {
         let end = starts.get(index + 1).copied().unwrap_or(text.len());
-        out.push((index + 1, &text[*start..end]));
+        out.push((*start, &text[*start..end]));
     }
     out
 }
@@ -521,29 +573,78 @@ mod tests {
     }
 
     #[test]
+    fn compact_rows_never_guess_missing_money_or_party_from_merchant() {
+        let rows = parse_credit("2025-01-0110:00:010000000000000101借人民币70.07美元10.01消费测试甲\
+            2025-01-0410:00:010000000000000101借人民币70.07美元消费商户\
+            2025-01-0510:00:010000000000000101借人民币70.07美元10.010.3消费商户\
+            2025-01-0610:00:010000000000000101借人民币70.07美元10.01-1.00跨境汇款店名1111****2222转帐服务\
+            2025-01-0710:00:010000000000000101贷人民币5.00人民币5.00-1.00冲正测试店本页支出算术合计：1.00本页交易笔数：5下载时间：2025-03-0112:00:00");
+        assert_eq!(rows.len(), 5);
+        assert!(rows[..3].iter().all(|row| row.issue.is_some()));
+        assert_eq!(rows[3].record_subtype, "cross_border_remittance");
+        assert_eq!(rows[3].counterparty, "店名1111****2222转帐服务");
+        assert!(rows[3].counterparty_account.is_empty());
+        assert_eq!(rows[4].record_type, "reversal");
+        assert_eq!(rows[4].counterparty, "测试店");
+    }
+
+    #[test]
+    fn debit_tails_keep_channels_and_empty_placeholders_separate() {
+        for method in ["POS交易", "ATM交易", "中间业务后台方式"] {
+            let tail = format!("商户1111****2222{method}");
+            assert_eq!(split_debit_tail(&tail), ("商户", "1111****2222", method));
+        }
+        assert_eq!(
+            split_debit_tail("（空）（空）批量业务"),
+            ("（空）", "（空）", "批量业务")
+        );
+        let rows = parse_debit("2025-02-0111:00:010000000000000000201活期00000人民币钞消费0001-1.002.00商户0000****1abc快捷支付");
+        assert_eq!(rows[0].counterparty, "商户");
+        assert!(rows[0].counterparty_account.is_empty());
+        assert!(rows[0].original.json().unwrap().contains("0000****1abc"));
+    }
+
+    #[test]
+    fn each_page_counts_only_transactions_before_the_footer() {
+        let page = |n| {
+            Ok(format!("中国工商银行信用卡历史明细（电子版）入账日期交易卡号交易场所\n\
+            2025-01-0110:00:010000000000000101借人民币70.07美元10.01-10.01消费小店\n\
+            本页支出算术合计：70.07\n本页交易笔数：{n}\n本页收入算术合计：0.00下载时间：2025-03-0112:00:00\n\
+            中国工商银行000000002025-03-0112:00:00"))
+        };
+        let doc = parse_pages([page(1), page(1)].into_iter()).unwrap();
+        assert_eq!(doc.rows.len(), 2);
+        assert_eq!(doc.rows[1].line, 2);
+        assert!(doc.rows.iter().all(|r| r.counterparty == "小店"));
+        assert!(doc.warnings.is_empty());
+        let mismatched = parse_pages([page(0), page(2)].into_iter()).unwrap();
+        assert_eq!(mismatched.warnings.len(), 2);
+    }
+
+    #[test]
+    fn debit_statements_require_one_header_card_across_pages() {
+        let page = |number| {
+            Ok(format!(
+                "中国工商银行借记账户历史明细（电子版）\n卡号：{number} 户名：甲\n\
+            交易日期账号储种序号币种钞汇摘要地区收入/支出金额余额对方户名对方账号渠道\n\
+            2025-02-0111:00:010000000000000000201活期00000人民币钞消费0001-19.8090.20商户手机银行"
+            ))
+        };
+        let a = "622202******1111";
+        let b = "622202******2222";
+        let matching = parse_pages([page(a), page(a)].into_iter()).unwrap();
+        assert_eq!(matching.owner.as_deref(), Some(a));
+        for conflict in [vec![page(a), page(b)], vec![page(a), page(b), page(a)]] {
+            let doc = parse_pages(conflict.into_iter()).unwrap();
+            assert!(doc.owner.is_none());
+            assert!(crate::funding::scan(&[doc]).is_err());
+        }
+    }
+
+    #[test]
     fn declared_page_counts_are_checked() {
-        let rows = vec![ParsedRow {
-            issue: None,
-            counterparty_account: String::new(),
-            counterparty_account_attrs: Vec::new(),
-            original: Default::default(),
-            line: 1,
-            occurred_at: "2025-01-01 10:00:01".to_string(),
-            amount: "-1".to_string(),
-            currency: "CNY".to_string(),
-            counterparty: String::new(),
-            note: String::new(),
-            record_type: String::new(),
-            record_subtype: String::new(),
-            category: String::new(),
-            provider_id: String::new(),
-            direction: String::new(),
-            status: String::new(),
-            card: None,
-            payment_method: String::new(),
-            balance: String::new(),
-        }];
-        assert!(declaration_warnings("本页交易笔数：1", &rows).is_empty());
-        assert_eq!(declaration_warnings("本页交易笔数：25", &rows).len(), 1);
+        assert_eq!(declared_count("本页交易笔数： 25 本页合计："), Some(25));
+        assert_eq!(declared_count("本页交易笔数：0"), Some(0));
+        assert_eq!(declared_count("没有声明"), None);
     }
 }

@@ -372,16 +372,37 @@ fn pdf(header: &Header, data: &[u8]) -> FtResult<ParsedDocument> {
             _ => unreadable(),
         })?;
     let mut remaining = OUTPUT;
-    ft_import::pdf_source::parse_pages((0..doc.pages().len()).map(|index| {
+    ft_import::pdf_source::parse_positioned_pages((0..doc.pages().len()).map(|index| {
         let page = doc.pages().get(index).map_err(|_| unreadable())?;
         let text = page.text().map_err(|_| unreadable())?;
-        if text.len() < 0 || text.len() as usize >= remaining {
+        // 显示尺寸与旋转前的文字坐标不同。按内容顺序读取整页，避免裁掉末列。
+        let count = usize::try_from(text.len()).map_err(|_| unreadable())?;
+        // chars() 为该页分配一组 i32 索引。索引和取出的文字均受原有预算限制。
+        if count >= remaining || count > OUTPUT / size_of::<i32>() {
             return Err(too_large());
         }
-        let content = text.all();
-        remaining = remaining
-            .checked_sub(content.len() + 1)
-            .ok_or_else(too_large)?;
+        remaining -= 1;
+        let mut content = ft_import::pdf_source::Page::default();
+        let mut run = String::new();
+        let (mut first, mut last) = ([0.; 2], [0.; 2]);
+        for glyph in text.chars().iter() {
+            let ch = glyph.unicode_char().ok_or_else(unreadable)?;
+            remaining = remaining.checked_sub(ch.len_utf8()).ok_or_else(too_large)?;
+            if matches!(ch, '\n' | '\r')
+                || (ch == ' ' && glyph.is_generated().map_err(|_| unreadable())?)
+            {
+                content.add_run(&run, first, last)?;
+                run.clear();
+                continue;
+            }
+            let (x, y) = glyph.origin().map_err(|_| unreadable())?;
+            last = [x.value, y.value];
+            if run.is_empty() {
+                first = last;
+            }
+            run.push(ch);
+        }
+        content.add_run(&run, first, last)?;
         Ok(content)
     }))
 }
