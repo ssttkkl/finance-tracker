@@ -95,7 +95,7 @@ test('管理共用目录在三类窗口定位分组，手机使用全屏目录',
       // The disposed Popup leaves a stale semantics mirror (CMP-10623).
       // At this fixed 390×900 viewport, exercise the rendered category search
       // and require native focus: an open full-screen directory would block it.
-      await page.mouse.click(195, 245);
+      await page.mouse.click(195, 190);
       await expect.poll(() => page.evaluate(() => {
         let active = document.activeElement;
         while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
@@ -270,8 +270,10 @@ test('管理局部操作遵循表单布局，三种窗口保持文字与分组�
   for (const width of [390, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`${root}/workspace-management`);
-    const name = await stableComposeBounds(page, id(page, 'workspace-management.name'));
-    const save = await stableComposeBounds(page, id(page, 'management.save-name'));
+    const [name, save] = await Promise.all([
+      stableComposeBounds(page, id(page, 'workspace-management.name')),
+      stableComposeBounds(page, id(page, 'management.save-name')),
+    ]);
     if (width < 600) expect(save.y).toBeGreaterThanOrEqual(name.y + name.height);
     else {
       expect(save.x).toBeGreaterThanOrEqual(name.x + name.width);
@@ -306,6 +308,7 @@ test('管理两级目录保持归属、父级定位与二级缩进', async ({ pa
     const members = await box('management.directory.item.members');
     const invitations = await box('management.directory.item.invitations');
     const cash = await box('management.directory.group.cash-ledger');
+    const personal = await box('management.directory.item.personal');
     const categories = await box('management.directory.item.categories');
     expect(basic.x).toBeGreaterThan(workspace.x);
     expect(members.x).toBeGreaterThan(access.x);
@@ -316,7 +319,9 @@ test('管理两级目录保持归属、父级定位与二级缩进', async ({ pa
     expect(access.y).toBeLessThan(members.y);
     expect(members.y).toBeLessThan(invitations.y);
     expect(invitations.y).toBeLessThan(cash.y);
-    expect(cash.y).toBeLessThan(categories.y);
+    expect(cash.y).toBeLessThan(personal.y);
+    expect(personal.y).toBeLessThan(categories.y);
+    expect(personal.x).toBe(categories.x);
     await expect(id(page, 'management.directory.item.workspace')).toHaveText('基本信息');
     await expect(page.locator('[id^="management.directory.group."]')).toHaveCount(3);
     const selected = await directoryMarker(page, 'workspace');

@@ -535,7 +535,7 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
   await page.waitForTimeout(850);
   await page.screenshot({ path: info.outputPath("category-refresh.png") });
   const refreshed = page.waitForResponse(response => response.url().endsWith("/cash-ledger/catalog"));
-  await page.mouse.click(140, 280);
+  await page.mouse.click(140, 225);
   const reloaded = (await (await refreshed).json()).categories;
   expect(reloaded.revision).toBe(revision);
   expect(reloaded.items[0]).toMatchObject({ id: ids[0], name: "吃饭" });
