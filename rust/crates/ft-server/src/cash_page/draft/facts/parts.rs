@@ -194,6 +194,7 @@ pub(super) async fn prepare(
             currency: Some(code.into()),
             source: String::new(),
             source_key: vec![],
+            imported: false,
             funding: None,
             aggregate: granularity == "aggregate",
             draft: false,

@@ -653,6 +653,7 @@ impl Endpoint {
             currency: Some(self.currency.clone()),
             source: self.source.clone(),
             source_key: vec![self.source.clone(), self.record_id.clone()],
+            imported: true,
             funding: None,
             aggregate: false,
             draft: false,

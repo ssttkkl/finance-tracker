@@ -1835,11 +1835,11 @@ with tempfile.TemporaryDirectory() as temp:
         return dict(month=key,currencies=[dict(currency="CNY",income=income,expense=expense)])
     local = summary(frozen)
     june = dict(month="2023-06",currencies=[])
-    july = month("2023-07","7.05","-20")
+    july = month("2023-07","15.05","-88")
     assert local["all"] == dict(count=5,months=[july,june]),local
     assert local["confirmed"] == dict(count=4,months=[july])
     assert local["pending"] == dict(count=1,months=[june])
-    assert summary(frozen,"UTC")["all"]["months"] == [month("2023-07","7.05","0"),month("2023-06","0","-20")]
+    assert summary(frozen,"UTC")["all"]["months"] == [month("2023-07","7.05","0"),month("2023-06","8","-88")]
     bank = import_call("batches", {})["batch_id"]
     fees = """卡号：6222123456781112
 序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名
@@ -2179,18 +2179,35 @@ with tempfile.TemporaryDirectory() as temp:
         seen.update(item["item_ref"] for item in chunk["items"])
         after = chunk["next_after"]
     assert len(seen) == 501 and after is None
-    hidden_session = import_call("batches", {})["batch_id"]
-    hidden_csv = atomic.replace(b"online-2",b"online-zero").replace(b",100,",b",0,")
-    import_call("batches/"+hidden_session+"/files?filename=zero.csv",hidden_csv)
-    source, = import_call("context",dict(session_id=hidden_session))["source_accounts"]
-    hidden_plan = import_call("plans",dict(session_id=hidden_session,expected_session_revision=2,
+    # 实际来源的零元记录参与收据和详情。筛选只影响列表，不影响账户和已保存身份。
+    business_session = import_call("batches", {})["batch_id"]
+    business_csv = """交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号
+2026-03-01 09:00:00,交通出行,租车,免押预授权,不计收支,0,账户余额,芝麻免押下单成功,online-deposit
+2026-03-01 09:01:00,购物,商家,优惠支付,支出,0,账户余额,交易成功,online-zero
+2026-03-01 09:02:00,其他,网商银行,转出到网商银行,不计收支,12.34,账户余额,交易成功,online-transfer
+"""
+    import_call("batches/"+business_session+"/files?filename=zero.csv",business_csv.encode())
+    source, = import_call("context",dict(session_id=business_session))["source_accounts"]
+    business_plan = import_call("plans",dict(session_id=business_session,expected_session_revision=2,
         account_selections=[target(source,account)]))
-    hidden_receipt = submit(hidden_plan,"hidden-zero")
-    hidden_page = results(hidden_receipt)
-    hidden_item, = hidden_page["items"]
-    assert hidden_item["outcome"] == "posted" and hidden_item["transaction_id"]
-    assert record(hidden_item["transaction_id"]).get("projection_ref") is None
-    assert hidden_page["projection_refs"] == []
+    assert summary(business_plan)["all"] == dict(count=3,months=[dict(month="2026-03",currencies=[])])
+    business_receipt = submit(business_plan,"zero-and-internal")
+    business_page = results(business_receipt,limit=10)
+    assert len(business_page["projection_refs"]) == 3
+    for item in business_page["items"]:
+        assert item["outcome"] == "posted" and record(item["transaction_id"])["projection_ref"]
+    filters = {"date_from":"2026-03-01", "date_to":"2026-03-01"}
+    filtered = page(start_index=0,limit=10,filters=dict(filters,hide_zero_amount="true"))
+    assert filtered["total_count"] == 1
+    internal, = filtered["items"]
+    assert internal["economic_type"] == "internal_transfer" and internal["amount"] == "-12.34"
+    assert internal["record_subtype"] == "internal_account_transfer" and not internal.get("transfer")
+    visible = page(start_index=0,limit=10,filters=dict(filters,hide_zero_amount="false"))
+    assert visible["total_count"] == 3
+    zeros = [r for r in visible["items"] if Decimal(r["amount"]) == 0]
+    assert filtered["monthly_summaries"] == visible["monthly_summaries"] == [dict(month="2026-03",currencies=[])]
+    assert {r["record_type"] for r in zeros} == {"other","consumption"}
+    assert all(not r.get("business_label") and not r.get("economic_type") for r in zeros)
     bulk_labels, purchase = atomic.decode().rstrip().rsplit("\n",1)
     mixed_session = import_call("batches", {})["batch_id"]
     conflicting = purchase.replace("online-2","conflict-record")
@@ -2520,6 +2537,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert (preview["posted_count"],preview["draft_count"]) == (2,0)
         totals = summary(preview)
         assert totals["all"] == totals["pending"] and totals["confirmed"]["count"] == 0
+        assert totals["all"]["months"] == [month("2025-02","18","-18")]
         assert (totals["posted_count"],totals["draft_count"]) == (2,0)
         rows = online_page(preview,limit=2,confirmation_status="pending")["items"]
         assert len(rows) == 2

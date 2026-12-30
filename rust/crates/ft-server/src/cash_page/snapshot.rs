@@ -321,14 +321,15 @@ impl Snapshot {
              FROM cash_transactions WHERE workspace_id=$1 AND deleted_at IS NULL
              AND (CAST($2 AS TEXT) IS NULL OR id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2))",entry){
             let amount=amount(raw)?;
+            let imported = origin == "import";
             let source_key=if let Some(key)=bindings.remove(&id){key}
             else if let ("manual_transfer",Some(t),Some(a))=(origin.as_str(),transfer.filter(|v|!v.is_empty()),amount.as_ref()){
                 vec![origin,t,if a.negative(){"outgoing"}else{"incoming"}.into()]
-            }else if origin=="import" && record_id.strip_prefix(ft_import::identity::PROVIDER_PREFIX)
+            }else if imported && record_id.strip_prefix(ft_import::identity::PROVIDER_PREFIX)
                 .is_some_and(|digest|digest.len()==64 && digest.bytes().all(|b| b.is_ascii_hexdigit())){
                 vec![source.clone().filter(|s|!s.is_empty()).ok_or_else(incomplete)?,"provider-v1".into(),record_id.clone()]
             }else{vec![]};
-            let fact=Fact{id,account,source:source.clone().unwrap_or_default(),source_key,occurred:occurred.as_deref().map(time).transpose()?,
+            let fact=Fact{id,account,source:source.clone().unwrap_or_default(),source_key,imported,occurred:occurred.as_deref().map(time).transpose()?,
                 created:Some(time(&created)?),amount,currency,record_type:record_type.unwrap_or_default(),subtype:subtype.unwrap_or_default(),
                 aggregate:granularity=="aggregate",draft:state=="draft",attention:false,funding:None};
             self.records.insert(id,Record{fact,revision,source,record_id,codes:Set::new(),components:vec![]});

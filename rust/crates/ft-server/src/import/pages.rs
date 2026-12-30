@@ -357,15 +357,13 @@ fn summarize(
         let amount = eligible
             .then(|| Amount::from_fact(&raw.amount))
             .transpose()?;
-        let economic = amount
-            .as_ref()
-            .and_then(|value| match raw.record_type.as_str() {
-                "refund" => Some("expense"),
-                "transfer_in" | "transfer_out" | "transfer_reversal" | "withdrawal_in"
-                | "withdrawal_out" | "investment_in" | "investment_out" | "fx_in" | "fx_out"
-                | "repayment" => None,
-                _ => Some(ft_core::cash::projection::signed_economic(value)),
-            });
+        let economic = amount.as_ref().and_then(|value| {
+            ft_core::cash::projection::standalone_economic(
+                &raw.record_type,
+                &raw.record_subtype,
+                value,
+            )
+        });
         let row = Row {
             occurred: Some(LedgerTime::parse_stored_text(&planned.occurred_at_utc)?),
             economic,
