@@ -14,7 +14,7 @@ struct Scope<'a> {
 }
 
 fn scope<'a>(entry: &'a Entry, line: &Line) -> Option<Scope<'a>> {
-    let group = &entry.data.scan.groups[line.parts.first()?.group];
+    let group = &entry.data.scan.groups[line.parts.first()?.group?];
     group.identifier.as_ref()?;
     let (source, row) = entry.row(line);
     if valid_provider_id(&row.provider_id).is_some() {

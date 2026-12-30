@@ -90,6 +90,8 @@ fn skip_reason(outcome: Outcome) -> Option<(&'static str, &'static str, &'static
                 RowIssue::ProviderId => "交易单号缺失或无效，已跳过",
                 RowIssue::Time => "交易时间缺失或无效，已跳过",
                 RowIssue::Amount => "金额缺失或无效，已跳过",
+                RowIssue::PaymentAmount => "付款方式中的金额无效，已跳过",
+                RowIssue::PaymentTotal => "付款金额与账单总额不符，已跳过",
                 RowIssue::Currency => "账单币种缺失或无法识别，已跳过",
                 RowIssue::Direction => "收支方向缺失或无法识别，已跳过",
                 RowIssue::DirectionConflict => "收支方向与金额符号矛盾，已跳过",
@@ -434,11 +436,12 @@ pub(crate) async fn online_plan_detail(
         .iter()
         .enumerate()
         .map(|(ordinal, part)| {
-            let group = &entry.data.scan.groups[part.group];
+            let group = part.source(&entry);
             OnlinePlanComponent {
                 ordinal: ordinal as i32,
-                source_account_ref: super::context::source_handle(&input.session_id, group),
-                label: group.name.clone(),
+                source_account_ref: group
+                    .map(|g| super::context::source_handle(&input.session_id, g)),
+                label: group.map(|g| g.name.clone()).unwrap_or_default(),
                 account_id: part.account.map(|id| id.to_string()),
                 amount: part.amount.map(|m| m.canonical_text()),
                 currency: raw.currency.clone(),

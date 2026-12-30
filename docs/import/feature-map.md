@@ -6,6 +6,8 @@
 
 支付宝分期按[实际付款账户](../../rust/crates/ft-import/src/funding.rs)分组。银行卡分期保留银行、卡种和四位尾号，与同卡普通支付共用映射。账单原文保留分期期数和优惠。
 
+[支付宝付款金额](../../rust/crates/ft-import/src/funding/alipay.rs)按账单原文核对。单账户没有标注金额时使用总额。明确标注的金额损坏或与总额不符时，只跳过该行，原因见处理明细。组合支付能识别部分账户时，保留已知账户和金额。缺少账户、缺少分摊金额或分摊合计不符时可保存草稿，补齐并核对后再入账。
+
 支付宝账单中，以下规则只适用于“不计收支”的交易。分类为“其他”、对方为网商银行、商品说明为“转出到网商银行”的成功交易，非零金额按账户间转账从付款账户转出。交易状态为“芝麻免押下单成功”的零元记录没有其他明确类型时，按“其他”保留。规则见[支付宝导入规格](../../openspec/specs/import/statement-import/spec.md)。
 
 正式导入页一次读取账户、分类和账本选项。请求发不出去时显示“网络异常”，可以重试。[导入恢复记录](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/ImportRecoveryStore.kt)与[建户操作](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/ImportAccountRecovery.kt)分开保存。账户恢复完成后才可确认导入。

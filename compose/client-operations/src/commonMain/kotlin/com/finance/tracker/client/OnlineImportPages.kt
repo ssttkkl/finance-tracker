@@ -200,9 +200,11 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
     if (detail.accountId != single?.accountId || single != null && single.amount != item.amount) invalid()
     if (detail.editableFields.isNotEmpty() && (detail.editableFields != listOf("components") ||
         detail.components.size < 2 || detail.allowedActions.isEmpty())) invalid()
+    val partialSource = detail.sourceType == "alipay" && detail.components.size > 1 &&
+        detail.components.any { it.sourceAccountRef != null }
     for ((ordinal, part) in detail.components.withIndex()) {
         if (part.ordinal != ordinal) invalid()
-        if (part.sourceAccountRef.isBlank() || part.currency != item.currency ||
+        if ((part.sourceAccountRef?.isBlank() ?: !partialSource) || part.currency != item.currency ||
             part.accountId?.isBlank() == true || part.amount?.let { !moneyPattern.matches(it) } == true ||
             posted && (part.accountId == null || part.amount == null)) invalid()
     }

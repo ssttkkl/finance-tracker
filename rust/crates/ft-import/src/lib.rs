@@ -13,7 +13,7 @@ pub mod record_type;
 pub mod tabular;
 pub mod xlsx_source;
 
-use ft_core::money::Money;
+use ft_core::{cash::Amount, money::Money};
 use serde::{Deserialize, Serialize};
 
 /// 来源类型。与既有 `source_type` 取值保持一致。
@@ -53,6 +53,8 @@ pub enum RowIssue {
     Currency,
     Direction,
     DirectionConflict,
+    PaymentAmount,
+    PaymentTotal,
 }
 
 impl RowIssue {
@@ -65,6 +67,8 @@ impl RowIssue {
             Self::Currency => "currency_unrecognized",
             Self::Direction => "direction_unrecognized",
             Self::DirectionConflict => "direction_conflict",
+            Self::PaymentAmount => "payment_amount_invalid",
+            Self::PaymentTotal => "payment_amount_mismatch",
         }
     }
 }
@@ -280,15 +284,22 @@ pub fn normalize_wall_clock(text: &str) -> Option<String> {
 
 /// 账单金额：`¥1,234.56` / `-12.30` / `12.30元` 统一成 `Money` 的规范文本。
 pub fn parse_amount(text: &str) -> Option<String> {
+    checked_amount(text).map(|(_, canonical)| canonical)
+}
+
+fn checked_amount(text: &str) -> Option<(Amount, String)> {
     static AMOUNT: std::sync::OnceLock<regex_lite::Regex> = std::sync::OnceLock::new();
     let raw = text.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
     // 先验证整格，避免把数字之间的空格、币种符号或错误分组删除后拼成新金额。
     let fields = AMOUNT.get_or_init(|| regex_lite::Regex::new(
         r"^(?:[¥￥$]\s*)?([+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\s*元?$",
     ).expect("statement amount")).captures(raw)?;
-    Money::parse(&fields[1].replace(',', ""))
-        .ok()
-        .map(|money| money.canonical_text())
+    let digits = fields[1].replace(',', "");
+    // 写入和统计使用同一数值，不能在十进制转换时舍入或在汇总时才发现溢出。
+    let exact = Amount::from_fact(&digits).ok()?;
+    let canonical = Money::parse(&digits).ok()?.canonical_text();
+    (canonical == exact.to_string() || (exact.is_zero() && canonical == "-0"))
+        .then_some((exact, canonical))
 }
 
 #[cfg(test)]
@@ -313,6 +324,27 @@ mod tests {
         assert_eq!(parse_amount("8.80元").unwrap(), "8.8");
         assert!(parse_amount("").is_none());
         assert!(parse_amount("abc").is_none());
+    }
+
+    #[test]
+    fn amounts_must_fit_storage_and_ledger_without_rounding() {
+        assert_eq!(
+            parse_amount("99999999999999999999").as_deref(),
+            Some("99999999999999999999")
+        );
+        assert_eq!(
+            parse_amount("1e-18").as_deref(),
+            Some("0.000000000000000001")
+        );
+        assert_eq!(parse_amount("-0").as_deref(), Some("-0"));
+        for raw in [
+            "100000000000000000000",
+            "1e20",
+            "1e-19",
+            "1.000000000000000000001",
+        ] {
+            assert_eq!(parse_amount(raw), None, "{raw}");
+        }
     }
 }
 

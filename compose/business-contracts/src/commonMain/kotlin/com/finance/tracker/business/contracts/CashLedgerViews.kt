@@ -90,7 +90,7 @@ data class OnlineDetailRequestDto(
 
 @Serializable
 data class OnlinePlanComponentDto(
-    @SerialName("source_account_ref") val sourceAccountRef: String,
+    @SerialName("source_account_ref") val sourceAccountRef: String?,
     val label: String,
     @SerialName("account_id") val accountId: String?,
     val amount: String?,

@@ -325,6 +325,7 @@ fn normalize_row(source: SourceType, row: &mut ParsedRow) -> Result<(), crate::R
         _ => return Err(RowIssue::Direction),
     }
     if source == SourceType::Alipay {
+        crate::funding::validate_alipay_amount(row)?;
         row.amount = crate::tabular::apply_account_transfer(
             std::mem::take(&mut row.amount),
             &row.category,

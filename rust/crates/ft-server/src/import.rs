@@ -13,6 +13,7 @@ use crate::state::AppState;
 use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 
 use ft_contracts::{ImportPage, ImportPreparation, ImportPreview, ImportSource};
+use ft_core::cash::Amount;
 use ft_core::money::Money;
 use ft_import::funding::{Group, Line, Scan};
 use std::collections::{BTreeMap, BTreeSet};
@@ -401,13 +402,24 @@ async fn resolve(
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Component {
-    group: usize,
+    group: Option<usize>,
     account: Option<i64>,
     #[serde(
         serialize_with = "staging::amount",
         deserialize_with = "staging::read_amount"
     )]
     amount: Option<Money>,
+}
+
+impl Component {
+    fn source<'a>(&self, entry: &'a Entry) -> Option<&'a Group> {
+        self.group.map(|i| &entry.data.scan.groups[i])
+    }
+
+    fn source_fields<'a>(&self, entry: &'a Entry) -> (&'a str, &'a str) {
+        self.source(entry)
+            .map_or(("", ""), |group| (&group.name, &group.key))
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -472,22 +484,25 @@ fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
     let nonzero = !parent.is_zero()
         && source == "alipay"
         && ft_import::record_type::neutral_credit_repayment(&row.category, &row.direction);
-    let groups: BTreeSet<_> = line.parts.iter().map(|p| p.group).collect();
-    if let Some(&group) = groups.first().filter(|_| groups.len() == 1) {
+    if let [one] = line.parts.as_slice() {
+        let group = one
+            .group
+            .ok_or_else(|| FtError::internal("import_source_invalid"))?;
         return Ok(Allocation {
             parts: vec![Component {
-                group,
+                group: Some(group),
                 account: entry.accounts[group],
                 amount: Some(parent),
             }],
             draft: row.record_type.is_empty() || entry.accounts[group].is_none(),
         });
     }
-    let mut total = Money::zero().decimal();
+    let mut total = Amount::default();
     let mut draft = row.record_type.is_empty() || line.parts.is_empty();
     let mut parts = Vec::new();
     for item in &line.parts {
-        draft |= entry.accounts[item.group].is_none();
+        let account = item.group.and_then(|i| entry.accounts[i]);
+        draft |= account.is_none();
         let amount = match &item.amount {
             None => {
                 draft = true;
@@ -504,22 +519,21 @@ fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
                     } else {
                         magnitude
                     };
-                    total = total
-                        .checked_add(signed)
-                        .ok_or_else(|| FtError::bad_request("cash_amount_invalid"))?;
-                    Some(Money::from_decimal(signed)?)
+                    let amount = Money::from_decimal(signed)?;
+                    total += &Amount::from_fact(&amount.canonical_text())?;
+                    Some(amount)
                 }
             }
         };
         parts.push(Component {
             group: item.group,
-            account: entry.accounts[item.group],
+            account,
             amount,
         });
     }
     Ok(Allocation {
         parts,
-        draft: draft || total != parent.decimal(),
+        draft: draft || total != Amount::from_fact(&row.amount)?,
     })
 }
 
@@ -553,8 +567,8 @@ impl Entry {
                 return (line, ft_import::identity::derive(source, row));
             }
             let numbered = ft_import::identity::valid_provider_id(&row.provider_id).is_some();
-            let scope = match line.parts.first() {
-                Some(part) => &self.data.scan.groups[part.group].key,
+            let scope = match line.parts.first().and_then(|part| part.group) {
+                Some(index) => &self.data.scan.groups[index].key,
                 None if numbered => &file.digest,
                 None => {
                     return (
@@ -941,7 +955,8 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
             let owner = if provider.is_bank() {
                 line.parts
                     .first()
-                    .and_then(|part| data.scan.groups[part.group].identifier.as_deref())
+                    .and_then(|part| part.group)
+                    .and_then(|i| data.scan.groups[i].identifier.as_deref())
             } else {
                 document.owner.as_deref()
             };
@@ -1152,11 +1167,11 @@ pub async fn review(
 
 fn add_accounts(item: &mut Value, assigned: &Allocation) {
     if let [part] = assigned.parts.as_slice() {
-        item["source_ref"] = json!(source_ref(part.group));
+        item["source_ref"] = json!(part.group.map(source_ref));
         item["account_id"] = json!(part.account);
     } else {
         item["components"] = Value::Array(assigned.parts.iter().map(|part| json!({
-                "source_ref":source_ref(part.group),"account_id":part.account,"amount":part.amount.map(|m|m.canonical_text())
+                "source_ref":part.group.map(source_ref),"account_id":part.account,"amount":part.amount.map(|m|m.canonical_text())
             })).collect());
     }
 }
@@ -1372,7 +1387,7 @@ async fn confirm_plan(
                     .await
                     .map_err(failed)?;
                 if !planned.manual_parts {
-                    used.extend(assigned.parts.iter().map(|part| part.group));
+                    used.extend(assigned.parts.iter().filter_map(|part| part.group));
                 }
                 if assigned.draft {
                     drafts += 1;
@@ -1397,7 +1412,9 @@ async fn confirm_plan(
                                     .plan
                                     .rows
                                     .iter()
-                                    .filter(|r| r.assigned.parts.iter().any(|p| p.group == index))
+                                    .filter(|r| {
+                                        r.assigned.parts.iter().any(|p| p.group == Some(index))
+                                    })
                                     .map(|r| r.index),
                             )
                         })?;
@@ -1445,7 +1462,7 @@ async fn confirm_plan(
                     .await
                     .map_err(failed)?;
                 if !planned.manual_parts {
-                    used.extend(assigned.parts.iter().map(|part| part.group));
+                    used.extend(assigned.parts.iter().filter_map(|part| part.group));
                 }
                 if assigned.draft {
                     drafts += 1;
@@ -1470,7 +1487,9 @@ async fn confirm_plan(
                                     .plan
                                     .rows
                                     .iter()
-                                    .filter(|r| r.assigned.parts.iter().any(|p| p.group == index))
+                                    .filter(|r| {
+                                        r.assigned.parts.iter().any(|p| p.group == Some(index))
+                                    })
                                     .map(|r| r.index),
                             )
                         })?;
@@ -1620,11 +1639,11 @@ async fn write_entry_sqlite(
 ) -> FtResult<()> {
     let assigned = &planned.assigned;
     for (ordinal, part) in assigned.parts.iter().enumerate() {
-        let group = &entry.data.scan.groups[part.group];
+        let (label, source_key) = part.source_fields(entry);
         sqlx::query("INSERT INTO cash_transaction_components (workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, label, source_key, metadata_json) VALUES (?1, ?2, ?3, ?4, ?8, ?5, ?6, ?7, '{}')")
             .bind(workspace).bind(transaction_id).bind(part.account)
             .bind(part.amount.map(|m| m.canonical_text())).bind(ordinal as i32)
-            .bind(&group.name).bind(&group.key).bind(&row.currency)
+            .bind(label).bind(source_key).bind(&row.currency)
             .execute(&mut **tx).await.map_err(storage)?;
     }
     Ok(())
@@ -1640,11 +1659,11 @@ async fn write_entry_postgres(
 ) -> FtResult<()> {
     let assigned = &planned.assigned;
     for (ordinal, part) in assigned.parts.iter().enumerate() {
-        let group = &entry.data.scan.groups[part.group];
+        let (label, source_key) = part.source_fields(entry);
         sqlx::query("INSERT INTO cash_transaction_components (workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, label, source_key, metadata_json) VALUES ($1, $2, $3, $4, $8, $5, $6, $7, '{}')")
             .bind(workspace).bind(transaction_id).bind(part.account)
             .bind(part.amount.map(|m| m.canonical_text())).bind(ordinal as i32)
-            .bind(&group.name).bind(&group.key).bind(&row.currency)
+            .bind(label).bind(source_key).bind(&row.currency)
             .execute(&mut **tx).await.map_err(storage)?;
     }
     Ok(())
@@ -1712,7 +1731,7 @@ mod tests {
     fn compare_components_by_currency_and_decimal() {
         let assigned = Allocation {
             parts: vec![Component {
-                group: 0,
+                group: Some(0),
                 account: Some(1),
                 amount: Some(Money::parse("-30").unwrap()),
             }],

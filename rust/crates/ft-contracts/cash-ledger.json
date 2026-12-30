@@ -65,7 +65,7 @@
       "preview_item_id": "String"
     },
     "OnlinePlanComponent": {
-      "source_account_ref": "String",
+      "source_account_ref": "String?",
       "label": "String",
       "account_id": "String?",
       "amount": "String?",

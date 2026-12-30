@@ -2523,6 +2523,66 @@ with tempfile.TemporaryDirectory() as temp:
         assert sql(f"SELECT count(*) FROM cash_transaction_issues WHERE transaction_id={tid}") == "0"
         assert summary(start(incoming))["duplicate_count"] == 1
     check_statement_changes()
+    def check_alipay_components():
+        data = """交易时间,交易分类,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号
+2026-03-04 11:01:00,购物,付款金额不完整,支出,20,余额(2元)&未知钱包(18元),交易成功,pay-1
+2026-03-04 11:02:00,购物,两项支付,支出,20,花呗¥12&余额【8元】,交易成功,pay-2
+2026-03-04 11:03:00,购物,金额矛盾,支出,20,余额宝¥3,交易成功,pay-3
+2026-03-04 11:04:00,购物,错误千分位,支出,20,"花呗¥1,2&余额¥8",交易成功,pay-4
+2026-03-04 11:05:00,购物,无效金额,支出,20,"余额宝¥2,0",交易成功,pay-5
+2026-03-04 11:06:00,购物,分摊不等,支出,20,花呗¥4&余额¥8,交易成功,pay-6
+"""
+        session = import_call("batches", {})["batch_id"]
+        import_call("batches/"+session+"/files?filename=payments.csv",data.encode())
+        ctx = import_call("context",dict(session_id=session))
+        balance, huabei = ctx["source_accounts"]
+        assert [s["display_name"] for s in (balance,huabei)] == ["支付宝余额","花呗"]
+        req = dict(session_id=session,expected_session_revision=ctx["session_revision"],
+            account_selections=[target(balance,account),target(huabei,credit)])
+        plan = import_call("plans",req)
+        totals = summary(plan)
+        assert (totals["posted_count"], totals["draft_count"], totals["skipped_count"]) == (1,3,2)
+        assert totals["all"]["months"] == [month("2026-03","0","-20")]
+        excluded = online_page(plan,"processing",limit=10)["items"]
+        assert {i["code"] for i in excluded} == {"payment_amount_invalid","payment_amount_mismatch"}
+        mismatch, broken, paid, unknown = online_page(plan,limit=10)["items"]
+        assert mismatch["issue_codes"] == ["allocation_amount_mismatch"]
+        assert broken["issue_codes"] == ["allocation_amount_missing"]
+        assert paid["anticipated_state"] == "posted" and not paid["issue_codes"]
+        assert unknown["issue_codes"] == ["account_missing"]
+        assert [p["amount"] for p in detail(plan,paid)["components"]] == ["-12","-8"]
+        assert [p["amount"] for p in detail(plan,broken)["components"]] == [None,"-8"]
+        first, last = detail(plan,unknown)["components"]
+        assert first["account_id"] == account and first["amount"] == "-2"
+        assert last["account_id"] is None and last["source_account_ref"] is None and last["amount"] == "-18"
+        changed = dict(row_ref=unknown["row_ref"],action="apply",
+            patch=dict(components=[first,dict(last,source_account_ref=first["source_account_ref"])]))
+        import_call("plans",dict(req,previous_plan_id=plan["plan_id"],
+            expected_session_revision=plan["session_revision"],row_choices=[changed]),400)
+        saved = submit(plan,"kept-payments")
+        assert saved["draft_count"] == 3 and saved["posted_count"] == 1 and saved["skipped_count"] == 2
+        assert submit(plan,"kept-payments") == saved
+        tid = sql("""SELECT t.id FROM cash_transaction_components c JOIN cash_transactions t
+            ON c.cash_transaction_id=t.id WHERE t.state='draft' AND c.account_id IS NULL
+            AND CAST(c.amount AS NUMERIC)=-18 AND c.source_key=''""")
+        before = record(tid)
+        known, missing = before["fields"]["components"]
+        assert known["account_id"] == account and missing["account_id"] is None
+        assert [known["amount"], missing["amount"]] == ["-2","-18"]
+        complete = [known,dict(missing,account_id=credit)]
+        change = dict(intent="finalize_draft",transaction_id=tid,expected_revision=before["row_revision"],
+                      patch=dict(components=complete),member_patches=[],relation_choices=[])
+        final = mutation("plans",change)
+        path = "plans/"+final["plan_id"]+"/commit"
+        body = dict(expected_plan_revision=final["plan_revision"])
+        receipt = mutation(path,body,"complete-payment")
+        assert receipt["summary"] == {"finalized_draft":1} and mutation(path,body,"complete-payment") == receipt
+        after = record(tid)
+        assert after["state"] == "posted" and after["fields"]["components"] == complete
+        assert after["fields"]["source_payload"] == before["fields"]["source_payload"]
+        assert not after["issues"]
+        print("支付宝付款项保留、异常行隔离、草稿补账户及入账重放通过")
+    check_alipay_components()
     def check_pending_pair():
         header = """微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注

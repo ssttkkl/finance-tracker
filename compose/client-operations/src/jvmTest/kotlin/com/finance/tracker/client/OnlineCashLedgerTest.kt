@@ -6,6 +6,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 
 class OnlineCashLedgerTest {
     private val input = CashPageRequestDto(
@@ -99,6 +100,21 @@ class OnlineCashLedgerTest {
             "amount":"-3","currency":"CNY"}]}"""
         suspend fun read(body:String) = CashLedgerCalls { ClientHttpResponse(200,body) }.onlinePlanDetail("t","w",request)
         assertEquals("edit",read(json).entry.editRef)
+        val mixed = json.substringBefore(""""account_id":"42","components"""")
+            .replace("wechat","alipay").replace("confirmed","pending")
+            .replace("create_posted","save_draft").replace("posted","draft")
+            .replace(""""statistics_eligible":true""", """"statistics_eligible":false""")
+            .replace(""""issue_codes":[]""", """"issue_codes":["account_missing"]""") +
+            """"account_id":null,"components":[{"source_account_ref":"src","ordinal":0,"label":"余额","account_id":"42",
+            "amount":"-1","currency":"CNY"},{"source_account_ref":null,"ordinal":1,"label":"","account_id":null,
+            "amount":"-2","currency":"CNY"}]}"""
+        assertNull(read(mixed).components.last().sourceAccountRef)
+        for (bad in listOf(
+            mixed.replace("alipay","wechat"),
+            mixed.replace(""""source_account_ref":"src"""",""""source_account_ref":null"""),
+            mixed.replace(""""source_account_ref":null""",""""source_account_ref":""""""),
+            json.replace(""""source_account_ref":"src"""",""""source_account_ref":null""")
+        )) assertFailsWith<ClientOperationFailure> { read(bad) }
         val pending = json.replace("confirmed", "pending").replace(""""issue_codes":[]""", """"issue_codes":["relation_pending"]""")
         val peer = """{"suggestion_id":"pair","kind":"refund_offset","action":"defer","is_primary":true,"merged_refund":null,
             "peer":{"folded_source":null,"row_ref":"other","transaction_id":null,"account_id":"42","currency":"CNY",

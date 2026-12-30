@@ -873,6 +873,22 @@ def main():
     record("import.invalid-order.preview",preview["total"] == 1 and
            [i["issue"] for i in processing["items"] if i["state"] == "skipped"] == ["provider_id_invalid"]
            and "merchant-secret" not in str(processing))
+    payments = os.path.join(WORK, "payment-amounts.csv")
+    with open(payments, "w", encoding="utf-8") as file:
+        file.write("交易时间,交易分类,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号\n")
+        for index, method in enumerate(("余额(2元)", "花呗¥2,0", "未知钱包(18元)&余额(2元)", "余额")):
+            file.write(f'2026-03-01 12:00:0{index},购物,付款,支出,20,"{method}",交易成功,payment{index}\n')
+        file.write('2026-03-01 12:00:04,购物,超出范围,支出,1e20,余额,交易成功,payment4\n')
+    preview = cli_json("import", "preview", payments, "--account-id", str(accounts["支付宝"]))
+    draft, paid = preview["items"]
+    record("import.partial-payment", paid["state"] == "posted" and draft["state"] == "draft"
+           and draft["issue"] == "import_account_required" and draft["components"] == [
+               dict(source_ref=None, account_id=None, amount="-18"),
+               dict(source_ref="s1", account_id=accounts["支付宝"], amount="-2")])
+    processing = cli_json("import", "processing", preview["batch_id"])
+    record("import.invalid-payments", [(row["line"],row["issue"]) for row in processing["items"]
+                                        if row["state"] == "skipped"] ==
+           [(2,"payment_amount_mismatch"),(3,"payment_amount_invalid"),(6,"amount_invalid")])
     for stamp in ("20230229", "20230229150201", "20240229120060", "00000101000000", "00010101000000"):
         with open(paths[0], encoding="utf-8") as source, open(invalid_file, "w", encoding="utf-8") as invalid:
             invalid.write(source.read().replace("2025-01-01 12:00:01", stamp).replace("余额&花呗", "余额").replace("mixed0", "badtime"))
