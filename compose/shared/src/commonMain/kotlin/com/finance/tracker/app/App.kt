@@ -488,8 +488,9 @@ private fun FinanceTrackerAppContent(
                             ) { open(currentSession) }
                         }
                     }
-                    LaunchedEffect(assistant, currentRoute.page) {
-                        if (currentRoute.page == AppPage.LEDGER_ASSISTANT && assistant != null && !assistant.ready) {
+                    LaunchedEffect(assistant) { assistant?.loadHistory() }
+                    LaunchedEffect(assistant, assistant?.historyLoaded, currentRoute.page) {
+                        if (currentRoute.page == AppPage.LEDGER_ASSISTANT && assistant?.historyLoaded == true && !assistant.ready) {
                             assistant.load()
                         }
                     }

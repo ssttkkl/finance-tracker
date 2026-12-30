@@ -474,6 +474,38 @@ test("assistant conversations sit below the existing business navigation", async
   }
 });
 
+test("restored ledger session shows local conversation history before opening the assistant", async ({ page }) => {
+  const { calls } = await installComposeApiFixtures(page);
+  const catalogRequests = () => calls.filter(call => call.path === "/api/v1/cash-ledger/catalog");
+  let turns = 0;
+  await page.route("**/api/v1/ledger-assistant/inference", async route => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ json: { version: 1, maxHistoryBytes: 491520, skillCapability: "assistant-skills-v3" } });
+    }
+    turns++;
+    await route.fulfill({ json: { role: "assistant", content: "可以一起核对。" } });
+  });
+  await page.goto("/w/workspace-1/assistant");
+  await typeIntoComposeInput(page, '[id="assistant.input"]', "核对午餐支出");
+  await clickStableComposeTarget(page, page.locator('[id="assistant.send"]'));
+  const reply = page.getByText("可以一起核对。", { exact: true });
+  await expect(reply).toBeVisible();
+  const conversationUrl = page.url();
+  calls.length = 0;
+
+  await page.goto("/");
+  await expect(page.locator('[id="ledger.screen"]')).toBeVisible();
+  await clickStableComposeTarget(page, page.locator('[id="navigation-open"]'));
+  const history = page.locator('[id="assistant.history"]').filter({ hasText: "核对午餐支出" });
+  await expect(history).toBeVisible();
+  await expect.poll(() => catalogRequests().length).toBe(1);
+  await clickStableComposeTarget(page, history);
+  await expect(page).toHaveURL(conversationUrl);
+  await expect(reply).toBeVisible();
+  await expect.poll(() => catalogRequests().length).toBe(2);
+  expect(turns).toBe(1);
+});
+
 test("assistant tool sheet dismisses without moving the conversation or issuing commands", async ({ page }) => {
   await installComposeApiFixtures(page);
   let catalogRequests = 0;
