@@ -46,7 +46,10 @@ internal fun readOnlineProcessing(input: OnlineProcessingRequestDto, response: C
     for (row in page.items) {
         if (row.rowRef.isBlank() || !refs.add(row.rowRef) || row.fileRef.isBlank() ||
             row.plannedAction !in setOf("skip","duplicate","duplicate_in_batch") ||
-            row.code.isBlank() || row.message.isBlank()) invalid()
+            row.code.isBlank() || row.message.isBlank() ||
+            (row.positionKind == null) != (row.rowNumber == null) ||
+            row.positionKind?.let { it != "csv_record" && it != "worksheet_row" } == true ||
+            row.rowNumber?.let { it < 1 } == true) invalid()
     }
     return page
 }

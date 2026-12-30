@@ -5,6 +5,8 @@ import com.finance.tracker.business.contracts.CashMonthlySummaryDto
 import com.finance.tracker.core.*
 import com.finance.tracker.presentation.CashImportTaskViewModel
 import com.finance.tracker.presentation.ImportSubmissionState
+import com.finance.tracker.presentation.retrySource
+import com.finance.tracker.presentation.reviewAmount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.*
 import kotlinx.coroutines.flow.first
@@ -34,6 +36,17 @@ class OnlineImportFilesTest {
         assertTrue(file.canRetry)
         assertEquals("import_channel_unrecognized", file.issues.single().code)
         assertEquals("reselect_file", file.issues.single().nextAction)
+        val old = File()
+        val cached = mapOf(file.clientFileRef to old)
+        assertNull(file.retrySource(cached))
+        assertNull(file.retrySource(cached, ImportLocalFileFailure(file.clientFileRef, "import_file_too_large")))
+        assertSame(old, file.retrySource(cached, ImportLocalFileFailure(file.clientFileRef, "import_internal_error")))
+        for (code in listOf("import_password_required", "import_password_invalid")) {
+            val blocked = failed.copy(files = listOf(failed.files.single().copy(status = "password_required", issueCode = code)))
+            val locked = com.finance.tracker.client.validateOnlineImportContext("session", blocked).toOnlineImportContext(emptyMap()).files.single()
+            assertSame(old, locked.retrySource(cached))
+            assertNull(locked.retrySource(emptyMap()))
+        }
     }
 
     private class File(
@@ -194,13 +207,13 @@ class OnlineImportFilesTest {
     @Test fun latePageDoesNotSurviveCancellation() = runTest {
         val waiting = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        var count = 0
         val client = api { request ->
             when (request.url.encodedPath.substringAfterLast('/')) {
                 "context" -> respond(wire.encodeToString(ready.copy(lastPlanId="new")))
                 "summary" -> respond(wire.encodeToString(summary))
                 "items" -> {
-                    if (++count == 2) { waiting.complete(Unit); release.await() }
+                    waiting.complete(Unit)
+                    release.await()
                     respond(wire.encodeToString(page))
                 }
                 "cancel" -> respond(wire.encodeToString(ClosedImportDto("session",4,"closed")))
@@ -260,6 +273,33 @@ class OnlineImportFilesTest {
         } finally { root.close() }
     }
 
+    @Test fun refreshedReplacementDoesNotShowOldFileNameWhenResponseWasLost() = runTest {
+        var current = empty
+        val client = api { request ->
+            when (request.url.encodedPath.substringAfterLast('/')) {
+                "context" -> respond(wire.encodeToString(current))
+                "files" -> if (current.files.isEmpty()) {
+                    current = view
+                    respond(wire.encodeToString(current))
+                } else {
+                    current = view.copy(sessionRevision = 3, files = listOf(view.files.single().copy(fileRef = "replacement")))
+                    respond("""{"error":{"code":"import_internal_error"}}""", HttpStatusCode.ServiceUnavailable)
+                }
+                else -> error("unexpected request")
+            }
+        }
+        try {
+            val task = prepare(client)
+            val first = task.upload(listOf(ImportUpload("f1", File("A.csv"))), empty.toOnlineImportContext(emptyMap())).context!!
+            assertEquals("A.csv", task.context("session").files.single().displayName)
+            val interrupted = task.upload(listOf(ImportUpload("f1", File("B.csv"))), first, "saved")
+            assertNotNull(interrupted.interruption)
+            val refreshed = task.context("session").files.single()
+            assertEquals("replacement", refreshed.fileRef)
+            assertNull(refreshed.displayName)
+        } finally { root.close() }
+    }
+
     @Test fun lateFileResponseCannotRevertNewerContext() = runTest {
         val firstStarted = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -297,6 +337,7 @@ class OnlineImportFilesTest {
     @Test fun preparationReopensOnlyTheCurrentPlanAndSendsExplicitClears() = runTest {
         var latest = ready
         var published = 0
+        var itemReads = 0
         val client = api { request ->
             when (request.url.encodedPath.substringAfterLast('/')) {
                 "context" -> respond(wire.encodeToString(latest))
@@ -309,7 +350,10 @@ class OnlineImportFilesTest {
                     respond(wire.encodeToString(OnlinePlanRefDto("session",3,"new","expires",0,1,2)))
                 }
                 "summary" -> respond(wire.encodeToString(summary))
-                "items" -> respond(wire.encodeToString(page))
+                "items" -> {
+                    itemReads++
+                    respond(wire.encodeToString(page))
+                }
                 else -> error("unexpected request")
             }
         }
@@ -324,7 +368,10 @@ class OnlineImportFilesTest {
             assertTrue(created.canCommit)
             assertEquals("ready", info.files.single().status)
             assertEquals(created,task.plan("new"))
-            assertEquals(created.items,task.items("new").items)
+            assertEquals(0, itemReads)
+            assertTrue(created.items.isEmpty())
+            assertEquals(1,task.items("new", limit = 20, confirmationStatus = "pending", startIndex = 0).items.size)
+            assertEquals(1, itemReads)
             assertFailsWith<DomainFailure> { task.plan("prior") }
             val recovered = prepare(client)
             recovered.context("session")
@@ -342,7 +389,7 @@ class OnlineImportFilesTest {
     private val page = OnlineItemsPageDto("session","new",0,1,null,listOf(
         OnlinePlanRowDto("item","row","saved","pending","draft",false,"2026-01-03T00:00:00Z",
             "consumption","not_applicable","-3","CNY","店","餐费",emptyList(),listOf("account_missing"),null,false,null)))
-    private val names = mapOf("f1" to "账单.csv")
+    private val names = mapOf("saved" to "账单.csv")
     private val choices = ImportChoiceSet(listOf(ImportAccountSelection("src",ImportAccountTarget("42",7))))
 
     private val frozen = ImportFrozenCommand("new", 3, "stable-key")
@@ -494,7 +541,7 @@ class OnlineImportFilesTest {
             assertEquals(ImportSubmissionState.UNKNOWN,task.state.first { !it.busy }.submission)
             task.continueSubmission { true }
             assertEquals(ImportSubmissionState.IDLE,task.state.first { !it.busy }.submission)
-            assertEquals(listOf("confirm","resolve","context","context","plans","summary","items"),calls.takeLast(7))
+            assertEquals(listOf("confirm","resolve","context","context","plans","summary"),calls.takeLast(6))
             assertEquals(next,task.state.value.plan?.planId)
             assertFalse(task.state.value.canConfirm)
             assertEquals(ImportRecoveryPointer.Submission(sid,ImportFrozenCommand(pid,3,"operation")),store.load())
@@ -600,6 +647,53 @@ class OnlineImportFilesTest {
         } finally { Dispatchers.resetMain(); root.close() }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun committedImportKeepsReceiptAndRetriesOnlyThePendingListAfterAReadFailure() = runTest {
+        val sid = "b22756f7-bdf3-4315-92b3-79fd14a4abd7"
+        val pid = "61aae347-16c4-4970-9897-9861c2be53fa"
+        val store = ScopedImportRecoveryStore(ImportRecoveryScope("https://api.example.test","a","workspace"),
+            InMemoryImportRecoveryStorage())
+        val saved = receipt.copy(sessionId = sid, planId = pid)
+        val calls = mutableListOf<String>()
+        val client = api { request ->
+            val path = request.url.encodedPath.substringAfterLast('/')
+            calls += path
+            when (path) {
+                "resolve" -> respond(wire.encodeToString(OnlineImportResolutionDto("retryable", null)))
+                "confirm" -> respond(wire.encodeToString(saved))
+                "page" -> when (calls.count { it == "page" }) {
+                    1 -> throw kotlinx.io.IOException("connection lost")
+                    2 -> respond(emptyPendingPage.replace("projection_version\":13", "projection_version\":11"))
+                    else -> respond(emptyPendingPage)
+                }
+                else -> error("unexpected request $path")
+            }
+        }
+        val operations = object : CashBusinessOperations {
+            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T = action(client)
+        }
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            store.save(ImportRecoveryPointer.Submission(sid, ImportFrozenCommand(pid, 3, "operation")))
+            val vm = CashImportTaskViewModel(onlineImportRepository(operations), store)
+            vm.restore()
+            vm.state.first { !it.busy }
+            vm.retryOriginal()
+            vm.state.first { !it.busy }
+            assertEquals("receipt", vm.state.value.receipt?.receiptId, "calls=$calls error=${vm.state.value.errorCode}")
+            assertEquals(ImportRecoveryPointer.Receipt("receipt"), store.load())
+            assertEquals(ImportSubmissionState.COMPLETE, vm.state.value.submission)
+            assertNull(vm.state.value.receipt?.pendingItemCount)
+            assertNotNull(vm.state.value.errorCode)
+            assertFalse(vm.state.value.canEdit)
+            vm.refresh()
+            vm.state.first { !it.busy }
+            assertEquals(0L, vm.state.value.receipt?.pendingItemCount)
+            assertNull(vm.state.value.errorCode)
+            assertEquals(listOf("resolve", "confirm", "page", "page", "page"), calls)
+        } finally { Dispatchers.resetMain(); root.close() }
+    }
+
     @Test fun resultReadsCurrentPendingCountAndNeverReconfirmsWhileRefreshing() = runTest {
         var calls = 0
         val client = api { request ->
@@ -616,14 +710,12 @@ class OnlineImportFilesTest {
                 "items_before":0,"items_after":0,"total_count":0,"snapshot":"first"}""")
         }
         try {
-            val saved = receipt.copy(postedCount = 0, draftCount = 1)
+            val saved = receipt.copy(postedCount = 0, draftCount = 1).savedImportReceipt()
             assertFailsWith<ApiFailure> { client.openOnlineImportResult(saved) }
-            val view = client.openOnlineImportResult(saved)
-            assertEquals("receipt", view.pendingFilters.importReceiptId)
-            assertFalse(view.pendingFilters.hideZeroAmount)
-            val result = view.receipt
+            val result = client.openOnlineImportResult(saved)
             val pending = result.pendingCashFilters()
-            assertEquals(view.pendingFilters, pending)
+            assertEquals("receipt", pending.importReceiptId)
+            assertFalse(pending.hideZeroAmount)
             assertTrue(pending.hasImportScope)
             assertEquals(pending, pending.withConfirmationStatus("pending"))
             assertFalse(pending.withConfirmationStatus(null).hasImportScope)
@@ -730,6 +822,20 @@ class OnlineImportFilesTest {
         } finally { root.close() }
     }
 
+    @Test fun internalFailureCannotBeTurnedIntoAnInvalidStatement() = runTest {
+        val client = api { request ->
+            if (request.url.encodedPath.endsWith("/context")) respond(wire.encodeToString(ready))
+            else respond("""{"error":{"code":"internal_error"}}""", HttpStatusCode.InternalServerError)
+        }
+        try {
+            val task = prepare(client)
+            val failure = assertFailsWith<DomainFailure> {
+                task.upload(listOf(ImportUpload("f2", File())), view.toOnlineImportContext(emptyMap()))
+            }
+            assertEquals("internal_error", failure.code)
+        } finally { root.close() }
+    }
+
     @Test fun fileAndPlanDiagnosticsReachTheTaskWithoutACommitState() = runTest {
         val id = "0123456789abcdef0123456789abcdef"
         val client = api { request ->
@@ -808,7 +914,7 @@ class OnlineImportFilesTest {
                 "plans/summary" -> respond(wire.encodeToString(summary.copy(canCommit = false)))
                 "plans/items" -> respond(wire.encodeToString(page))
                 "plans/processing" -> respond(wire.encodeToString(OnlineProcessingPageDto("session","new",0,1,null,
-                    listOf(OnlineSkippedRowDto("other","saved","duplicate","already_imported","已有流水")))))
+                    listOf(OnlineSkippedRowDto("other","saved","duplicate","already_imported","已有流水","worksheet_row",17)))))
                 else -> error("unexpected request")
             }
         }
@@ -817,13 +923,15 @@ class OnlineImportFilesTest {
             assertEquals("new",plan.planId)
             assertFalse(plan.canCommit)
             assertEquals("账单.csv",plan.files.single().displayName)
-            assertEquals("account_missing",plan.items.single().attentionReasons.single().code)
+            assertTrue(plan.items.isEmpty())
             assertEquals(1L,plan.summary["duplicate"])
             assertEquals("2026-01",plan.monthlySummaries["pending"]?.single()?.month)
             assertEquals(plan,client.openOnlineImportPlan(ready.copy(lastPlanId="new",sessionRevision=3),"UTC",names))
             assertEquals(1,created)
-            assertEquals(plan.items,client.onlineImportItems(plan,null,20,"pending",0).items)
-            assertEquals("duplicate",client.onlineImportProcessing(plan,null,20).items.single().plannedAction)
+            val pending = client.onlineImportItems(plan,null,20,"pending",0).items
+            assertEquals("account_missing",pending.single().attentionReasons.single().code)
+            assertEquals(ImportProcessingDetail("saved","duplicate","已有流水","worksheet_row",17),
+                client.onlineImportProcessing(plan,null,20).items.single())
         } finally { root.close() }
     }
 
@@ -886,7 +994,7 @@ class OnlineImportFilesTest {
         val restored = view.copy(lastPlanId="plan",sourceAccounts=listOf(source,clear),
             rowChoices=listOf(OnlineRowChoiceDto("row","defer",kotlinx.serialization.json.buildJsonObject {})),
             entryChoices=listOf(OnlineEntryChoiceDto("edit",Json.parseToJsonElement("""{"category_id":null}""") as kotlinx.serialization.json.JsonObject)))
-            .toOnlineImportContext(mapOf("f1" to "账单.csv"))
+            .toOnlineImportContext(mapOf("saved" to "账单.csv"))
         val saved = assertNotNull(restored.lastChoices)
         assertEquals("账单.csv", restored.files.single().displayName)
         assertEquals(listOf(ImportAccountTarget("7",5),ImportAccountTarget(null,null)),saved.accountSelections.map { it.target })
@@ -940,8 +1048,10 @@ class OnlineImportFilesTest {
         try {
             val plan = client.openOnlineImportPlan(ready.copy(lastPlanId="new"), "UTC", names)
             assertEquals(2L, plan.summary["create_posted"])
-            val item = plan.items.single()
+            val item = client.onlineImportItems(plan, null, 20, "all", 0).items.single()
             assertEquals("0", item.netAmount)
+            assertEquals("0", item.reviewAmount)
+            assertEquals("-3", item.copy(netAmount = null).reviewAmount)
             assertEquals("-3", item.display.amount)
             val detail = client.onlineImportDetail(plan, item)
             assertEquals(StructuredText("原始退款"), detail.members.last().fields.fields["note"])
@@ -982,7 +1092,7 @@ class OnlineImportFilesTest {
             val plan = client.openOnlineImportPlan(ready.copy(lastPlanId="new"), "UTC", names)
             assertEquals(1L, plan.summary["create_posted"])
             assertEquals(0L, plan.summary["save_draft"])
-            val detail = client.onlineImportDetail(plan, plan.items.single())
+            val detail = client.onlineImportDetail(plan, client.onlineImportItems(plan, null, 20, "all", 0).items.single())
             assertEquals(listOf("defer", "defer"), detail.relationChoices.map { it.action })
             assertEquals(listOf(null, peer.transactionId, "9007199254740994"), detail.relationMembers.map { it.transactionId })
             assertEquals(StructuredText("源备注"), detail.members.single().fields.fields["note"])
@@ -1013,10 +1123,11 @@ class OnlineImportFilesTest {
             task.context("session")
             task.plan("new")
             val plan = client.openOnlineImportPlan(ready.copy(lastPlanId="new", files = files),"UTC",names)
-            val item = plan.items.single()
+            val item = task.items("new").items.single()
             val detail = client.onlineImportDetail(plan,item)
             val member = detail.members.single()
             assertEquals(null, item.display.recordType)
+            assertEquals("record_type", item.attentionReasons.single().fieldPath)
             assertEquals(StructuredNull,member.fields.fields["record_type"])
             assertEquals(StructuredNull,member.fields.fields["record_subtype"])
             assertEquals(listOf("components"),member.editableFields)
@@ -1090,7 +1201,8 @@ class OnlineImportFilesTest {
         try {
             repeat(2) {
                 assertEquals("protocol_error",assertFailsWith<ApiFailure> {
-                    client.openOnlineImportPlan(ready.copy(lastPlanId = "new"),"UTC",names)
+                    val plan = client.openOnlineImportPlan(ready.copy(lastPlanId = "new"),"UTC",names)
+                    client.onlineImportItems(plan, null, 20, "all", 0)
                 }.code)
             }
         } finally { root.close() }

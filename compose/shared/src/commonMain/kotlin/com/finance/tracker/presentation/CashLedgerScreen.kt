@@ -788,7 +788,7 @@ internal fun CashLedgerScreen(
             }
         }
         CashImportAccountForm(
-            account = null, loading = !accountState.ready && accountState.errorCode == null && accountState.internalFailure == null,
+            loading = !accountState.ready && accountState.errorCode == null && accountState.internalFailure == null,
             busy = accountState.busy, sizeClass = sizeClass, canWrite = canWrite,
             errorCode = accountState.errorCode, snackbar = snackbar, retrySave = hasPending,
             initialName = pending?.name.orEmpty(), initialType = pending?.type ?: "cash", initialCurrencies = pending?.currencies.orEmpty(),
@@ -798,7 +798,7 @@ internal fun CashLedgerScreen(
                     if (!hasPending && accountFormDirty) discardAccountForm = true else closeAccountForm()
                 }
             },
-            onSave = { name, type, currencies, _ ->
+            onSave = { name, type, currencies ->
                 if (canWrite && connection.canSubmit) accountTask.create(name, type, currencies)
             },
             readOriginalResult = if (hasPending && pending == null) accountTask::resolvePending else null,
@@ -1540,7 +1540,6 @@ internal fun CashLedgerRow(
     singleSelection: Boolean = false,
     showOpenAction: Boolean = true,
     fieldLabels: Boolean = false,
-    attentionAction: Boolean = false,
 ) {
     val selectionLabel = listOfNotNull(
         localDateTimeDisplayLabel(item.occurredAt),
@@ -1609,11 +1608,6 @@ internal fun CashLedgerRow(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (attentionAction && item.attentionSummary != null) TextButton(onClick = onOpen,
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier.testTag("ledger.record-action-${item.id}")) {
-                        Text(localizedText("cash_import_complete_details"))
-                    }
                 }
                 if (item.amountUnknown) Text(item.amountLabel, style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1680,11 +1674,6 @@ internal fun CashLedgerRow(
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     CashLedgerRowStatusTags(item)
-                    if (attentionAction && item.attentionSummary != null) TextButton(onClick = onOpen,
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier.testTag("ledger.record-action-${item.id}")) {
-                        Text(localizedText("cash_import_complete_details"))
-                    }
                 }
                 FinanceTableCell(item.categoryLabel, weight = CashLedgerColumn.CATEGORY.weight)
                 Column(

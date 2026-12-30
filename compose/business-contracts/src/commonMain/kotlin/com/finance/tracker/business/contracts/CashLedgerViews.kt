@@ -272,6 +272,8 @@ data class OnlineSkippedRowDto(
     @SerialName("planned_action") val plannedAction: String,
     val code: String,
     val message: String,
+    @SerialName("position_kind") val positionKind: String? = null,
+    @SerialName("row_number") val rowNumber: Int? = null,
 )
 
 @Serializable

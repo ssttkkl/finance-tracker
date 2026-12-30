@@ -2,9 +2,6 @@ package com.finance.tracker.presentation
 
 import androidx.compose.ui.input.key.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -53,7 +50,8 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     task: CashImportTaskViewModel, account: ImportAccountViewModel, workspaceId: String,
     sizeClass: WindowSizeClass, canWrite: Boolean, registerExit: (((() -> Unit) -> Unit)?) -> Unit,
     onBack: () -> Unit, onDone: () -> Unit, onReviewPending: (CashFilters) -> Unit,
-    fileSource: (PlatformFile) -> BoundedFileSource, demoStatement: FileSource? = null) {
+    fileSource: (PlatformFile) -> BoundedFileSource, demoStatement: FileSource? = null,
+) = CompositionLocalProvider(LocalWebFormMenus provides isWebPlatform) {
     val connection = LocalSessionConnection.current
     val currentConnection by rememberUpdatedState(connection)
     val canContinueWrite by rememberUpdatedState(canWrite && connection.canSubmit)
@@ -97,9 +95,7 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     }
     var processingOpen by remember { mutableStateOf(false) }
     var selectedItem by remember { mutableStateOf<ImportProjectedItem?>(null) }
-    var accountForm by remember { mutableStateOf<String?>(null) }
-    var accountFormSource by remember { mutableStateOf<ImportSourceAccount?>(null) }
-    var accountCreateSourceRef by remember { mutableStateOf<String?>(null) }
+    var accountForm by remember { mutableStateOf<ImportSourceAccount?>(null) }
     var accountDirty by remember { mutableStateOf(false) }
     LaunchedEffect(accountForm, processingOpen) {
         // 主任务提示不得漂入账户表单或处理明细；账户只保留自己的读取/保存提示。
@@ -107,12 +103,8 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
         if (processingOpen) notice = null
     }
     var discardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var exitDialog by remember { mutableStateOf<ImportTaskExitAction?>(null) }
-    var exitChoice by remember(exitDialog) { mutableStateOf<String?>(null) }
     var exitNavigation by remember { mutableStateOf<(() -> Unit)?>(null) }
     var closingTaskId by remember { mutableStateOf<Long?>(null) }
-    var undoAfterClose by remember { mutableStateOf(false) }
-    var undoStarted by remember { mutableStateOf(false) }
     fun showBusyNotice() { notice = ImportTaskNotice("busy", "cash_import_busy_exit") }
     fun selectAccount(ref: String, id: String) {
         if (notice?.source == "account") notice = null
@@ -129,6 +121,10 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     var rejectedFileToken by remember(state.taskId) { mutableStateOf<String?>(null) }
     val previewTooLarge = rejectedFileToken != null && rejectedFileToken == fileToken
     LaunchedEffect(state.taskId, state.requestSequence, state.activeRequest, state.errorCode, fileToken) {
+        if (state.errorCode in closedImportSessions) {
+            selectedItem = null
+            processingOpen = false
+        }
         if (state.activeRequest == null && state.errorCode == "import_account_currency_required") {
             mappingStep = true
             selectedItem = null
@@ -145,12 +141,13 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     }
     val reviewItemsFlow = remember(state.plan?.planId, state.filter, repository) {
         val planId = state.plan?.planId
+        val filter = state.filter
         if (planId == null) flowOf(PagingData.empty())
         else Pager(
             config = PagingConfig(pageSize = 20, initialLoadSize = 20, prefetchDistance = 5,
                 enablePlaceholders = true, jumpThreshold = 20),
-            pagingSourceFactory = { CashImportItemsPagingSource(repository, planId, state.filter, onInternalFailure = task::failPageContract) {
-                task.markItemsLoaded(planId, state.filter)
+            pagingSourceFactory = { CashImportItemsPagingSource(repository, planId, filter, onFailure = task::pageFailed) {
+                task.markItemsLoaded(planId, filter)
             } },
         ).flow
     }
@@ -158,8 +155,6 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
 
     fun closeAccountForm() {
         accountForm = null
-        accountFormSource = null
-        accountCreateSourceRef = null
         accountDirty = false
     }
 
@@ -189,6 +184,13 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     }
     val currentAccounts = accountState.accounts.map { Account(it.id.toLong(), it.name, it.type, it.active, it.currencies) }
     LaunchedEffect(state.receipt?.receiptId) { if (state.receipt != null) onDone() }
+    LaunchedEffect(state.receipt?.receiptId, state.errorCode, connection.ready, state.busy) {
+        if (!state.busy && connection.ready && state.receipt != null && state.receipt?.pendingItemCount == null &&
+            state.errorCode == "read_snapshot_changed") {
+            kotlinx.coroutines.delay(5_000)
+            task.refresh()
+        }
+    }
     LaunchedEffect(state.plan?.planId) { selectedItem = null }
     LaunchedEffect(state.context?.files, state.busy, pendingFiles) {
         if (state.busy) return@LaunchedEffect
@@ -244,9 +246,9 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
         if (accountState.busy) return@LaunchedEffect
         val createdId = accountState.createdAccountId
         if (createdId != null) {
-            val sourceRef = accountCreateSourceRef
+            val sourceRef = accountForm?.sourceAccountRef
             account.consumeCreatedAccount()
-            if (accountForm == "new" && sourceRef != null && accountState.accounts.any { it.id == createdId }) {
+            if (sourceRef != null && accountState.accounts.any { it.id == createdId }) {
                 closeAccountForm()
                 selectAccount(sourceRef, createdId)
             }
@@ -255,57 +257,47 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     fun completeExit() {
         val action = exitNavigation
         exitNavigation = null
-        exitDialog = null
         action?.invoke()
     }
-    fun closeTask(undo: Boolean) {
-        if (undo && !currentConnection.canSubmit) return
-        val decision = importTaskExitAction(task.state.value, account.state.value)
-        if (decision == ImportTaskExitAction.BLOCK) { showBusyNotice(); return }
-        if (decision == ImportTaskExitAction.KEEP_RECOVERY) { completeExit(); return }
-        if (undo && decision != ImportTaskExitAction.ASK_ACCOUNTS) { exitDialog = decision.takeIf { it == ImportTaskExitAction.ACCOUNT_UNKNOWN }; return }
-        exitDialog = null; undoAfterClose = undo; closingTaskId = state.taskId
-        if (state.receipt != null) task.startNew() else task.cancel()
+    LaunchedEffect(state.taskId, state.busy, state.receipt, state.errorCode, closingTaskId) {
+        val closing = closingTaskId ?: return@LaunchedEffect
+        if (state.busy) return@LaunchedEffect
+        if (state.taskId != closing) {
+            closingTaskId = null
+            completeExit()
+        } else if (state.errorCode != null || state.receipt != null) {
+            // 取消与提交并发时先显示实际收据，不能将提交当作取消。
+            closingTaskId = null
+            exitNavigation = null
+        }
     }
-    LaunchedEffect(state.taskId, state.busy, accountState.busy, closingTaskId, undoStarted) {
-        val old = closingTaskId ?: return@LaunchedEffect
-        if (state.taskId != old && !state.busy) {
-            if (undoAfterClose && !undoStarted) {
-                if (!currentConnection.canSubmit) {
-                    closingTaskId = null; undoAfterClose = false; exitDialog = ImportTaskExitAction.ASK_ACCOUNTS
-                } else { undoStarted = true; account.undo(canSubmit = { currentConnection.canSubmit }) }
+    fun closeTask(action: () -> Unit) {
+        val current = task.state.value
+        val accounts = account.state.value
+        if (current.receipt == null && (cashImportLoadBlocked(auxiliaryFailed, accounts) || current.internalFailure != null || accounts.internalFailure != null)) {
+            action()
+            return
+        }
+        when (val decision = importTaskExitAction(current, accounts)) {
+            ImportTaskExitAction.BLOCK -> showBusyNotice()
+            ImportTaskExitAction.KEEP_RECOVERY -> action()
+            ImportTaskExitAction.FINISH, ImportTaskExitAction.CANCEL -> {
+                exitNavigation = action
+                closingTaskId = current.taskId
+                if (decision == ImportTaskExitAction.FINISH) task.startNew() else task.cancel()
             }
-            else if (!accountState.busy) {
-                closingTaskId = null; undoStarted = false
-                if (undoAfterClose && (accountState.undoFailures.isNotEmpty() || accountState.pendingKeys.isNotEmpty())) exitDialog = ImportTaskExitAction.ACCOUNT_UNKNOWN
-                else completeExit()
-            }
-        } else if (!state.busy && state.errorCode != null) { closingTaskId = null; undoStarted = false }
+        }
     }
     fun requestExit(action: () -> Unit) {
         if (task.state.value.activelyImporting) return
         if (account.state.value.busy || task.state.value.busy) { showBusyNotice(); return }
-        if (account.state.value.pendingKeys.isNotEmpty()) {
-            exitNavigation = action
-            completeExit()
-            return
-        }
-        if (cashImportLoadBlocked(auxiliaryFailed, account.state.value) || task.state.value.internalFailure != null || account.state.value.internalFailure != null) { action(); return }
-        if (accountDirty) { discardAction = { accountDirty = false; accountForm = null; exitNavigation = action
-            when (val decision = importTaskExitAction(task.state.value, account.state.value)) {
-                ImportTaskExitAction.BLOCK -> showBusyNotice()
-                ImportTaskExitAction.KEEP_RECOVERY -> completeExit()
-                ImportTaskExitAction.FINISH, ImportTaskExitAction.CANCEL -> closeTask(false)
-                else -> exitDialog = decision
+        if (accountDirty && account.state.value.pendingKeys.isEmpty()) {
+            discardAction = {
+                accountDirty = false
+                accountForm = null
+                closeTask(action)
             }
-        }; return }
-        exitNavigation = action
-        when (val decision = importTaskExitAction(task.state.value, account.state.value)) {
-            ImportTaskExitAction.BLOCK -> showBusyNotice()
-            ImportTaskExitAction.KEEP_RECOVERY -> completeExit()
-            ImportTaskExitAction.FINISH, ImportTaskExitAction.CANCEL -> closeTask(false)
-            else -> exitDialog = decision
-        }
+        } else closeTask(action)
     }
     val latestExit by rememberUpdatedState<(()->Unit)->Unit> { requestExit(it) }
     DisposableEffect(registerExit) { registerExit { latestExit(it) }; onDispose { registerExit(null) } }
@@ -332,14 +324,14 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
         type = FileKitType.File(listOf("csv", "xls", "xlsx", "pdf")), mode = FileKitMode.Multiple(maxItems = 20),
         onError = { notice = ImportTaskNotice("picker", "copy_cb28b5a6f2"); replacementPassword = null; replacing = null; retryingLocal = null }, onResult = { result -> receive(result?.map(fileSource)) }) else null
     fun pick(ref: String?, password: String? = null) { replacing = ref; replacementPassword = password; if (notice?.source == "picker") notice = null; if (demoStatement != null) receive(listOf(demoStatement)) else picker?.launch() }
-    val result = state.receipt != null || state.hasSubmission
+    val result = state.receipt != null || state.receiptToFetch != null || state.hasSubmission
     val busy = state.busy || accountState.busy || closingTaskId != null || connection.checking
     LaunchedEffect(busy) { if (!busy && notice?.source == "busy") notice = null }
     val hasProcessing = state.phase == ImportTaskPhase.REVIEW && (state.plan?.summary?.get("duplicate") ?: 0L) +
         (state.plan?.summary?.get("skip") ?: 0L) + (state.plan?.summary?.get("relations_failed") ?: 0L) > 0L
     val title = localizedText("cash_import_title")
     val canDismissLayer = selectedItem == null && !processingOpen && accountForm == null &&
-        discardAction == null && exitDialog == null
+        discardAction == null
     PlatformModalEscapeHandler(enabled = isWebPlatform && canDismissLayer, onEscape = { requestExit(onBack) })
     val importContent: @Composable () -> Unit = {
       Surface(Modifier.fillMaxSize().testTag("cash.import.dialog").semantics { paneTitle = title },
@@ -369,8 +361,14 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                 if (state.needsNewLedgerPreview) auxiliaryAttempt++
                 task.continueSubmission { canContinueWrite }
             },
-            onReturn = { requestExit(onBack) },
+            onRefresh = task::refresh, onReturn = { requestExit(onBack) },
             onReviewPending = { filters -> requestExit { onReviewPending(filters) } }, enabled = !busy) }
+        else if (state.errorCode in closedImportSessions) {
+            StateMessage(cashImportTaskErrorText(requireNotNull(state.errorCode)), isError = true,
+                modifier = Modifier.testTag("cash.import.ended")) {
+                TextButton(onClick = { requestExit(onBack) }, enabled = !busy) { Text(localizedText("copy_6c14bd7f6f")) }
+            }
+        }
         else if (cashImportLoadBlocked(auxiliaryFailed, accountState) || state.internalFailure != null || accountState.internalFailure != null) {
             val code = if (state.internalFailure == null) cashImportLoadMessageCode(auxiliaryFailure, accountState) else null
             val retryable = state.internalFailure == null && accountState.internalFailure == null &&
@@ -418,14 +416,15 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                         hiddenClientFileRefs = hiddenClientFileRefs + ref
                     }, { pick(it) },
                     onRetry = { file, password ->
-                        val source = files[file.clientFileRef]
+                        val source = file.retrySource(files, state.localFileFailures.firstOrNull { it.clientFileRef == file.clientFileRef })
                         if (source == null) pick(file.fileRef, password.takeIf(String::isNotEmpty))
                         else {
                             pendingFiles = pendingFiles + (file.clientFileRef to CashImportPendingFile(file.clientFileRef, source.name, state.context?.revision))
                             task.upload(listOf(ImportUpload(file.clientFileRef, source, password.takeIf(String::isNotEmpty))), file.fileRef)
                         }
-                    }, onRetryLocal = { ref ->
-                        val source = files[ref]
+                    }, onRetryLocal = { failure ->
+                        val ref = failure.clientFileRef
+                        val source = files[ref].takeUnless { failure.needsNewFile }
                         if (source == null) { retryingLocal = ref; pick(null) }
                         else {
                             pendingFiles = pendingFiles + (ref to CashImportPendingFile(ref, source.name, state.context?.revision))
@@ -453,9 +452,7 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                             notice = ImportTaskNotice("account", "cash_import_account_save_incomplete")
                             return@CashImportPreparation
                         }
-                        accountForm = "new"
-                        accountFormSource = source
-                        accountCreateSourceRef = source.sourceAccountRef
+                        accountForm = source
                     }, mappingStep = mappingStep,
                     showAccountFeedback = accountForm == null, previewTooLarge = previewTooLarge,
                     modifier = Modifier.fillMaxSize())
@@ -477,7 +474,10 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                 }
                 Spacer(Modifier.weight(1f))
                 val hasImportFiles = pendingFiles.isNotEmpty() || files.isNotEmpty() || !state.context?.files.isNullOrEmpty()
-                if (state.phase == ImportTaskPhase.PREPARE && !mappingStep && hasImportFiles) {
+                if (state.phase == ImportTaskPhase.PREPARE && !mappingStep && state.needsContextRefresh) {
+                    Button(onClick = task::refresh, enabled = connection.ready && !busy,
+                        modifier = Modifier.testTag("cash.import.refresh-files")) { Text(localizedText("copy_e2d53a6d3a")) }
+                } else if (state.phase == ImportTaskPhase.PREPARE && !mappingStep && hasImportFiles) {
                   val blockedReason = fileStepNotice?.let { localizedText(it) }
                   Button(onClick = {
                     if (blockedReason == null) mappingStep = true
@@ -569,15 +569,13 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
             if (task.state.value.previewDirty) task.preview()
         },
         onRetry = { task.loadDetail(item.itemId) }, onClose = { selectedItem = null })
-    accountForm?.let { id ->
-        val current = accountState.currentAccounts[id]
-        val pendingCreation = accountState.pendingCreation.takeIf { id == "new" }
-        CashImportAccountForm(current, id != "new" && current == null, state.busy || accountState.busy, sizeClass, canWrite, accountState.errorCode,
+    accountForm?.let { source ->
+        val pendingCreation = accountState.pendingCreation
+        CashImportAccountForm(false, state.busy || accountState.busy, sizeClass, canWrite, accountState.errorCode,
             snackbar = snackbar, retrySave = pendingCreation != null,
-            initialName = pendingCreation?.name ?: accountFormSource?.displayName.orEmpty(),
-            webPopup = true,
-            initialType = pendingCreation?.type ?: cashImportAccountTypeForName(accountFormSource?.displayName.orEmpty()),
-            initialCurrencies = pendingCreation?.currencies ?: accountFormSource?.currencies.orEmpty(),
+            initialName = pendingCreation?.name ?: source.displayName,
+            initialType = pendingCreation?.type ?: cashImportAccountTypeForName(source.displayName),
+            initialCurrencies = pendingCreation?.currencies ?: source.currencies,
             onDirty = { accountDirty = it }, onClose = {
                 if (account.state.value.busy || task.state.value.busy) showBusyNotice()
                 else if (account.state.value.pendingKeys.isNotEmpty()) { closeAccountForm(); account.resolvePending() }
@@ -586,46 +584,13 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                     else if (account.state.value.pendingKeys.isNotEmpty()) { closeAccountForm(); account.resolvePending() }
                     else { closeAccountForm(); account.refreshAccounts() }
                 } else { closeAccountForm(); account.refreshAccounts() }
-            }, onSave = save@{ name, type, codes, active ->
-                if (!currentConnection.canSubmit) return@save
-                if (id == "new") {
-                    account.create(name, type, codes, accountCreateSourceRef)
-                }
-                else if (current != null) account.update(current, StructuredObject(buildMap {
-                    if (name != current.name) put("name", StructuredText(name))
-                    if (codes != current.currencies) put("currencies", StructuredArray(codes.map(::StructuredText)))
-                    if (active != current.active) put("active", StructuredBoolean(active))
-                }))
+            }, onSave = { name, type, codes ->
+                if (currentConnection.canSubmit) account.create(name, type, codes, source.sourceAccountRef)
             })
     }
     if (discardAction != null) FinanceAlertDialog(onDismissRequest = { discardAction = null }, title = { Text(localizedText("cash_import_discard_edit")) },
-        confirmButton = { TextButton(onClick = { val action = discardAction; discardAction = null; action?.invoke() }) { Text(localizedText("cash_import_discard")) } },
+        confirmButton = { TextButton(onClick = { val action = discardAction; discardAction = null; action?.invoke() }) { Text(localizedText("ledger_record_discard_confirm")) } },
         dismissButton = { TextButton(onClick = { discardAction = null }) { Text(localizedText("cash_import_continue_edit")) } })
-    if (exitDialog == ImportTaskExitAction.ACCOUNT_UNKNOWN) {
-        FinanceAlertDialog(onDismissRequest = { exitDialog = null },
-            title = { Text(localizedText("cash_import_undo_failed")) },
-            confirmButton = { TextButton(onClick = ::completeExit) { Text(localizedText("cash_import_back_ledger")) } })
-    } else if (exitDialog == ImportTaskExitAction.ASK_ACCOUNTS) {
-        FinanceAlertDialog(onDismissRequest = { exitDialog = null }, title = { Text(localizedText("cash_import_account_exit")) },
-            text = { Column(Modifier.selectableGroup()) {
-                SessionConnectionNotice()
-                Text(localizedText("cash_import_account_exit_body"))
-                val choices = listOf("cash_import_undo_exit", "cash_import_keep_exit")
-                choices.forEach { choice ->
-                    val choiceEnabled = !busy && (choice != "cash_import_undo_exit" || connection.canSubmit)
-                    Row(Modifier.fillMaxWidth().selectable(selected = exitChoice == choice, enabled = choiceEnabled,
-                    role = Role.RadioButton, onClick = { exitChoice = choice }), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = exitChoice == choice, onClick = null, enabled = choiceEnabled)
-                    Text(localizedText(choice))
-                } }
-            } }, confirmButton = { TextButton(onClick = {
-                when (exitChoice) {
-                    "cash_import_undo_exit" -> closeTask(true)
-                    "cash_import_keep_exit" -> if (state.context == null && state.receipt == null && !state.hasSubmission) completeExit() else closeTask(false)
-                }
-            }, enabled = !busy && exitChoice != null && (exitChoice != "cash_import_undo_exit" || connection.canSubmit)) { Text(localizedText(exitChoice ?: "copy_fadf24dbc5")) }
-            }, dismissButton = { TextButton(onClick = { exitDialog = null }) { Text(localizedText("cash_import_continue_edit")) } })
-    }
 
 }
 
@@ -648,7 +613,7 @@ private fun CashImportWaiting(state: ImportTaskUiState) {
 
 @Composable
 private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSizeClass, canWrite: Boolean,
-    onContinue: () -> Unit, onReturn: () -> Unit,
+    onContinue: () -> Unit, onRefresh: () -> Unit, onReturn: () -> Unit,
     onReviewPending: (CashFilters) -> Unit, enabled: Boolean) {
     val connection = LocalSessionConnection.current
     val receipt = state.receipt
@@ -659,8 +624,7 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
             Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
                 val heading = when {
                     failed -> "cash_import_error"
-                    receipt != null && (receipt.pendingItemCount ?: 0) > 0 -> "cash_import_complete_attention"
-                    receipt != null -> "cash_import_complete"
+                    state.receiptToFetch != null || receipt != null -> "cash_import_complete"
                     else -> "cash_import_unknown"
                 }
                 Text(localizedText(heading), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -698,6 +662,21 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
                 } else {
                     state.errorCode?.let { Text(cashImportTaskErrorText(it), color = MaterialTheme.colorScheme.error) }
                 }
+                if (receipt != null && state.errorCode == "import_recovery_unavailable") {
+                    Text(localizedText("cash_import_exit_failed"), color = MaterialTheme.colorScheme.error)
+                } else if (!state.busy && !failed && (state.receiptToFetch != null || state.receiptSaveFailed ||
+                        receipt != null && receipt.pendingItemCount == null)) {
+                    when {
+                        state.receiptSaveFailed -> Text(localizedText("cash_import_receipt_save_failed"), color = MaterialTheme.colorScheme.error)
+                        state.errorCode == "read_snapshot_changed" -> Text(localizedText("cash_import_pending_read_wait"))
+                        receipt != null -> Text(localizedText("cash_import_pending_read_failed"), color = MaterialTheme.colorScheme.error)
+                    }
+                    if (state.internalFailure == null) {
+                        TextButton(onClick = onRefresh, enabled = enabled, modifier = Modifier.testTag("cash.import.result.retry")) {
+                            Text(localizedText("copy_e2d53a6d3a"))
+                        }
+                    }
+                }
                 state.errorDiagnostic?.let { CashImportDiagnostic(it) }
             }
         }
@@ -714,7 +693,7 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
                     Text(localizedText(if (state.needsNewLedgerPreview) "cash_import_restart_review" else "cash_import_confirm_all"))
                 }
             } else if (receipt != null) {
-                val canReview = !failed && (receipt.pendingItemCount ?: 0) > 0
+                val canReview = !failed && receipt.pendingItemCount?.let { it > 0 } == true
                 val canOpen = enabled
                 val ledgerLabel = localizedText(if (!failed) "cash_import_view_ledger" else "cash_import_back_ledger")
                 PlatformControlAccessibility("cash.import.return", ControlAccessibilityState.Button(canOpen))

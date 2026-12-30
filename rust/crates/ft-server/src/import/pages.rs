@@ -301,8 +301,14 @@ pub(crate) async fn online_plan_processing(
     for &i in &indices[range.start..range.end] {
         let (row_ref, file_ref) = refs(&entry, &input.session_id, i);
         let (action, code, message) = skip_reason(entry.plan.outcomes[i]).ok_or_else(changed)?;
+        let (position_kind, row_number) = entry
+            .source_position(&entry.data.scan.lines[i])
+            .map(|(kind, number)| (kind.to_owned(), number as i32))
+            .unzip();
         items.push(OnlineSkippedRow {
             row_ref,
+            position_kind,
+            row_number,
             file_ref,
             planned_action: action.into(),
             code: code.into(),
@@ -536,13 +542,11 @@ pub(super) fn issues(entry: &Entry, planned: &super::PlannedRow) -> Vec<String> 
     if assigned.parts.iter().any(|part| part.amount.is_none()) {
         issues.push("allocation_amount_missing".into());
     }
-    if assigned.draft && issues.is_empty() {
-        let code = if matches!(entry.plan.outcomes[planned.index], Outcome::Deferred) {
-            "posting_incomplete"
-        } else {
-            "allocation_amount_mismatch"
-        };
-        issues.push(code.into());
+    if assigned.amount_mismatch {
+        issues.push("allocation_amount_mismatch".into());
+    }
+    if matches!(entry.plan.outcomes[planned.index], Outcome::Deferred) {
+        issues.push("posting_incomplete".into());
     }
     issues
 }

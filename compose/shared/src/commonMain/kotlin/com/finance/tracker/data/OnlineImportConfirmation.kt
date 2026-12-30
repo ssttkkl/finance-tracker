@@ -43,30 +43,25 @@ internal suspend fun FinanceApiClient.onlineImportResults(
     )
 }
 
-internal data class OnlineImportResultView(val receipt: ImportReceipt, val pendingFilters: CashFilters)
-
-private fun OnlineImportReceiptDto.pendingFilters() =
-    CashFilters(importReceiptId = receiptId, confirmationStatus = "pending", hideZeroAmount = false)
-
-internal suspend fun FinanceApiClient.openOnlineImportResult(saved: OnlineImportReceiptDto): OnlineImportResultView {
-    val filters = saved.pendingFilters()
-    val page = onlineCashPage(CashPageRequestDto(filters.toDto(), getLocalTimeZoneId(), 1, startIndex = 0))
-    val version = saved.ledgerSeq.toLongOrNull() ?: throw ApiFailure("protocol_error", 200)
-    if (page.projectionVersion < version) throw ApiFailure("read_snapshot_changed", 409)
-    val receipt = ImportReceipt(
-        receiptId = saved.receiptId, planId = saved.planId, operationKind = saved.operationKind,
-        committed = saved.committed, createdAt = saved.createdAt, status = saved.status,
+internal fun OnlineImportReceiptDto.savedImportReceipt(): ImportReceipt =
+    ImportReceipt(
+        receiptId = receiptId, planId = planId, operationKind = operationKind,
+        committed = committed, createdAt = createdAt, status = status,
         summary = mapOf(
-            "created_posted" to saved.postedCount.toLong(), "saved_draft" to saved.draftCount.toLong(),
-            "updated_posted" to saved.updatedCount.toLong(), "deferred_update" to saved.deferredCount.toLong(),
-            "duplicate" to saved.duplicateCount.toLong(), "skipped" to saved.skippedCount.toLong(),
+            "created_posted" to postedCount.toLong(), "saved_draft" to draftCount.toLong(),
+            "updated_posted" to updatedCount.toLong(), "deferred_update" to deferredCount.toLong(),
+            "duplicate" to duplicateCount.toLong(), "skipped" to skippedCount.toLong(),
         ),
-        needsAttentionCount = null, pendingItemCount = page.pendingItemCount,
-        pendingRelationCount = checkNotNull(page.pendingRelationCount),
-        projectionVersion = page.projectionVersion, retainedTransactionId = null,
+        needsAttentionCount = null, pendingItemCount = null, projectionVersion = null, retainedTransactionId = null,
         accountId = null, accountRevision = null, account = null,
-        commitOutcome = saved.commitOutcome.let { ImportCommitOutcome(it.hasNewFailures, it.hasBusinessWrites, it.reasonCodes) },
-        ledgerSeq = saved.ledgerSeq, importSessionId = saved.sessionId, importSessionRevision = saved.sessionRevision,
+        commitOutcome = commitOutcome.let { ImportCommitOutcome(it.hasNewFailures, it.hasBusinessWrites, it.reasonCodes) },
+        ledgerSeq = ledgerSeq, importSessionId = sessionId, importSessionRevision = sessionRevision,
     )
-    return OnlineImportResultView(receipt, filters)
+
+internal suspend fun FinanceApiClient.openOnlineImportResult(receipt: ImportReceipt): ImportReceipt {
+    val version = receipt.ledgerSeq?.toLongOrNull() ?: throw ApiFailure("protocol_error", 200)
+    val page = onlineCashPage(CashPageRequestDto(receipt.pendingCashFilters().toDto(), getLocalTimeZoneId(), 1, startIndex = 0))
+    if (page.projectionVersion < version) throw ApiFailure("read_snapshot_changed", 409)
+    return receipt.copy(pendingItemCount = page.pendingItemCount, pendingRelationCount = checkNotNull(page.pendingRelationCount),
+        projectionVersion = page.projectionVersion)
 }

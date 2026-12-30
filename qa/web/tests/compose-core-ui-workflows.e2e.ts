@@ -869,9 +869,14 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   }
   const legacy: string[] = [];
   const writes: string[] = [];
+  let expectedPageDisconnect = false;
   const errors: string[] = [];
   page.on("console", msg => {
     if (msg.type() !== "error" || msg.text().startsWith("Accessing `memory` via `wasmExports` is deprecated.")) return;
+    if (expectedPageDisconnect && msg.location().url.endsWith("/cash-ledger/page") && msg.text().includes("net::ERR_FAILED")) {
+      expectedPageDisconnect = false;
+      return;
+    }
     if (msg.location().url.endsWith("/cash-import/plans/confirm") && msg.text().includes("net::ERR_CONNECTION_RESET")) return;
     if (!msg.text().includes("status of 409") || !msg.location().url.endsWith("/cash-import/plans/confirm"))
       errors.push(msg.text().slice(0, 100));
@@ -912,25 +917,21 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   expect((await upload).ok()).toBe(true);
   await click(page, "cash.import.to-accounts");
   await expect(byId(page,"cash.import.review")).toBeVisible();
-  await page.waitForTimeout(450);
-  const reviewBounds = await stableComposeBounds(page, byId(page, "cash.import.review"));
   const groups = page.locator('[id^="cash.import.account-group-"]:visible');
   await expect(groups).toHaveCount(2);
-  const pickers = await Promise.all([0, 1].map(index =>
-    stableComposeBounds(page, groups.nth(index).locator('[id^="cash.import.account-"]:visible').last())));
   for (const [index, name] of ["余额", "花呗"].entries()) {
-    const picker = pickers[index];
-    await page.mouse.click(picker.x + picker.width / 2, picker.y + picker.height / 2);
+    const picker = groups.nth(index).locator('[id^="cash.import.account-"]:visible').last();
+    await clickStableComposeTarget(page, picker);
     const menu = byId(page, "choice-overlay-menu");
-    await page.waitForTimeout(450);
     await clickStableComposeTarget(page, menu.getByRole("button", { name, exact: true }).last());
-    await page.waitForTimeout(450);
+    await expect(menu).toHaveCount(0);
+    await expect(picker).toContainText(name);
   }
   await page.screenshot({ path: info.outputPath("accounts.png") });
   const planned = page.waitForResponse(r => r.url().endsWith("/cash-import/plans"));
   const items = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/items") &&
     r.request().postDataJSON().confirmation_status === "pending");
-  await page.mouse.click(reviewBounds.x + reviewBounds.width / 2, reviewBounds.y + reviewBounds.height / 2);
+  await click(page, "cash.import.review");
   expect((await planned).request().postDataJSON().account_selections).toHaveLength(2);
   expect(await (await planned).json()).toMatchObject({ posted_count: 1, draft_count: 1 });
   const preview = (await (await items).json()).items;
@@ -956,6 +957,17 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
     releaseCatalog();
   }
   await expect(byId(page, "cash.import.confirm")).toBeEnabled();
+  const reviewRow = page.locator('[id^="ledger.record-import-"]:visible').first();
+  await expect(reviewRow).toContainText("请补充各账户金额");
+  await expect(page.getByText("补齐信息", {exact: true})).toHaveCount(0);
+  await clickStableComposeTarget(page, reviewRow);
+  await expect(byId(page, "cash.import.status")).toContainText("请补充各账户金额");
+  await expect(byId(page, "cash.import.amount")).toContainText("-100 CNY");
+  await expect(byId(page, "cash.import.components")).toContainText(/余额.*待补金额.*花呗.*待补金额/);
+  await expect(byId(page, "cash.draft.editor")).toHaveCount(0);
+  await page.waitForTimeout(450);
+  await page.screenshot({path:info.outputPath("review-detail.png")});
+  await click(page, "ledger.record-panel.close");
   const [balance] = accounts;
   const renamed = await page.request.patch(`${baseURL}/api/v1/accounts/by-id/${balance.account_id}?workspace_id=${workspace}`, {
     headers: { ...headers, "X-FT-Workspace-ID": workspace, "Idempotency-Key": crypto.randomUUID() },
@@ -1024,10 +1036,32 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   await page.waitForTimeout(650);
   await page.screenshot({ path: info.outputPath("confirmed.png") });
   // 重新打开结果时只读取同一张收据，不能再次提交。
+  const fetches: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/cash-import/plans/confirm") || path.endsWith("/cash-import/receipt") ||
+        (path.endsWith("/cash-ledger/page") && request.postDataJSON().filters.import_receipt_id === receipt.receipt_id)) {
+      fetches.push(path.split("/").pop()!);
+    }
+  });
+  let failPending = true;
+  await page.route("**/api/v1/cash-ledger/page", async route => {
+    if (failPending && route.request().postDataJSON().filters.import_receipt_id === receipt.receipt_id) {
+      failPending = false;
+      expectedPageDisconnect = true;
+      await route.abort();
+    } else await route.continue();
+  });
   const restored = page.waitForResponse(r => r.url().endsWith("/cash-import/receipt"), { timeout: 12000 });
   await page.reload();
   expect((await (await restored).json()).receipt_id).toBe(receipt.receipt_id);
+  await expect(byId(page, "cash.import.result")).toContainText("导入结果已保存，未能读取本次待处理的收支");
+  await expect(byId(page, "cash.import.resolve")).toHaveCount(0);
+  await page.screenshot({path:info.outputPath("receipt-retry.png")});
+  await click(page, "cash.import.result.retry");
   await expect(byId(page,"cash.import.review-pending")).toBeVisible();
+  expect(fetches).toEqual(["receipt", "page", "page"]);
+  await page.unroute("**/api/v1/cash-ledger/page");
   await page.screenshot({path:info.outputPath("receipt.png")});
   const pending = page.waitForResponse(r => r.url().endsWith("/cash-ledger/page") &&
       r.request().postDataJSON().filters.import_receipt_id === receipt.receipt_id);
@@ -1052,24 +1086,53 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   const current = page.waitForResponse(r => r.url().endsWith("/cash-ledger/record"));
   await clickStableComposeTarget(page, draft);
   expect((await current).ok()).toBe(true);
-  await expect(byId(page, "cash.current.pending-draft")).toBeVisible();
+  await expect(byId(page, "cash.current.pending-draft")).toContainText("请补充各账户金额");
+  await expect(page.getByText("补充信息", {exact: true})).toHaveCount(0);
   await page.waitForTimeout(450);
-  await clickStableComposeTarget(page, page.getByText("补充信息", {exact: true}).last());
   await expect(byId(page, "cash.draft.editor")).toBeVisible();
   await page.waitForTimeout(500);
+  const revealDraftControl = async (id: string, direction: 1 | -1 = 1) => {
+    const panel = await stableComposeBounds(page, byId(page, "cash.current.detail"));
+    await page.mouse.move(panel.x + panel.width / 2, panel.y + panel.height / 2);
+    await expect.poll(async () => {
+      const target = await byId(page, id).boundingBox({ timeout: 500 }).catch(() => null);
+      if (target && target.y > panel.y + 8 && target.y + target.height <= panel.y + panel.height - 8) return true;
+      await page.mouse.wheel(0, target ? target.y - panel.y - panel.height / 2 : direction * 340);
+      return false;
+    }, { intervals: [400], message: id }).toBe(true);
+  };
   const amounts = page.locator('[id^="cash.draft.allocation-"][id$="-amount"]');
   await expect(amounts).toHaveCount(2);
-  await page.mouse.move(1200, 780);
-  await page.mouse.wheel(0, 925);
-  await page.waitForTimeout(650);
+  await revealDraftControl("cash.draft.allocation-1-amount");
   await page.screenshot({ path: info.outputPath("editing.png") });
-  for (const [index, value] of ["-40", "-60"].entries()) {
-    const id = await amounts.nth(index).getAttribute("id");
-    await typeIntoComposeInput(page, `[id="${id}"]`, value);
-  }
-  await page.mouse.move(1200, 780);
-  await page.mouse.wheel(0, 370);
-  await page.waitForTimeout(550);
+  const secondAmount = "cash.draft.allocation-1-amount";
+  await typeIntoComposeInput(page, `[id="${secondAmount}"]`, "-0.1234567890123456789", {replace:true});
+  await revealDraftControl("cash.draft.save");
+  await click(page, "cash.draft.save");
+  await expect(byId(page, secondAmount)).toHaveAccessibleName(/金额整数最多 20 位，小数最多 18 位/);
+  const focusedAmount = () => page.evaluate(() => {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    return active instanceof HTMLInputElement && active.classList.contains("compose-backing-field") ? active.value : null;
+  });
+  await expect.poll(focusedAmount).toBe("-0.1234567890123456789");
+  await page.screenshot({ path: info.outputPath("split-limit.png") });
+  const firstAmount = "cash.draft.allocation-0-amount";
+  await revealDraftControl(firstAmount, -1);
+  await typeIntoComposeInput(page, `[id="${firstAmount}"]`, "-", { replace: true });
+  await revealDraftControl("cash.draft.save");
+  await click(page, "cash.draft.save");
+  await expect.poll(focusedAmount).toBe("-");
+  // 两行都填错时，改正首行的过程中不能将后续数字写进另一个账户。
+  await page.keyboard.press("End");
+  await page.keyboard.insertText("4");
+  await expect(byId(page, firstAmount)).toHaveAccessibleName("金额");
+  await page.keyboard.insertText("0");
+  await expect.poll(focusedAmount, { timeout: 3000 }).toBe("-40");
+  await revealDraftControl(secondAmount);
+  await typeIntoComposeInput(page, `[id="${secondAmount}"]`, "-60", { replace: true });
+  await expect(page.locator('[id="cash.current.pending-draft"]')).toContainText("修改尚未保存");
+  await revealDraftControl("cash.draft.save");
   await page.screenshot({ path: info.outputPath("filled.png") });
   const saveDraft = page.waitForResponse(r => r.url().endsWith("/commit"), {timeout: 10000});
   await click(page, "cash.draft.save");
@@ -1077,18 +1140,14 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   await page.waitForTimeout(900);
   await page.screenshot({ path: info.outputPath("saved-draft.png") });
   await expect(byId(page, "cash.current.pending-draft")).toContainText("待确认", {timeout:2500});
-  await expect(byId(page, "cash.current.pending-draft")).not.toContainText("尚未补齐");
+  await expect(byId(page, "cash.current.pending-draft")).not.toContainText("请补充");
   await expect(draft).toBeVisible();
-  await clickStableComposeTarget(page, page.getByText("补充信息", {exact: true}).last());
   await expect(byId(page, "cash.draft.editor")).toBeVisible();
   await page.waitForTimeout(500);
-  await page.mouse.move(1200, 780);
-  await page.mouse.wheel(0, 925);
-  await page.waitForTimeout(650);
+  await revealDraftControl("cash.draft.allocation-1-amount");
   await typeIntoComposeInput(page, '[id="cash.draft.allocation-1-amount"]', "", {replace: true});
-  await page.mouse.move(1200, 780);
-  await page.mouse.wheel(0, 370);
-  await page.waitForTimeout(550);
+  await expect(page.locator('[id="cash.current.pending-draft"]')).toContainText("请补充各账户金额");
+  await revealDraftControl("cash.draft.save");
   const extra = page.waitForResponse(r => r.url().includes("/items/") && r.url().includes("cash-mutations"));
   await click(page, "cash.draft.save");
   expect((await extra).ok()).toBe(true);
@@ -1100,16 +1159,11 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   const restore = page.waitForResponse(r => r.url().endsWith("/commit"), {timeout: 10000});
   await click(page, "cash.maintenance.confirm");
   expect((await (await restore).json()).summary.saved_draft).toBe(1);
-  await expect(byId(page, "cash.current.pending-draft")).toContainText("尚未补齐各账户金额");
-  await clickStableComposeTarget(page, page.getByText("补充信息", {exact: true}).last());
+  await expect(byId(page, "cash.current.pending-draft")).toContainText("请补充各账户金额");
   await page.waitForTimeout(550);
-  await page.mouse.move(1200, 780);
-  await page.mouse.wheel(0, 925);
-  await page.waitForTimeout(650);
+  await revealDraftControl("cash.draft.allocation-1-amount");
   await typeIntoComposeInput(page, '[id="cash.draft.allocation-1-amount"]', "-60");
-  await page.mouse.move(1200, 780);
-  await page.mouse.wheel(0, 370);
-  await page.waitForTimeout(550);
+  await revealDraftControl("cash.draft.finalize");
   const finalized = page.waitForResponse(r => r.url().endsWith("/commit"), {timeout: 10000});
   await click(page, "cash.draft.finalize");
   expect((await (await finalized).json()).summary.finalized_draft).toBe(1);

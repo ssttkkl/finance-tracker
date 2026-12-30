@@ -18,7 +18,7 @@ internal class OnlineImportPreparation(
         var revision = 0L
         var lastView: OnlineImportContextDto? = null
         val displayed = mutableMapOf<String, ImportProjectedItem>()
-        var names = emptyMap<String, String>()
+        var namesByFileRef = emptyMap<String, String>()
         var planId: String? = null
         var summary: ImportPlan? = null
     }
@@ -65,7 +65,8 @@ internal class OnlineImportPreparation(
         if (active !== task || view.sessionId != task.id) reject("session_changed")
         if (upload != null) {
             val name = upload.file.name.substringAfterLast('/').substringAfterLast('\\')
-            task.names = task.names + (upload.clientFileRef to name)
+            val saved = view.files.single { it.clientFileRef == upload.clientFileRef }
+            task.namesByFileRef = task.namesByFileRef + (saved.fileRef to name)
         }
         if (view.sessionRevision >= task.revision) {
             task.revision = view.sessionRevision
@@ -77,8 +78,8 @@ internal class OnlineImportPreparation(
             task.lastView = view
         }
         val latest = task.lastView ?: reject("session_changed")
-        task.names = task.names.filterKeys { key -> latest.files.any { it.clientFileRef == key } }
-        latest.toOnlineImportContext(task.names)
+        task.namesByFileRef = task.namesByFileRef.filterKeys { key -> latest.files.any { it.fileRef == key } }
+        latest.toOnlineImportContext(task.namesByFileRef)
     }
 
     override suspend fun createSession(): ImportContext {
@@ -113,7 +114,7 @@ internal class OnlineImportPreparation(
         suspend fun result(interruption: ImportUploadInterruption? = null) = mutex.withLock {
             if (active !== task) reject("session_changed")
             val latest = task.lastView ?: reject("session_changed")
-            ImportUploadBatch(latest.toOnlineImportContext(task.names), failures.toList(), interruption)
+            ImportUploadBatch(latest.toOnlineImportContext(task.namesByFileRef), failures.toList(), interruption)
         }
         for ((index, file) in inputs.withIndex()) {
             val input = CashImportUploadInput(file.clientFileRef, localImportFileSource(file.file), file.password, file.sourceHint, file.selectionOrder)
@@ -127,7 +128,7 @@ internal class OnlineImportPreparation(
                     failures += ImportLocalFileFailure(file.clientFileRef, failure.code)
                     continue
                 }
-                if (failure.status == 401 || failure.category == FailureCategory.UNKNOWN) throw failure
+                if (failure.status == 401 || failure.code == "internal_error" || failure.category == FailureCategory.UNKNOWN) throw failure
                 return result(ImportUploadInterruption(failure.code, failure.status,
                     failure.receiptId, inputs.drop(index).map { it.clientFileRef }, failure.diagnostic))
             }
@@ -165,18 +166,17 @@ internal class OnlineImportPreparation(
         task.revision = plan.sessionRevision
         task.lastView = null
         if (task.planId != plan.planId) task.displayed.clear()
-        task.displayed.putAll(plan.items.associateBy { it.itemId })
         task.planId = plan.planId
-        task.summary = plan.copy(items = emptyList(), monthlySummaries = emptyMap())
+        task.summary = plan.copy(monthlySummaries = emptyMap())
         plan
     }
 
     override suspend fun preview(sessionId: String, revision: Long, previousPlanId: String?, choices: ImportChoiceSet): ImportPlan {
         val (task, view) = read(sessionId)
-        val names = mutex.withLock { task.names }
+        val namesByFileRef = mutex.withLock { task.namesByFileRef }
         val result = online(true) {
             if (view.sessionRevision != revision || view.lastPlanId != previousPlanId) reject()
-            previewOnlineImport(view, choices, timezone(), names, replaceEntryChoices = true, replaceRowChoices = true)
+            previewOnlineImport(view, choices, timezone(), namesByFileRef, replaceEntryChoices = true, replaceRowChoices = true)
         }
         return remember(task, result)
     }
@@ -190,11 +190,11 @@ internal class OnlineImportPreparation(
 
     override suspend fun plan(planId: String): ImportPlan {
         val task = owner(planId)
-        val names = mutex.withLock { task.names }
+        val namesByFileRef = mutex.withLock { task.namesByFileRef }
         return remember(task, online {
             val view = readOnlineImport(task.id)
             if (view.lastPlanId != planId) reject()
-            openOnlineImportPlan(view, timezone(), names)
+            openOnlineImportPlan(view, timezone(), namesByFileRef)
         })
     }
 

@@ -247,6 +247,20 @@ class OnlineCashLedgerTest {
         val detail = prefix + """{"row_ref":"r","file_ref":"f","planned_action":"skip","code":"conflict","message":"订单不一致"}]}"""
         suspend fun processing(json:String) = CashLedgerCalls { ClientHttpResponse(200,json) }.onlinePlanProcessing("t","w",skipped)
         assertEquals("skip",processing(detail).items.single().plannedAction)
+        fun position(kind: String?, number: Int?): String {
+            val value = kind?.let { "\"$it\"" }
+            return detail.replace("\"message\"", "\"position_kind\":$value,\"row_number\":$number,\"message\"")
+        }
+        for (kind in listOf("csv_record", "worksheet_row")) {
+            val row = processing(position(kind, 5)).items.single()
+            assertEquals(kind, row.positionKind)
+            assertEquals(5, row.rowNumber)
+        }
+        assertEquals(processing(detail), processing(position(null, null)))
+        for (bad in listOf(position(null, 3), position("csv_record", null),
+            position("worksheet_row", 0), position("csv_record", -1), position("batch_index", 2))) {
+            assertFailsWith<ClientOperationFailure> { processing(bad) }
+        }
         assertFailsWith<ClientOperationFailure> { processing(detail.replace("skip","create_posted")) }
         Unit
     }

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { composeTargetBounds, clickStableComposeTarget, stableComposeBounds } from "./compose-fixtures";
+import { clickStableComposeTarget, stableComposeBounds, typeIntoComposeInput } from "./compose-fixtures";
 
 test("共享 Worker 支持取消并重建，不提供本地现金导入", async ({ page }) => {
   await page.goto("/");
@@ -51,12 +51,12 @@ const feedbackCsv = [
 
 async function prepareWorkspace(page: Page) {
   const authentication = await page.request.post(`/api/v1/auth/register`, {
-    data: { email: `account-compensation-${crypto.randomUUID()}@example.invalid`, password: "Synthetic account password" },
+    data: { email: `account-import-${crypto.randomUUID()}@example.invalid`, password: "Synthetic account password" },
   });
   expect(authentication.ok()).toBe(true);
   const { token } = await authentication.json();
   const headers = { Authorization: `Bearer ${token}` };
-  const createdWorkspace = await page.request.post(`/api/v1/auth/workspaces`, { headers, data: { name: "账户撤销验证" } });
+  const createdWorkspace = await page.request.post(`/api/v1/auth/workspaces`, { headers, data: { name: "导入账户验证" } });
   expect(createdWorkspace.ok()).toBe(true);
   const { active_workspace_id: workspace } = await createdWorkspace.json();
   await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
@@ -64,7 +64,16 @@ async function prepareWorkspace(page: Page) {
 }
 
 for (const { source, initial, input } of [
-  { source: "微信", initial: "USD", input: feedbackCsv },
+  { source: "支付宝", initial: "USD", input: feedbackCsv },
+  {
+    source: "微信",
+    initial: "USD",
+    input: [
+      "微信支付账单明细",
+      "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注",
+      "2025-02-12 08:00:00,商户消费,合成商户,图书,支出,18.00,零钱,已支付,WX01,P01,书",
+    ].join("\n"),
+  },
   {
     source: "工行信用卡",
     initial: "CNY",
@@ -76,7 +85,7 @@ for (const { source, initial, input } of [
     input: "卡号：6222123456781234\n序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n1,消费,美元,汇,20260103,-28,,茶馆,99000001/原币\n",
   },
 ]) {
-  test(source + "导入补币种后按原修订撤销账户改动", async ({ page, baseURL }, info) => {
+  test(source + "取消导入后保留已补入的币种", async ({ page, baseURL }, info) => {
     await page.setViewportSize({ width: 1440, height: 1100 });
     const { workspace, headers } = await prepareWorkspace(page);
     const seeded = await page.request.post(`${baseURL}/api/v1/accounts`, {
@@ -90,17 +99,15 @@ for (const { source, initial, input } of [
     const click = (id: string) => clickStableComposeTarget(page, tagged(id));
     const chooser = page.waitForEvent("filechooser");
     await click("cash.import.add-files");
-    await (await chooser).setFiles({ name: "account-undo.csv", mimeType: "text/csv", buffer: Buffer.from(input) });
+    await (await chooser).setFiles({ name: "account-currencies.csv", mimeType: "text/csv", buffer: Buffer.from(input) });
     const review = await openImportAccountStep(page, tagged("cash.import.to-accounts"));
     const group = page.locator('[id^="cash.import.account-group-"]:visible').last();
-    const bounds = await stableComposeBounds(page, review);
-    const closeBounds = (await tagged("cash.import.close").boundingBox())!;
     await clickStableComposeTarget(page, group.locator('[id^="cash.import.account-"]:visible').last());
     const menu = page.locator('[id="choice-overlay-menu"]:visible').last();
     await clickStableComposeTarget(page, menu.getByRole("button", { name: "本地外币账户", exact: true }).last());
     await waitForCanvasToSettle(page);
     const ensure = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/cash-import/accounts/currency-requirements");
-    await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await clickStableComposeTarget(page, review);
     const expanded = await ensure;
     expect(expanded.ok()).toBe(true);
     const updated = (await expanded.json()).results[0].account;
@@ -115,22 +122,16 @@ for (const { source, initial, input } of [
     });
     await waitForCanvasToSettle(page);
     await page.screenshot({ path: info.outputPath("currency-requirement-completed.png") });
-    await page.mouse.click(closeBounds.x + closeBounds.width / 2, closeBounds.y + closeBounds.height / 2);
+    await click("cash.import.close");
     await waitForCanvasToSettle(page);
     await page.screenshot({ path: info.outputPath("currency-requirement-exit.png") });
-    // The disposed picker can remain in the accessibility overlay. Use the
-    // rendered dialog controls in the fixed 1440 × 1100 viewport.
+    await expect(tagged("cash.import.close")).toHaveCount(0);
     expect(writes).toHaveLength(0);
-    await page.mouse.click(500, 539);
-    await waitForCanvasToSettle(page);
-    const update = page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === "PATCH");
-    await page.mouse.click(910, 615);
-    expect((await update).ok()).toBe(true);
-    expect(writes).toEqual([{ method: "PATCH", revision: updated.account_revision, patch: { currencies: [initial] } }]);
-    const restored = await page.request.get(`${baseURL}${path}?view=cash`, { headers });
-    expect(restored.ok()).toBe(true);
-    expect((await restored.json()).currencies).toEqual([initial]);
-
+    const kept = await page.request.get(`${baseURL}${path}?view=cash`, { headers });
+    expect(kept.ok()).toBe(true);
+    const current = await kept.json();
+    expect(current.currencies.slice().sort()).toEqual(["CNY", "USD"]);
+    expect(current.account_revision).toEqual(updated.account_revision);
   });
 }
 
@@ -165,11 +166,9 @@ test("新建账户重试沿用原保存，返回时刷新账户列表", async ({
     await expect(group).toBeVisible();
     const picker = group.locator('[id^="cash.import.account-"]:visible').first();
     await expect(picker).toBeVisible();
-    const pickerBounds = (await composeTargetBounds(page, picker));
     await clickStableComposeTarget(page, picker);
     const create = page.getByText("＋新建账户", { exact: true }).last();
     await expect(create).toBeVisible();
-    const createBounds = (await composeTargetBounds(page, create));
     await clickStableComposeTarget(page, create);
     await clickStableComposeTarget(page, tagged("cash.import.account-form.save"));
     await expect.poll(() => writes.length).toBe(1);
@@ -181,6 +180,9 @@ test("新建账户重试沿用原保存，返回时刷新账户列表", async ({
     await expect(tagged("cash.import.account-form.progress")).toHaveCount(0);
     await expect(page.getByText("保存遇到问题，请重试。")).toBeVisible();
     await expect(tagged("cash.import.account-form.resolve")).toHaveCount(0);
+    await clickStableComposeTarget(page, tagged("cash.import.account-form.type"));
+    await waitForCanvasToSettle(page);
+    await expect(tagged("choice-overlay-menu")).toHaveCount(0);
     await clickStableComposeTarget(page, tagged("cash.import.account-form.save"));
     await expect.poll(() => writes.length).toBe(2);
     expect(writes[0].key).toBeTruthy();
@@ -196,16 +198,314 @@ test("新建账户重试沿用原保存，返回时刷新账户列表", async ({
     await expect.poll(() => directoryReads).toBeGreaterThan(priorReads);
     expect(writes).toHaveLength(2);
     await expect(page.locator('[id="cash.import.resolve-accounts"]')).toHaveCount(0);
-    // Compose may keep the detached overlay in the exported DOM. Reopen on the rendered page.
-    await page.waitForTimeout(350);
-    await page.mouse.click(pickerBounds.x + pickerBounds.width / 2, pickerBounds.y + pickerBounds.height / 2);
-    await page.waitForTimeout(250);
-    await page.mouse.click(createBounds.x + createBounds.width / 2, createBounds.y + createBounds.height / 2);
-    await page.waitForTimeout(250);
+    await clickStableComposeTarget(page, picker);
+    await clickStableComposeTarget(page, create);
     await clickStableComposeTarget(page, tagged("cash.import.account-form.save"));
     await expect.poll(() => writes.length).toBe(3);
     expect(writes[2]).toEqual(writes[0]);
   } finally {
     finishSave();
   }
+});
+
+test("重选文件在服务恢复后使用新内容，取消导入后保留新账户", async ({ page }, info) => {
+  await page.setViewportSize({ width: 960, height: 900 });
+  const { workspace, headers } = await prepareWorkspace(page);
+  const tagged = (id: string) => page.locator(`[id="${id}"]:visible`).last();
+  const retry = page.locator('[id^="cash.import.retry-"]:visible').first();
+  const uploads: boolean[] = [];
+  const errors: string[] = [];
+  const diagnostic = "0123456789abcdef0123456789abcdef";
+  page.on("pageerror", e => errors.push(e.message));
+  page.on("request", r => {
+    if (r.method() === "PATCH" || r.method() === "DELETE") errors.push(r.method());
+  });
+  await page.route("**/cash-import/files", async route => {
+    uploads.push(route.request().postDataBuffer()!.includes(Buffer.from(feedbackCsv)));
+    if (uploads.length !== 2) return route.continue();
+    await route.fulfill({ status: 503, json: { error: { code: "import_internal_error", diagnostic: {
+      error_id: diagnostic, stage: "file_read", scope: "request", locations: [], total_locations: 0,
+    } } } });
+  });
+  await page.goto(`/w/${workspace}/cash-import`);
+  async function select(button: Locator, text: string) {
+    const chooser = page.waitForEvent("filechooser");
+    await clickStableComposeTarget(page, button);
+    const response = page.waitForResponse(r => r.url().endsWith("/cash-import/files"));
+    await (await chooser).setFiles({ name: "statement.csv", mimeType: "text/csv", buffer: Buffer.from(text) });
+    return response;
+  }
+  const original = await select(tagged("cash.import.add-files"), "无法解析的账单\n无标题,无数据\n");
+  expect(original.ok()).toBe(true);
+  const [slot] = (await original.json()).files;
+  expect(slot.status).toBe("failed");
+  await expect(retry).toContainText("重新选择");
+  const failed = await select(retry, feedbackCsv);
+  expect(failed.status()).toBe(503);
+  const refresh = tagged("cash.import.refresh-files");
+  await expect(refresh).toBeVisible();
+  await expect(page.getByText(new RegExp(diagnostic)).first()).toBeVisible();
+  await waitForCanvasToSettle(page);
+  await page.screenshot({ path: info.outputPath("file-interrupted.png") });
+  const read = page.waitForResponse(r => r.url().endsWith("/cash-import/context"));
+  await clickStableComposeTarget(page, refresh);
+  expect((await read).ok()).toBe(true);
+  await expect(refresh).toHaveCount(0);
+  expect(uploads).toEqual([false, true]);
+  await expect(retry).toContainText("重试");
+  const fixed = page.waitForResponse(r => r.url().endsWith("/cash-import/files"));
+  await clickStableComposeTarget(page, retry);
+  const files = (await (await fixed).json()).files;
+  expect(files).toHaveLength(1);
+  expect(files[0]).toMatchObject({ client_file_ref: slot.client_file_ref, status: "ready" });
+  expect(uploads).toEqual([false, true, true]);
+  await expect(page.getByText(new RegExp(diagnostic))).toHaveCount(0);
+  await openImportAccountStep(page, tagged("cash.import.to-accounts"));
+  const group = page.locator('[id^="cash.import.account-group-"]:visible').first();
+  await clickStableComposeTarget(page, group.locator('[id^="cash.import.account-"]:visible').first());
+  await clickStableComposeTarget(page, page.getByText("＋新建账户", { exact: true }).last());
+  const created = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/accounts" && r.request().method() === "POST");
+  await clickStableComposeTarget(page, tagged("cash.import.account-form.save"));
+  const res = await created;
+  expect(res.ok()).toBe(true);
+  const account = await res.json();
+  await expect(tagged("cash.import.account-form.save")).toHaveCount(0);
+  await expect(group).toContainText(account.name);
+  await waitForCanvasToSettle(page);
+  await page.screenshot({ path: info.outputPath("new-account.png") });
+  await clickStableComposeTarget(page, tagged("cash.import.close"));
+  await expect(tagged("cash.import.close")).toHaveCount(0);
+  const saved = await page.request.get(`/api/v1/accounts/by-id/${account.account_id}?view=cash`, { headers });
+  expect(saved.ok()).toBe(true);
+  expect(await saved.json()).toMatchObject({ name: account.name, account_revision: account.account_revision });
+  expect(errors).toEqual([]);
+});
+
+test("新建账户被拒绝时保留已编辑的名称、类型和币种", async ({ page }, info) => {
+  await page.setViewportSize({ width: 960, height: 900 });
+  const { workspace, headers } = await prepareWorkspace(page);
+  const initial = await page.request.post("/api/v1/accounts", {
+    headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
+    data: { name: "已有账户", type: "cash", currencies: ["CNY"] },
+  });
+  expect(initial.ok()).toBe(true);
+  await page.goto(`/w/${workspace}/cash-import`);
+  const tagged = (id: string) => page.locator(`[id="${id}"]:visible`).last();
+  const click = (id: string) => clickStableComposeTarget(page, tagged(id));
+  const chooser = page.waitForEvent("filechooser");
+  await click("cash.import.add-files");
+  await (await chooser).setFiles({ name: "account.csv", mimeType: "text/csv", buffer: Buffer.from(feedbackCsv) });
+  await openImportAccountStep(page, tagged("cash.import.to-accounts"));
+  const group = page.locator('[id^="cash.import.account-group-"]:visible').first();
+  await clickStableComposeTarget(page, group.locator('[id^="cash.import.account-"]:visible').first());
+  await clickStableComposeTarget(page, page.getByText("＋新建账户", { exact: true }).last());
+  await typeIntoComposeInput(page, '[id="cash.import.account-form.name"]', "已有账户", { replace: true });
+  await typeIntoComposeInput(page, '[id="cash.import.account-form.currencies"]', "CNY, USD", { replace: true });
+  const menu = tagged("choice-overlay-menu");
+  await click("cash.import.account-form.type");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(menu).toHaveCount(0);
+  await click("cash.import.account-form.type");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(tagged("cash.import.account-form.name")).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(menu).toHaveCount(0);
+  await expect(tagged("cash.import.account-form.type")).toContainText("贷款账户");
+  const response = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/accounts" && r.request().method() === "POST");
+  await click("cash.import.account-form.save");
+  const refusal = await response;
+  expect(refusal.request().postDataJSON()).toMatchObject({ name: "已有账户", type: "loan", currencies: ["CNY", "USD"] });
+  expect(refusal.status()).toBe(409);
+  expect((await refusal.json()).error.code).toBe("account_name_unavailable");
+  const name = tagged("cash.import.account-form.name");
+  await expect(name).toHaveAccessibleName(/账户名称.*已被使用/);
+  await expect(tagged("cash.import.account-form.type")).toHaveAccessibleName(/账户类型/);
+  await expect(tagged("cash.import.account-form.currencies")).toHaveAccessibleName(/币种/);
+  await waitForCanvasToSettle(page);
+  await page.screenshot({ path: info.outputPath("account-conflict.png") });
+  await expect(tagged("cash.import.account-form.type")).toContainText("贷款账户");
+  await click("cash.import.account-form.close");
+  await expect(page.getByText("放弃本次修改？")).toBeVisible();
+  await expect(page.getByText("放弃修改", { exact: true })).toBeVisible();
+  await clickStableComposeTarget(page, page.getByText("继续编辑", { exact: true }));
+  await typeIntoComposeInput(page, '[id="cash.import.account-form.name"]', "保留币种", { replace: true });
+  await expect(name).toHaveAccessibleName("账户名称");
+  const retry = page.waitForRequest(r => new URL(r.url()).pathname === "/api/v1/accounts" && r.method() === "POST");
+  await click("cash.import.account-form.save");
+  expect((await retry).postDataJSON()).toMatchObject({ name: "保留币种", type: "loan", currencies: ["CNY", "USD"] });
+});
+
+async function previewUnmappedFile(page: Page, workspace: string, records: string[]) {
+  await page.goto(`/w/${workspace}/cash-import`);
+  const tagged = (id: string) => page.locator(`[id="${id}"]:visible`).last();
+  const chooser = page.waitForEvent("filechooser");
+  await clickStableComposeTarget(page, tagged("cash.import.add-files"));
+  const input = ["交易时间,交易分类,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号", ...records].join("\n");
+  const upload = page.waitForResponse(r => r.url().endsWith("/cash-import/files"));
+  await (await chooser).setFiles({ name: "payment.csv", mimeType: "text/csv", buffer: Buffer.from(input) });
+  expect((await upload).ok()).toBe(true);
+  const review = await openImportAccountStep(page, tagged("cash.import.to-accounts"));
+  await waitForCanvasToSettle(page);
+  const planned = page.waitForResponse(r => r.url().endsWith("/cash-import/plans"));
+  await clickStableComposeTarget(page, review);
+  const plan = await planned;
+  expect(plan.ok()).toBe(true);
+  expect(plan.request().postDataJSON().account_selections).toEqual([]);
+  return plan.json();
+}
+
+test.describe("窄屏触控", () => {
+  test.use({ hasTouch: true });
+
+  test("未映射草稿显示所缺的字段，付款金额异常只跳过对应行", async ({ page }, info) => {
+    await page.setViewportSize({ width: 1440, height: 1050 });
+    const { workspace, headers } = await prepareWorkspace(page);
+    const created = await page.request.post("/api/v1/accounts", {
+      headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
+      data: { name: "日用钱包", type: "cash", currencies: ["CNY"] },
+    });
+    expect(created.ok()).toBe(true);
+    const plan = await previewUnmappedFile(page, workspace, [
+      "2026-03-05 11:01:00,其他,未分类的付款,不计收支,-20,余额,交易成功,need-fields",
+      "2026-03-05 11:02:00,购物,付款金额不符,支出,20,余额(3元),交易成功,bad-total",
+      '2026-03-05 11:03:00,购物,付款格式有误,支出,20,"余额¥1,2",交易成功,bad-value',
+    ]);
+    expect(plan).toMatchObject({ draft_count: 1, posted_count: 0 });
+    const tagged = (id: string) => page.locator(`[id="${id}"]:visible`).last();
+    const click = (id: string) => clickStableComposeTarget(page, tagged(id));
+    const row = page.locator('[id^="ledger.record-import-"]:visible').first();
+    await expect(row).toContainText("流水类型");
+    await expect(row).toContainText("账户");
+    await waitForCanvasToSettle(page);
+    await page.screenshot({ path: info.outputPath("missing-fields.png") });
+    await click("cash.import.processing");
+    const details = tagged("cash.import.processing-details");
+    await expect(details).toContainText("payment.csv · 第 3 条记录");
+    await expect(details).toContainText("payment.csv · 第 4 条记录");
+    await expect(details).not.toContainText("bad-total");
+    await expect(details).toContainText("付款金额与账单总额不符，已跳过");
+    await expect(details).toContainText("付款方式中的金额无效，已跳过");
+    await waitForCanvasToSettle(page);
+    await page.screenshot({ path: info.outputPath("payment-errors.png") });
+    await click("ledger.record-panel.close");
+    await expect(details).toHaveCount(0);
+    await click("cash.import.confirm");
+    await click("cash.import.review-pending");
+    const draft = page.getByRole("button", { name: /草稿待补充/ }).first();
+    await expect(draft).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await waitForCanvasToSettle(page);
+    const tap = async (target: Locator) => {
+      const box = await stableComposeBounds(page, target);
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    };
+    await tap(draft);
+    const notice = tagged("cash.current.pending-draft");
+    await expect(notice).toContainText("流水类型");
+    await expect(notice).toContainText("账户");
+    await waitForCanvasToSettle(page);
+    await page.screenshot({ path: info.outputPath("draft-compact.png") });
+    const type = tagged("cash.draft.record_type");
+    const menu = tagged("choice-overlay-menu");
+    for (const open of [() => tap(type), () => clickStableComposeTarget(page, type)]) {
+      await open();
+      await expect(menu).toBeVisible();
+      await waitForCanvasToSettle(page);
+      const outside = await stableComposeBounds(page, notice);
+      await page.touchscreen.tap(outside.x + outside.width / 2, outside.y + outside.height / 2);
+      await expect(menu).toHaveCount(0);
+      await expect(notice).toBeVisible();
+    }
+    await tap(type);
+    await expect(menu).toBeVisible();
+    await waitForCanvasToSettle(page);
+    await page.screenshot({ path: info.outputPath("draft-menu.png") });
+    await tap(page.getByRole("button", { name: "消费", exact: true }).last());
+    await waitForCanvasToSettle(page);
+    await expect(tagged("cash.draft.record_type")).toHaveAccessibleName("流水类型");
+    await expect(tagged("cash.draft.record_type")).toContainText("消费");
+    await expect(tagged("cash.draft.record_subtype")).toHaveCount(0);
+    await expect(notice).toContainText("请补充账户");
+    await expect(notice).not.toContainText("流水类型");
+    await waitForCanvasToSettle(page);
+    await page.screenshot({ path: info.outputPath("draft-type-compact.png") });
+    await tap(tagged("cash.draft.account_id"));
+    await tap(tagged("choice-overlay-menu").getByRole("button", { name: "日用钱包" }));
+    await expect(notice).toContainText("修改尚未保存");
+    await waitForCanvasToSettle(page);
+    await page.screenshot({ path: info.outputPath("draft-complete-compact.png") });
+    for (const width of [960, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await waitForCanvasToSettle(page);
+      await expect(tagged("cash.draft.record_type")).toContainText("消费");
+      await expect(tagged("cash.draft.account_id")).toContainText("日用钱包");
+      await expect(notice).toContainText("修改尚未保存");
+    }
+    await tap(tagged("cash.draft.record_type"));
+    await clickStableComposeTarget(page, tagged("choice-overlay-menu").getByRole("button", { name: "未提供" }));
+    await expect(notice).toContainText("请补充流水类型");
+    await expect(notice).not.toContainText("账户");
+    await click("ledger.record-panel.close");
+    await expect(page.getByText("放弃修改", { exact: true }).last()).toBeVisible();
+  });
+});
+
+test("本机保存恢复信息失败时保留导入结果，重试不重新提交", async ({ page }, info) => {
+  await page.setViewportSize({ width: 960, height: 900 });
+  const { workspace } = await prepareWorkspace(page);
+  await previewUnmappedFile(page, workspace, [
+    "2026-03-05 11:02:00,购物,日用品,支出,20,余额,交易成功,receipt-save",
+  ]);
+  const tagged = (id: string) => page.locator(`[id="${id}"]:visible`).last();
+  let writes = 0;
+  page.on("request", request => {
+    if (request.url().endsWith("/cash-import/plans/confirm")) writes++;
+  });
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.endsWith(":online") && value.startsWith("{") && JSON.parse(value).kind === "receipt") {
+        Storage.prototype.setItem = save;
+        throw new DOMException("Synthetic quota failure", "QuotaExceededError");
+      }
+      save.call(this, key, value);
+    };
+  });
+  await clickStableComposeTarget(page, tagged("cash.import.confirm"));
+  const error = page.getByText("导入已完成，本机未能保存恢复信息。请重试。");
+  await expect(error).toBeVisible();
+  await expect(page.getByText(/未能读取本次待处理/)).toHaveCount(0);
+  const kind = () => page.evaluate(() => {
+    const key = Object.keys(localStorage).find(k => k.endsWith(":online"));
+    return key && JSON.parse(localStorage.getItem(key)!).kind;
+  });
+  expect(await kind()).toBe("submission");
+  await waitForCanvasToSettle(page);
+  await page.screenshot({ path: info.outputPath("receipt-storage.png") });
+  await clickStableComposeTarget(page, tagged("cash.import.result.retry"));
+  await expect(tagged("cash.import.review-pending")).toBeVisible();
+  await expect(error).toHaveCount(0);
+  expect(await kind()).toBe("receipt");
+  expect(writes).toBe(1);
+});
+
+test("预览会话过期后停用确认并允许关闭", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 900 });
+  const { workspace } = await prepareWorkspace(page);
+  await page.route("**/cash-import/plans/items", route =>
+    route.fulfill({ status: 410, json: { error: { code: "import_batch_expired" } } }));
+  await previewUnmappedFile(page, workspace, [
+    "2026-03-05 11:02:00,购物,日用品,支出,20,余额,交易成功,expired",
+  ]);
+  const ended = page.locator('[id="cash.import.ended"]:visible');
+  await expect(ended).toContainText("预览已过期");
+  await expect(page.locator('[id="cash.import.confirm"]:visible, [id="cash.import.restart"]:visible')).toHaveCount(0);
+  await clickStableComposeTarget(page, ended.getByText("关闭", { exact: true }));
+  await expect(page.locator('[id="cash.import.close"]:visible')).toHaveCount(0);
 });

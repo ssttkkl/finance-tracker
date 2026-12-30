@@ -4,6 +4,8 @@ import com.finance.tracker.domain.*
 import com.finance.tracker.presentation.cashIssueRequest
 import com.finance.tracker.presentation.cashAccountAttributeLabelKey
 import com.finance.tracker.presentation.cashDraftEditingIssues
+import com.finance.tracker.presentation.canEditDraft
+import com.finance.tracker.presentation.firstDraftField
 import kotlin.test.*
 
 class CashIssueActionTest {
@@ -16,6 +18,28 @@ class CashIssueActionTest {
         assertEquals(listOf(incomplete), cashDraftEditingIssues(current.copy(issues = listOf(incomplete))))
         assertTrue(cashDraftEditingIssues(current.copy(state = "posted")).isEmpty())
     }
+    @Test fun fieldsAndSpecificDraftProblemsAreAllVisible() {
+        val base = record().issues.single().copy(nextAction = "edit", allowedResolutions = emptyList())
+        val missing = base.copy(code = "incomplete_record", message = "流水信息尚未补齐", fieldPath = "record_type")
+        val time = missing.copy(issueId = "32", fieldPath = "occurred_at")
+        val account = base.copy(issueId = "33", code = "account_missing", message = "尚未选择账户", fieldPath = "account_id")
+        val mismatch = base.copy(issueId = "34", code = "allocation_amount_mismatch", message = "各账户金额与合计不符", fieldPath = "components")
+        val issues = listOf(missing, time, account, mismatch)
+        assertEquals(issues, cashDraftEditingIssues(record().copy(issues = issues + time)))
+        val old = record().copy(issues = listOf(missing.copy(fieldPath = null), account),
+            fields = StructuredObject(mapOf("record_type" to StructuredNull, "record_subtype" to StructuredNull)))
+        assertEquals(listOf(missing, account), cashDraftEditingIssues(old))
+        assertFalse(old.canEditDraft(true))
+        val editable = old.copy(editableFields = listOf("account_id", "record_type", "record_subtype"))
+        assertTrue(editable.canEditDraft(true))
+        assertFalse(editable.canEditDraft(false))
+        assertFalse(editable.copy(state = "posted").canEditDraft(true))
+        assertEquals("record_type", editable.firstDraftField())
+        val split = editable.copy(issues = listOf(account), editableFields = listOf("components"),
+            fields = StructuredObject(mapOf("cash_granularity" to StructuredText("aggregate"))))
+        assertEquals("components", split.firstDraftField())
+    }
+
     @Test fun accountAttributesHaveBusinessLabelsAndUnknownValuesAreHidden() {
         assertEquals("cash_account_full", cashAccountAttributeLabelKey("full"))
         assertEquals("cash_account_tail", cashAccountAttributeLabelKey("tail"))

@@ -12,9 +12,21 @@ import com.finance.tracker.presentation.validateCashTransferSides
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 class CashFormValidationTest {
     private val account = Account(id = 1, name = "日常", type = "cash", currencies = listOf("CNY"), active = true)
+
+    @Test fun allocationAmountErrorsPointToTheExactPartAndPreserveZeroAndEmptyDraftValues() {
+        val part = CashDraftAllocation(null, 7, "1", "0", "CNY")
+        val second = part.copy(ordinal = 4, amount = "0.1234567890123456789")
+        val tooLong = assertNotNull(validateCashAllocation(listOf(part, second)))
+        assertEquals("cash_create_amount_out_of_range", tooLong.messageKey)
+        assertEquals(4, tooLong.allocationOrdinal)
+        assertEquals("copy_d9ea7affdf", validateCashAllocation(listOf(second.copy(amount = "0..1")))?.messageKey)
+        assertNull(validateCashAllocation(listOf(part, second.copy(amount = ""))))
+        assertNull(validateCashAllocation(listOf(part, second.copy(amount = "-1.123456789012345678"))))
+    }
 
     @Test
     fun ordinaryCollectsEveryFieldErrorAtOnce() {

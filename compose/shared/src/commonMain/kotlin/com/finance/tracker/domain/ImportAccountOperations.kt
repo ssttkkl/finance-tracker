@@ -52,23 +52,3 @@ internal fun ImportReceipt.requireAccountResult(kind: String?, expectedId: Strin
         accountId == result.accountId && accountRevision == result.revision) { "account_result_invalid" }
     return result.requireWriteResult(operationKind, expectedId, previousRevision)
 }
-
-internal enum class AccountUndo { RESTORE, DEACTIVATE, DELETE }
-internal data class AccountReversal(val action: AccountUndo, val patch: StructuredObject? = null)
-
-internal fun ImportAccount.reversal(before: ImportAccount?, after: ImportAccount, expectedRevision: Long): AccountReversal {
-    if (accountId != after.accountId || deleted || revision != expectedRevision)
-        throw DomainFailure("account_changed", 409, FailureCategory.RECOVERABLE)
-    if (before == null && !active) {
-        if (capabilities["can_delete"] != true) throw DomainFailure("account_in_use", 409, FailureCategory.RECOVERABLE)
-        return AccountReversal(AccountUndo.DELETE)
-    }
-    if (capabilities["can_update"] != true) throw DomainFailure("workspace_forbidden", 403, FailureCategory.RECOVERABLE)
-    if (before == null) return AccountReversal(AccountUndo.DEACTIVATE, StructuredObject(mapOf("active" to StructuredBoolean(false))))
-    val patch = buildMap<String, StructuredValue> {
-        if (before.name != after.name) put("name", StructuredText(before.name))
-        if (before.active != after.active) put("active", StructuredBoolean(before.active))
-        if (before.currencies != after.currencies) put("currencies", StructuredArray(before.currencies.map(::StructuredText)))
-    }
-    return AccountReversal(AccountUndo.RESTORE, StructuredObject(patch))
-}

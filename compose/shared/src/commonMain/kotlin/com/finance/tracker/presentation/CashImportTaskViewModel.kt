@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 
+private val invalidPreviewCodes = closedImportSessions + setOf("plan_changed", "session_changed", "cash_import_worker_failed")
+
 class CashImportTaskViewModel(
     private val repository: CashImportLifecycleRepository,
     private val recovery: ImportRecoveryStore,
@@ -77,13 +79,20 @@ class CashImportTaskViewModel(
     fun refresh() {
         val before = state.value
         if (before.internalFailure != null) return
-        if (!before.recoveryReady || before.busy || before.hasSubmission || before.receipt != null) return
+        if (!before.recoveryReady || before.busy || before.hasSubmission) return
+        before.receipt?.let { receipt ->
+            if (before.receiptSaveFailed) execute(before.beginRequest()) { saveReceiptAndLoadCounts(it, receipt) }
+            else if (receipt.pendingItemCount == null) execute(before.beginRequest()) { loadPendingCounts(it, receipt) }
+            return
+        }
         before.receiptToFetch?.let { receiptId ->
             execute(before.beginRequest()) { restoreKnownReceipt(it, receiptId) }
             return
         }
         val sessionId = before.context?.sessionId ?: recoverySessionId ?: return
-        execute(before.beginRequest().copy(needsContextRefresh = true)) { loadContext(it, sessionId) }
+        execute(before.beginRequest().copy(needsContextRefresh = true)) { request ->
+            loadContext(request, sessionId)
+        }
     }
 
     fun upload(files: List<ImportUpload>, replacingFileRef: String? = null) {
@@ -104,9 +113,7 @@ class CashImportTaskViewModel(
             unprocessedFileRefs = (state.value.unprocessedFileRefs + rejected.map { it.clientFileRef }).distinct())
         if (accepted.isEmpty()) return
         val retryRefs = accepted.mapTo(mutableSetOf()) { it.clientFileRef }
-        mutableState.value = state.value.copy(
-            localFileFailures = state.value.localFileFailures.filterNot { it.clientFileRef in retryRefs },
-            unprocessedFileRefs = state.value.unprocessedFileRefs.filterNot { it in retryRefs })
+        mutableState.value = state.value.withoutFileFailures(retryRefs)
         val generation = uploadGeneration
         // 选择顺序在并发读取文件前确定，不能用上传完成顺序代替。
         val savedOrder = state.value.context?.files?.maxOfOrNull { it.selectionOrder ?: 0L }
@@ -120,23 +127,22 @@ class CashImportTaskViewModel(
 
     private fun uploadReplacement(files: List<ImportUpload>, replacingFileRef: String) {
         if (!state.value.canEdit) return
-        val retryRefs = files.mapTo(mutableSetOf()) { it.clientFileRef }
-        mutableState.value = state.value.copy(
-            localFileFailures = state.value.localFileFailures.filterNot { it.clientFileRef in retryRefs },
-            unprocessedFileRefs = state.value.unprocessedFileRefs.filterNot { it in retryRefs })
+        val file = files.singleOrNull() ?: return
+        mutableState.value = state.value.withoutFileFailures(setOf(file.clientFileRef))
         execute(state.value.beginRequest()) { request ->
             flushChoices(request)
             if (!current(request)) return@execute
             val session = state.value.context ?: return@execute
-            val batch = repository.upload(files, session, replacingFileRef) { context ->
-                if (!current(request)) throw CancellationException("import_task_detached")
-                adoptContext(request, context)
-                if (!current(request)) throw CancellationException("import_task_detached")
+            var replacement: ImportContext? = null
+            val batch = try {
+                repository.upload(files, session, replacingFileRef) { replacement = it }
+            } catch (failure: DomainFailure) {
+                if (failure.status == 401 || !failure.isUploadInterruption()) throw failure
+                if (current(request)) applyUploadFailure(file, failure)
+                return@execute
             }
-            if (current(request)) mutableState.value = state.value.copy(
-                localFileFailures = state.value.localFileFailures.filterNot { old -> files.any { it.clientFileRef == old.clientFileRef } } + batch.localFailures,
-                unprocessedFileRefs = batch.interruption?.unprocessedFileRefs.orEmpty(), errorCode = batch.interruption?.code, errorDiagnostic = batch.interruption?.diagnostic,
-                needsContextRefresh = state.value.needsContextRefresh || batch.interruption != null && state.value.context != null)
+            replacement?.let { adoptContext(request, it) }
+            if (current(request)) applyUploadOutcome(file, batch)
         }
     }
 
@@ -218,24 +224,18 @@ class CashImportTaskViewModel(
             }
             val batch = repository.upload(listOf(item), session) { context ->
                 if (generation != uploadGeneration) throw CancellationException("import_task_detached")
-                applyUploadedContext(context)
+                // 上传前已保存会话引用，追加文件只改变会话版本。
+                mutableState.value = state.value.acceptUploadedContext(context)
             }
             if (generation != uploadGeneration) return
             applyUploadOutcome(item, batch)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (cause: Exception) {
             if (generation == uploadGeneration) {
-                if (cause is DomainFailure && cause.category == FailureCategory.RECOVERABLE && cause.code != "internal_error") applyUploadFailure(item, cause)
+                if (cause is DomainFailure && cause.isUploadInterruption()) applyUploadFailure(item, cause)
                 else stopForInternalFailure(cause)
             }
         }
-    }
-
-    private suspend fun applyUploadedContext(context: ImportContext) {
-        mutableState.value = state.value.acceptUploadedContext(context)
-        if (state.value.context?.sessionId != context.sessionId) return
-        recoverySessionId = context.sessionId
-        recovery.save(context.recoveryPointer())
     }
 
     private fun applyUploadOutcome(item: ImportUpload, batch: ImportUploadBatch) {
@@ -250,26 +250,33 @@ class CashImportTaskViewModel(
             listOf(item.clientFileRef), failure.diagnostic))
 
     private fun applyUploadInterruption(item: ImportUpload, failure: ImportUploadInterruption) {
-        val fatal = state.value.context == null || failure.code in FATAL_IMPORT_UPLOAD_CODES
-        val failedRefs = (failure.unprocessedFileRefs.ifEmpty { listOf(item.clientFileRef) } +
-            if (fatal) uploadQueue.map { it.clientFileRef } else emptyList()).distinct()
-        mutableState.value = state.value.copy(
-            localFileFailures = state.value.localFileFailures.filterNot { it.clientFileRef in failedRefs } +
-                failedRefs.map { ImportLocalFileFailure(it, failure.code) },
-            unprocessedFileRefs = (state.value.unprocessedFileRefs + failure.unprocessedFileRefs +
-                (if (fatal) uploadQueue.map { it.clientFileRef } else emptyList())).distinct(),
-            errorCode = failure.code.takeIf { fatal } ?: state.value.errorCode,
-            errorDiagnostic = failure.diagnostic.takeIf { fatal } ?: state.value.errorDiagnostic,
-            needsContextRefresh = state.value.needsContextRefresh || state.value.context != null)
-        if (fatal) uploadQueue.clear()
+        val stop = state.value.context == null || failure.status in 500..599 ||
+            failure.diagnostic != null || failure.code in FATAL_IMPORT_UPLOAD_CODES
+        val failed = failure.unprocessedFileRefs.ifEmpty { listOf(item.clientFileRef) }
+        val paused = if (stop) uploadQueue.map { it.clientFileRef } else emptyList()
+        val all = (failed + paused).toSet()
+        val current = state.value
+        val sessionError = current.context == null || failure.code in closedImportSessions
+        mutableState.value = current.copy(
+            localFileFailures = current.localFileFailures.filterNot { it.clientFileRef in all } +
+                all.map { if (it in failed) ImportLocalFileFailure(it, failure.code, failure.diagnostic)
+                    else ImportLocalFileFailure(it, "import_upload_paused") },
+            unprocessedFileRefs = (current.unprocessedFileRefs + all).distinct(),
+            errorCode = if (sessionError) failure.code else current.errorCode,
+            needsContextRefresh = current.needsContextRefresh || current.context != null)
+        if (stop) uploadQueue.clear()
     }
 
     fun removeLocalFileFailure(clientFileRef: String) {
         // 本地失败项不写服务端，上传进行中也可移除。
         if (!state.value.canRemoveFiles) return
-        mutableState.value = state.value.copy(
-            localFileFailures = state.value.localFileFailures.filterNot { it.clientFileRef == clientFileRef },
-            unprocessedFileRefs = state.value.unprocessedFileRefs.filterNot { it == clientFileRef })
+        mutableState.value = state.value.withoutFileFailures(setOf(clientFileRef))
+    }
+
+    private fun ImportTaskUiState.withoutFileFailures(refs: Set<String>): ImportTaskUiState {
+        val cleared = context == null && localFileFailures.any { it.clientFileRef in refs && it.code == errorCode }
+        return copy(localFileFailures = localFileFailures.filterNot { it.clientFileRef in refs },
+            unprocessedFileRefs = unprocessedFileRefs.filterNot { it in refs }, errorCode = errorCode.takeUnless { cleared })
     }
 
     fun removeFile(fileRef: String) = changeFile { context ->
@@ -353,33 +360,18 @@ class CashImportTaskViewModel(
     }
 
     fun markItemsLoaded(planId: String, filter: String) {
-        val before = state.value
-        if (before.plan?.planId == planId && before.filter == filter && !before.itemsInitialized)
-            mutableState.value = before.copy(itemsInitialized = true)
+        mutableState.value = state.value.itemsLoaded(planId, filter)
     }
 
-    fun failPageContract(cause: Throwable) { stopForInternalFailure(cause) }
-
-    private suspend fun loadPageDetails(request: ImportTaskRequest, planId: String) {
-        val missing = state.value.items.filter { it.detailAvailable && it.itemId !in state.value.details }.map { it.itemId }
-        for (itemId in missing) {
-            if (!current(request) || state.value.plan?.planId != planId) return
-            val detail = repository.item(planId, itemId)
-            if (current(request)) mutableState.value = state.value.acceptDetail(request, planId, detail)
-        }
-    }
-
-    fun loadItems(filter: String = state.value.filter, append: Boolean = false) {
-        val before = state.value
-        if (!before.canEdit || before.plan == null || append && (before.nextCursor == null || filter != before.filter)) return
-        edit { it.changeFilter(filter) }
-        if (state.value.filter != filter) return
-        val planId = state.value.plan?.planId ?: return
-        val cursor = if (append) state.value.nextCursor else null
-        execute(state.value.beginRequest()) { request ->
-            val page = repository.items(planId, cursor, confirmationStatus = filter)
-            if (current(request)) mutableState.value = state.value.acceptItemPage(request, planId, filter, page, append)
-            loadPageDetails(request, planId)
+    fun pageFailed(planId: String, filter: String, cause: Throwable) {
+        val current = state.value
+        if (current.plan?.planId != planId || current.filter != filter || current.phase != ImportTaskPhase.REVIEW ||
+            current.hasSubmission || current.receipt != null) return
+        if (cause !is DomainFailure || cause.category == FailureCategory.UNKNOWN || cause.code == "internal_error") {
+            stopForInternalFailure(cause)
+        } else if (cause.code in invalidPreviewCodes) {
+            mutableState.value = current.copy(needsContextRefresh = true, itemsInitialized = false,
+                errorCode = cause.code.takeIf { it in closedImportSessions })
         }
     }
 
@@ -516,7 +508,10 @@ class CashImportTaskViewModel(
                         resolveRequest(request, command)
                         return@execute
                     }
-                    val gone = failure.code == "session_expired" && failure.status == 410 ||
+                    // 已确认在别处提交，且本机没有需要核实的操作时，只清理本地会话。
+                    val committedElsewhere = command == null && before.errorCode == "import_batch_already_committed" &&
+                        failure.status == 409 && failure.code == before.errorCode
+                    val gone = committedElsewhere || failure.code == "session_expired" && failure.status == 410 ||
                         failure.code == "session_not_found" && failure.status == 404 ||
                         failure.code == "session_closed" && failure.status == 409
                     if (!gone) throw failure
@@ -574,10 +569,12 @@ class CashImportTaskViewModel(
             invalidTask()
         }
         recoverySessionId = context.sessionId
-        val confirmedRefs = context.files.filter { it.status in setOf("ready", "partial") }.map { it.clientFileRef }.toSet()
-        mutableState.value = next.copy(busy = true, needsContextRefresh = true,
-            localFileFailures = next.localFileFailures.filterNot { it.clientFileRef in confirmedRefs },
-            unprocessedFileRefs = next.unprocessedFileRefs.filterNot { it in confirmedRefs })
+        val previousFiles = before.context?.files.orEmpty().associateBy { it.clientFileRef }
+        val accepted = context.files.filter { file ->
+            file.status in setOf("ready", "partial") ||
+                previousFiles[file.clientFileRef]?.fileRef?.let { it != file.fileRef } == true
+        }.mapTo(mutableSetOf()) { it.clientFileRef }
+        mutableState.value = next.withoutFileFailures(accepted).copy(busy = true, needsContextRefresh = true)
         if (context.state == "committed" && context.receiptId != null) publishReceipt(request, repository.receipt(context.receiptId))
         else {
             recovery.save(context.recoveryPointer())
@@ -601,9 +598,28 @@ class CashImportTaskViewModel(
         mutableState.value = accepted.copy(busy = true)
         if (originalCommand != null) check(state.value.receipt == receipt) { "import_receipt_not_accepted" }
         if (state.value.receipt?.receiptId == receipt.receiptId) {
-            recovery.save(ImportRecoveryPointer.Receipt(receipt.receiptId))
+            saveReceiptAndLoadCounts(request, receipt)
         }
         if (originalCommand != null && !current(request)) throw CancellationException("import_task_detached")
+    }
+
+    private suspend fun saveReceiptAndLoadCounts(request: ImportTaskRequest, receipt: ImportReceipt) {
+        try {
+            recovery.save(ImportRecoveryPointer.Receipt(receipt.receiptId))
+        } catch (failure: DomainFailure) {
+            if (failure.code != "import_recovery_unavailable") throw failure
+            throw DomainFailure("import_receipt_save_failed", failure.status, failure.category, cause = failure)
+        }
+        if (!current(request)) return
+        mutableState.value = state.value.copy(errorCode = null, errorDiagnostic = null)
+        if (receipt.pendingItemCount == null) loadPendingCounts(request, receipt)
+    }
+
+    private suspend fun loadPendingCounts(request: ImportTaskRequest, receipt: ImportReceipt) {
+        val updated = repository.withPendingCounts(receipt)
+        if (current(request) && state.value.receipt?.receiptId == updated.receiptId) {
+            mutableState.value = state.value.copy(receipt = updated, errorCode = null, errorDiagnostic = null)
+        }
     }
 
     private fun ImportContext.recoveryPointer(): ImportRecoveryPointer =
@@ -640,7 +656,7 @@ class CashImportTaskViewModel(
                     val failure = cause.safeFailure()
                     if (failure.category == FailureCategory.UNKNOWN || failure.code == "internal_error") stopForInternalFailure(cause)
                     mutableState.value = if (state.value.hasSubmission) state.value.confirmationFailed(request, failure, repository.requiresResolutionBeforeRetry)
-                    else state.value.copy(errorCode = failure.code, errorDiagnostic = failure.diagnostic, needsContextRefresh = state.value.needsContextRefresh || failure.code in setOf("plan_changed", "session_changed", "cash_import_worker_failed"))
+                    else state.value.copy(errorCode = failure.code, errorDiagnostic = failure.diagnostic, needsContextRefresh = state.value.needsContextRefresh || failure.code in invalidPreviewCodes)
                 }
             } finally {
                 mutableState.value = state.value.finishRequest(request)
@@ -650,9 +666,12 @@ class CashImportTaskViewModel(
     }
 }
 
+private fun DomainFailure.isUploadInterruption(): Boolean =
+    category == FailureCategory.RECOVERABLE && code != "internal_error"
+
 private fun DomainFailure.isRejectedWriteSetSize(): Boolean = code == "payload_too_large" && commitState == "not_committed"
 
 private const val MAX_CONCURRENT_IMPORT_UPLOADS = 3
-private val FATAL_IMPORT_UPLOAD_CODES = setOf("session_closed", "session_committed", "session_expired", "session_not_found", "workspace_forbidden")
+private val FATAL_IMPORT_UPLOAD_CODES = closedImportSessions + setOf("import_internal_error", "cash_import_worker_failed", "session_closed", "session_committed", "session_expired", "session_not_found", "workspace_forbidden")
 private fun Throwable.safeFailure(): DomainFailure = this as? DomainFailure ?: DomainFailure("unknown_error", 0, FailureCategory.UNKNOWN, cause = this)
 private fun invalidTask(): Nothing = throw DomainFailure("import_input_invalid", 0, FailureCategory.RECOVERABLE)

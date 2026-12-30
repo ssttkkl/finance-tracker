@@ -40,10 +40,29 @@ internal fun canAddCashImportFiles(
 ): Boolean = canWrite && state.canAddFiles &&
     (state.context?.files.orEmpty().map { it.clientFileRef } + pendingFiles.map { it.clientFileRef }).toSet().size < 20
 
+internal val ImportLocalFileFailure.needsNewFile: Boolean
+    get() = code in setOf("import_payload_invalid", "import_file_unsupported_type", "import_file_size_unavailable",
+        "import_file_too_large", "import_file_read_failed")
+
+private fun ImportContextFile.needsNewFile(failure: ImportLocalFileFailure?): Boolean =
+    failure?.needsNewFile ?: (status != "password_required" && issues.any { it.nextAction == "reselect_file" })
+
+internal fun ImportContextFile.retrySource(files: Map<String, FileSource>, failure: ImportLocalFileFailure? = null): FileSource? =
+    if (needsNewFile(failure)) null else files[clientFileRef]
+
+internal fun mergedImportAccount(members: List<ImportSourceAccount>): ImportSourceAccount =
+    members.first().copy(currencies = members.flatMap { it.currencies }.distinct(), rowCount = members.sumOf { it.rowCount })
+
 internal fun cashImportFileStepNotice(state: ImportTaskUiState): String? = when {
     state.context?.files.orEmpty().any { it.status == "password_required" } -> "cash_import_enter_password"
     state.localFileFailures.isNotEmpty() || state.context?.files.orEmpty().any { it.status == "failed" } -> "cash_import_fix_failed_files"
     else -> null
+}
+
+@Composable
+private fun ImportFileError(failure: ImportLocalFileFailure) {
+    Text(cashImportTaskErrorText(failure.code), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    failure.diagnostic?.let { CashImportDiagnostic(it) }
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -52,7 +71,7 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
     fileNames: Map<String, String>, pendingFiles: List<CashImportPendingFile>, removingClientFileRefs: Set<String>,
     onPendingFinished: (String) -> Unit, onRemovePending: (String) -> Unit,
     onPick: (String?) -> Unit, onRetry: (ImportContextFile, String) -> Unit,
-    onRetryLocal: (String) -> Unit, onRemoveLocal: (String) -> Unit,
+    onRetryLocal: (ImportLocalFileFailure) -> Unit, onRemoveLocal: (String) -> Unit,
     onRemove: (String) -> Unit, onSelectAccount: (String, String?) -> Unit,
     onMergeSameNameAcrossChannels: (Boolean) -> Unit,
     onCreateAccount: (ImportSourceAccount) -> Unit, mappingStep: Boolean, showAccountFeedback: Boolean,
@@ -101,6 +120,9 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
                     }
                     files.forEach { file ->
                         key(file.fileRef) {
+                            val failure = state.localFileFailures.firstOrNull { it.clientFileRef == file.clientFileRef }
+                            val needsNewFile = file.needsNewFile(failure)
+                            val needsPassword = file.status == "password_required" && !needsNewFile
                             var password by remember { mutableStateOf("") }
                             var passwordMissing by remember { mutableStateOf(false) }
                             val passwordFocus = remember { FocusRequester() }
@@ -108,7 +130,8 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
                                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    val name = file.displayName ?: cashImportSourceChannelLabel(file.sourceType.orEmpty())
+                                    val attemptedName = failure?.let { fileNames[it.clientFileRef] }
+                                    val name = attemptedName ?: file.displayName ?: cashImportSourceChannelLabel(file.sourceType.orEmpty())
                                     Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                                     RemoveCashImportFileButton(name, enabled = removeEnabled,
                                         tag = "cash.import.remove-file-${file.fileRef}", onClick = { onRemove(file.fileRef) })
@@ -119,35 +142,34 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
                                     "password_required" -> "cash_import_file_password"
                                     else -> "cash_import_file_failed"
                                 }
-                                val workerFailure = state.localFileFailures.any {
-                                    it.clientFileRef == file.clientFileRef && it.code == "cash_import_file_worker_failed"
+                                if (failure != null) {
+                                    ImportFileError(failure)
+                                } else {
+                                    statusLabel?.let { Text(localizedText(it), color = if (file.status in setOf("password_required", "failed")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall) }
+                                    file.issues.distinctBy { it.code }
+                                        .filterNot { needsPassword && it.code == "password_required" }
+                                        .forEach { Text(it.message, style = MaterialTheme.typography.bodySmall) }
+                                    file.diagnostic?.let { CashImportDiagnostic(it) }
                                 }
-                                if (workerFailure) Text(cashImportTaskErrorText("cash_import_file_worker_failed"),
-                                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                                else statusLabel?.let { Text(localizedText(it), color = if (file.status in setOf("password_required", "failed")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall) }
-                                file.issues.distinctBy { it.code }
-                                    .filterNot { file.status == "password_required" && it.code == "password_required" }
-                                    .forEach { Text(it.message, style = MaterialTheme.typography.bodySmall) }
-                                 file.diagnostic?.let { CashImportDiagnostic(it) }
-                                if (file.status == "password_required") OutlinedTextField(password, { password = it; passwordMissing = false }, label = { Text(localizedText("cash_import_password")) },
+                                if (needsPassword) OutlinedTextField(password, { password = it; passwordMissing = false }, label = { Text(localizedText("cash_import_password")) },
                                     visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !busy,
                                     isError = passwordMissing, supportingText = if (passwordMissing) ({ Text(localizedText("cash_import_enter_password")) }) else null,
                                     modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().focusRequester(passwordFocus).testTag("cash.import.password-${file.fileRef}"))
                                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                                     verticalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {
                                     if (file.canRetry || file.status == "failed") TextButton(onClick = {
-                                        if (file.status == "password_required" && password.isEmpty()) {
+                                        if (needsPassword && password.isEmpty()) {
                                             passwordMissing = true; passwordFocus.requestFocus()
                                         } else { onRetry(file, password); password = "" }
                                     }, enabled = !busy,
                                         modifier = Modifier.testTag("cash.import.retry-${file.fileRef}")) {
-                                        if (file.status == "password_required") {
+                                        if (needsPassword) {
                                             Icon(painterResource(Res.drawable.ic_arrow_forward), contentDescription = null,
                                                 modifier = Modifier.size(ButtonDefaults.IconSize))
                                             Spacer(Modifier.width(ButtonDefaults.IconSpacing))
                                             Text(localizedText("cash_import_password_submit"))
-                                        } else Text(localizedText("copy_e2d53a6d3a"))
+                                        } else Text(localizedText(if (needsNewFile) "cash_import_choose_again" else "copy_e2d53a6d3a"))
                                     }
                                 }
                             }
@@ -164,12 +186,12 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
                             Column(Modifier.fillMaxWidth().padding(vertical = 16.dp).testTag("cash.import.local-file-${failure.clientFileRef}"),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 fileNames[failure.clientFileRef]?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
-                                Text(cashImportTaskErrorText(failure.code), color = MaterialTheme.colorScheme.error)
+                                ImportFileError(failure)
                                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                                     itemVerticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { onRetryLocal(failure.clientFileRef) }, enabled = !busy && state.canAddFiles,
+                                    TextButton(onClick = { onRetryLocal(failure) }, enabled = !busy && state.canAddFiles,
                                         modifier = Modifier.testTag("cash.import.retry-local-${failure.clientFileRef}")) {
-                                        Text(localizedText("copy_e2d53a6d3a"))
+                                        Text(localizedText(if (failure.needsNewFile) "cash_import_choose_again" else "copy_e2d53a6d3a"))
                                     }
                                     RemoveCashImportFileButton(fileNames[failure.clientFileRef].orEmpty(), enabled = removeEnabled,
                                         tag = "cash.import.remove-local-${failure.clientFileRef}", onClick = { onRemoveLocal(failure.clientFileRef) })
@@ -200,19 +222,11 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
                     }
                 }
                 if (multipleChannels && state.mergeSameNameAcrossChannels) {
-                    // 合并同名账户：跨渠道同名只出现一条（各渠道各一笔），其余账户平铺，无第一级分组标题。
-                    val clusterByRef = mergeableAccountClusters(sourceAccounts)
-                        .flatMap { cluster -> cluster.map { it.sourceAccountRef to cluster } }.toMap()
-                    val used = mutableSetOf<String>()
-                    val entries = sourceAccounts.mapNotNull { account ->
-                        if (account.sourceAccountRef in used) null
-                        else (clusterByRef[account.sourceAccountRef] ?: listOf(account)).also { members ->
-                            used += members.map { it.sourceAccountRef }
-                        }
-                    }
+                    val entries = importAccountsByName(sourceAccounts)
                     entries.forEachIndexed { index, members ->
+                        val group = mergedImportAccount(members)
                         val target = state.choices.accountSelections
-                            .firstOrNull { it.sourceAccountRef == members.first().sourceAccountRef }?.target
+                            .firstOrNull { it.sourceAccountRef == group.sourceAccountRef }?.target
                         val memberLabels = mutableListOf<String>()
                         for (member in members) {
                             val channel = cashImportSourceChannelLabel(member.sourceType)
@@ -220,18 +234,18 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
                             memberLabels += if (account == null) channel else "$channel（$account）"
                         }
                         CashImportSourceAccountEntry(
-                            testRef = members.first().sourceAccountRef,
-                            title = members.first().displayName,
-                            matchName = members.first().displayName,
+                            testRef = group.sourceAccountRef,
+                            title = group.displayName,
+                            matchName = group.displayName,
                             suggestedAccountId = members.mapNotNull { it.suggestion?.accountId }.distinct().singleOrNull(),
                             memberLabels = memberLabels,
-                            rowCount = members.sumOf { it.rowCount },
-                            currencies = members.flatMap { it.currencies }.distinct(),
+                            rowCount = group.rowCount,
+                            currencies = group.currencies,
                             targetAccountId = target?.accountId,
                             accountState = accountState,
                             busy = busy,
-                            onSelect = { selected -> onSelectAccount(members.first().sourceAccountRef, selected) },
-                            onCreate = { onCreateAccount(members.first()) },
+                            onSelect = { selected -> onSelectAccount(group.sourceAccountRef, selected) },
+                            onCreate = { onCreateAccount(group) },
                         )
                         if (index != entries.lastIndex) HorizontalDivider()
                     }
@@ -432,7 +446,8 @@ internal fun cashImportTaskErrorText(code: String): String = when (code) {
     "import_file_read_failed" -> localizedText("copy_7265b90625")
     "import_file_picker_failed" -> localizedText("copy_cb28b5a6f2")
     "ledger_version_mismatch", "plan_changed", "session_changed", "entry_changed", "record_changed", "relation_context_changed", "rules_version_changed" -> localizedText("cash_import_changed")
-    "plan_expired", "session_expired" -> localizedText("cash_import_expired")
+    "import_batch_already_committed" -> localizedText("cash_import_committed_elsewhere")
+    "import_batch_expired", "import_batch_not_found", "plan_expired", "session_expired" -> localizedText("cash_import_expired")
     "plan_input_invalid" -> localizedText("cash_import_input_invalid")
     "import_payload_invalid" -> localizedText("cash_import_payload_invalid")
     "import_session_draft_too_large" -> localizedText("cash_import_content_too_large")
@@ -443,6 +458,9 @@ internal fun cashImportTaskErrorText(code: String): String = when (code) {
     "import_account_currency_required" -> localizedText("cash_import_currency_changed")
     "account_changed" -> localizedText("cash_import_account_changed")
     "account_directory_refresh_failed" -> localizedText("cash_import_account_directory_refresh_failed")
+    "import_session_storage_unavailable", "import_internal_error", "import_service_unavailable" -> localizedText("cash_import_service_failed")
+    "import_upload_paused" -> localizedText("cash_import_upload_paused")
+    "import_recovery_unavailable" -> localizedText("cash_import_recovery_unavailable")
     "network_unavailable" -> localizedText("copy_e0a1c9fd69")
     "unknown_error", "internal_error", "plan_build_failed", "cash_import_worker_failed", "cash_import_file_worker_failed", "account_result_invalid" -> localizedText("cash_import_system_error")
     "workspace_forbidden" -> localizedText("copy_dd9a4bdee0")

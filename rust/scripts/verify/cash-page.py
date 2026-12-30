@@ -1800,6 +1800,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert dropped["total_count"] == 2 and dropped["items"][0]["planned_action"] == "skip"
     dropped2 = online_page(collision,"processing",cursor=dropped["next_cursor"])
     assert dropped2["next_cursor"] is None and dropped2["items"][0]["row_ref"] != dropped["items"][0]["row_ref"]
+    assert dropped["items"][0]["file_ref"] != dropped2["items"][0]["file_ref"]
+    assert [part["items"][0].get("row_number") for part in [dropped, dropped2]] == [3, 3]
     online_page(collision,cursor=dropped["next_cursor"],status=400)
     unknown = """微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
@@ -1808,7 +1810,7 @@ with tempfile.TemporaryDirectory() as temp:
     invalid = unknown.rsplit("\n",2)[0] + "\n" + "2023-01-31 18:47:09,转账,朋友,午饭,,7.40,银行卡,转账成功,WX01,M01,\n"
     for mixed in (False, True):
         wx_session = import_call("batches", {})["batch_id"]
-        data = invalid + ("2023-02-01 12:00:00,商户消费,商户,午餐,支出,18,零钱,已支付,WX01,M02,\n" if mixed else "")
+        data = '"说明第一行\n第二行"\n' + invalid + ("2023-02-01 12:00:00,商户消费,商户,午餐,支出,18,零钱,已支付,WX01,M02,\n" if mixed else "")
         import_call("batches/"+wx_session+"/files?filename=direction.csv",data.encode())
         ready = import_call("context",dict(session_id=wx_session))
         assert ready["can_preview"] and len(ready["source_accounts"]) == int(mixed)
@@ -1817,6 +1819,9 @@ with tempfile.TemporaryDirectory() as temp:
         assert (checked["posted_count"],checked["draft_count"]) == (int(mixed),0)
         skipped, = online_page(checked,"processing")["items"]
         assert skipped["planned_action"] == "skip" and skipped["code"] == "direction_unrecognized"
+        assert (skipped.get("position_kind"), skipped.get("row_number")) == ("csv_record", 4)
+        assert set(skipped) == {"row_ref", "file_ref", "planned_action", "code", "message", "position_kind", "row_number"}
+        assert all(value not in json.dumps(skipped, ensure_ascii=False) for value in ["WX01", "朋友", "午饭", "direction.csv"])
         totals = summary(checked)
         assert totals["skipped_count"] == 1 and totals["all"]["count"] == int(mixed)
         assert [m["month"] for m in totals["all"]["months"]] == (["2023-02"] if mixed else [])
@@ -2544,7 +2549,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert (totals["posted_count"], totals["draft_count"], totals["skipped_count"]) == (1,3,2)
         assert totals["all"]["months"] == [month("2026-03","0","-20")]
         excluded = online_page(plan,"processing",limit=10)["items"]
-        assert {i["code"] for i in excluded} == {"payment_amount_invalid","payment_amount_mismatch"}
+        assert {i["code"]:i["row_number"] for i in excluded} == {"payment_amount_invalid":6, "payment_amount_mismatch":4}
         mismatch, broken, paid, unknown = online_page(plan,limit=10)["items"]
         assert mismatch["issue_codes"] == ["allocation_amount_mismatch"]
         assert broken["issue_codes"] == ["allocation_amount_missing"]
@@ -2583,6 +2588,45 @@ with tempfile.TemporaryDirectory() as temp:
         assert not after["issues"]
         print("支付宝付款项保留、异常行隔离、草稿补账户及入账重放通过")
     check_alipay_components()
+    def check_draft_reasons():
+        data = """交易时间,交易分类,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号
+2026-03-05 11:01:00,其他,未分类的付款,不计收支,20,余额(3元)&未知钱包(16元),交易成功,draft-fields
+"""
+        session = import_call("batches", {})["batch_id"]
+        import_call("batches/"+session+"/files?filename=fields.csv",data.encode())
+        ctx = import_call("context",dict(session_id=session))
+        balance, = ctx["source_accounts"]
+        plan = import_call("plans",dict(session_id=session,expected_session_revision=ctx["session_revision"],
+            account_selections=[target(balance,account)]))
+        initial = only_detail(plan)
+        expected = {"incomplete_record":"record_type","account_missing":"account_id","allocation_amount_mismatch":"components"}
+        assert set(initial["item"]["issue_codes"]) == set(expected), initial["item"]["issue_codes"]
+        def replan(base, choices):
+            return import_call("plans",dict(session_id=session,previous_plan_id=base["plan_id"],
+                expected_session_revision=base["session_revision"],account_selections=[target(balance,account)],
+                row_choices=choices))
+        first, last = initial["components"]
+        choice = dict(row_ref=initial["item"]["row_ref"], action="apply",
+            patch=dict(components=[first,dict(last,amount="17")]))
+        corrected = replan(plan,[choice])
+        assert set(only_detail(corrected)["item"]["issue_codes"]) == {"incomplete_record","account_missing"}
+        plan = replan(corrected,[])
+        assert set(only_detail(plan)["item"]["issue_codes"]) == set(expected)
+        tid = results(submit(plan,"draft-reasons"))["items"][0]["transaction_id"]
+        before = record(tid)
+        assert {issue["code"]:issue["field_path"] for issue in before["issues"]} == expected, before["issues"]
+        first, last = before["fields"]["components"]
+        change = dict(intent="finalize_draft",transaction_id=tid,expected_revision=before["row_revision"],
+            patch=dict(components=[first,dict(last,account_id=credit,amount="17")],
+                record_type="other",record_subtype="not_applicable"),member_patches=[],relation_choices=[])
+        final = mutation("plans", change)
+        body = dict(expected_plan_revision=final["plan_revision"])
+        receipt = mutation("plans/"+final["plan_id"]+"/commit",body,"finish-draft-reasons")
+        assert receipt["summary"] == {"finalized_draft":1}
+        after = record(tid)
+        assert after["state"] == "posted" and not after["issues"]
+        print("类型、账户、分摊合计同时提示及补齐通过")
+    check_draft_reasons()
     def check_pending_pair():
         header = """微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
@@ -3375,6 +3419,8 @@ with tempfile.TemporaryDirectory() as temp:
             save(incomplete,"funds-clear")
             cleared = current_money()
             assert cleared["state"] == "draft" and cleared["issues"]
+            missing = {i["field_path"] for i in cleared["issues"] if i["code"] == "incomplete_record"}
+            assert missing == {"amount", "occurred_at"}, missing
             assert cleared["fields"]["occurred_at"] is None and cleared["fields"]["amount"] is None
             assert cleared["fields"]["components"] == [dict(one,amount=None,account_id=None)]
             preview({},422,True)

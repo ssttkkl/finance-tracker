@@ -22,6 +22,7 @@
 | [现金流水：存储、展示与操作](cash-ledger/cash-ledger.md) | 从业务对象、展示与操作顺序到存储职责、API 和一致性边界 |
 | [导入、关系与同步流程](import/import-flow.md) | 当前主要导入和数据提交流程 |
 | [现金账单导入流程](import/cash-import-flow.md) | 现金导入主阅读入口：业务、后端执行、接口与数据衔接、局部重建及失败恢复 |
+| [现金账单导入全链路评审](reviews/cash-import.md) | 待补充的业务事实、重复流程与回归检查 |
 | [投资管理架构（历史）](investment/investment-management-architecture.md) | Python 后端时期的模块与 API 契约记录；实现已迁至 Kotlin 后端 |
 | [UI 设计约束](shared/ui-design-rules.md) | Compose UI 实现与审查规则 |
 | [设计系统组件登记](shared/design-system/registry.yaml) | 当前共享展示辅助项 |

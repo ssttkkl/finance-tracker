@@ -11,7 +11,7 @@ internal class CashImportItemsPagingSource(
     private val repository: CashImportLifecycleRepository,
     private val planId: String,
     private val confirmationStatus: String,
-    private val onInternalFailure: (Throwable) -> Unit = {},
+    private val onFailure: (String, String, Throwable) -> Unit = { _, _, _ -> },
     private val onPageLoaded: () -> Unit = {},
 ) : PagingSource<Int, ImportProjectedItem>() {
     override val jumpingSupported: Boolean = true
@@ -40,7 +40,7 @@ internal class CashImportItemsPagingSource(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (cause: Exception) {
-            if (cause !is com.finance.tracker.domain.DomainFailure || cause.category == com.finance.tracker.domain.FailureCategory.UNKNOWN || cause.code == "internal_error") onInternalFailure(cause)
+            onFailure(planId, confirmationStatus, cause)
             LoadResult.Error(cause)
         }
     }

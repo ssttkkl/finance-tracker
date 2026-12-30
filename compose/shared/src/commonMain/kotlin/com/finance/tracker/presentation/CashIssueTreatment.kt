@@ -90,8 +90,17 @@ internal fun CashSourcePatchValue(field: String, value: StructuredValue?, accoun
         if (parts.isEmpty()) Text(localizedText("display_not_provided"))
         parts.forEach { part ->
             val fields = (part as? StructuredObject)?.fields.orEmpty()
-            val name = accounts.firstOrNull { it.id.toString() == fields["account_id"].cashText() }?.name ?: localizedText("display_not_provided")
-            Text(listOfNotNull(name, fields["amount"].cashText() ?: "—", fields["currency"].cashText()).joinToString(" · "))
+            val id = fields["account_id"].cashText()
+            val name = if (id == null) listOfNotNull(fields["label"].cashText()?.takeIf { it.isNotBlank() },
+                localizedText("cash_import_account_needed")).joinToString(" · ")
+            else accounts.firstOrNull { it.id.toString() == id }?.name ?: localizedText("display_not_provided")
+            val amount = fields["amount"].cashText()
+            val label = if (amount == null) localizedText("cash_import_amount_needed")
+                else cashAmountWithCurrencyLabel(amount, fields["currency"].cashText())
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Text(label, style = MaterialTheme.typography.bodyMedium.withTabularNumbers())
+            }
         }
     } else {
         val lines = cashStatementLines(value)

@@ -59,7 +59,7 @@ class CashCurrentRecordApiDeviceTest {
             compose.waitUntil(15_000) { compose.onAllNodesWithTag("cash.current.detail").fetchSemanticsNodes().isNotEmpty() }
             compose.onAllNodesWithTag("cash.current.pending-draft").assertCountEquals(1)
             compose.onNodeWithTag("cash.current.sources-title").performScrollTo().assertExists()
-            compose.onNodeWithTag("cash.current.process-draft").performScrollTo().performClick()
+            compose.onNodeWithTag("cash.draft.editor").assertExists()
             compose.onNodeWithTag("cash.draft.save").performScrollTo().assertIsNotEnabled()
             val note = "设备保存 $width ${System.currentTimeMillis()}"
             compose.onNodeWithTag("cash.draft.note").performScrollTo().performTextReplacement(note)
@@ -69,8 +69,9 @@ class CashCurrentRecordApiDeviceTest {
             check(after.state == "draft")
             check(after.fields.fields["amount"] == before.fields.fields["amount"])
             check(after.fields.fields["components"] == before.fields.fields["components"])
-            compose.waitUntil(15_000) { compose.onAllNodesWithTag("cash.draft.editor").fetchSemanticsNodes().isEmpty() }
-            compose.waitUntil(15_000) { compose.onAllNodesWithText(note).fetchSemanticsNodes().size >= 2 }
+            compose.waitUntil(15_000) { compose.onAllNodesWithText(note).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("cash.draft.editor").assertExists()
+            compose.onNodeWithTag("cash.draft.save").performScrollTo().assertIsNotEnabled()
             screenshot("cash-current-$width-detail.png")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             compose.waitUntil(15_000) { compose.onAllNodesWithTag("cash.current.detail").fetchSemanticsNodes().isEmpty() }

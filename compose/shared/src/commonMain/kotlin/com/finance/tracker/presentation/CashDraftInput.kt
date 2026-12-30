@@ -5,6 +5,50 @@ import com.finance.tracker.domain.*
 
 internal val cashDraftScalarFields = listOf("amount", "currency", "occurred_at", "cash_granularity", "account_id", "record_type", "record_subtype", "category_id", "counterparty", "counterparty_account", "counterparty_account_attrs", "note")
 
+internal data class CashDraftEdit(
+    val dirty: Boolean = false,
+    val patch: StructuredObject? = StructuredObject(emptyMap()),
+    val missingFields: List<String> = emptyList(),
+    val errorCode: String? = null,
+    val fieldErrors: List<CashFormError> = emptyList(),
+) {
+    val hasChanges: Boolean get() = dirty || patch?.fields?.isNotEmpty() == true
+}
+
+internal fun cashDraftEdit(
+    record: CashCurrentRecord, values: Map<String, String>, changes: Map<String, String>,
+    allocationChanges: List<CashDraftAllocation>?, accounts: List<Account>, zone: String, dirty: Boolean,
+): CashDraftEdit {
+    val parts = allocationChanges ?: cashDraftInitialAllocations(record)
+    val missing = draftMissingFields(values, parts)
+    val errors = buildList {
+        addAll(validateCashScalarChanges(changes, zone))
+        validateCashAllocation(parts)?.let(::add)
+    }
+    if (errors.isNotEmpty()) return CashDraftEdit(dirty, null, missing, fieldErrors = errors)
+    val patch = try {
+        cashDraftPatch(record, changes, zone, allocationChanges).also { validateCashDraftFinancialPatch(record, it, accounts) }
+    } catch (failure: DomainFailure) {
+        val field = cashFieldErrorKeyFor(failure.code, split = values["cash_granularity"] == "aggregate")
+        return CashDraftEdit(dirty, null, missing, failure.code, listOfNotNull(field?.let { CashFormError(it.field, it.messageKey) }))
+    }
+    return CashDraftEdit(dirty, patch, missing)
+}
+
+// 只提示表单缺项。金额、币种、账户资格和能否转正式仍走保存校验。
+internal fun draftMissingFields(values: Map<String, String>, parts: List<CashDraftAllocation>): List<String> = buildList {
+    val split = values["cash_granularity"] == "aggregate"
+    val type = if (values["record_type"].isNullOrBlank()) "record_type" else "record_subtype"
+    for (field in listOf("amount", "currency", "occurred_at", type)) {
+        if (values[field]?.isBlank() == true) add(field)
+    }
+    if (split) {
+        if (parts.isEmpty() || parts.any { it.accountId.isBlank() }) add("account_id")
+        if (parts.isEmpty() || parts.any { it.amount.isBlank() }) add("components")
+        if ("currency" !in this && parts.any { it.currency.isBlank() }) add("currency")
+    } else if (values["account_id"]?.isBlank() == true) add("account_id")
+}
+
 internal data class CashDraftAllocation(val componentId: String?, val ordinal: Int, val accountId: String, val amount: String, val currency: String)
 internal data class CashDraftAllocationInput(val parts: List<CashDraftAllocation>, val singleChosen: Boolean = false) {
     fun switchMode() = copy(singleChosen = false)
@@ -37,6 +81,17 @@ internal fun cashDraftSingleAllocationMatches(values: Map<String, String>, alloc
         (part.amount == values["amount"].orEmpty() || displayDecimalCompare(part.amount, values["amount"]) == 0)
 }
 
+internal fun LedgerOptions.draftSubtype(type: String?, current: String? = null): String {
+    val choices = recordTypes.firstOrNull { it.value == type }?.subtypes.orEmpty()
+    return current?.takeIf { value -> choices.any { it.value == value } } ?: choices.singleOrNull()?.value.orEmpty()
+}
+
+internal fun Map<String, String>.withDraftSubtype(options: LedgerOptions): Map<String, String> {
+    if (get("record_subtype") != "") return this
+    val subtype = options.draftSubtype(get("record_type"))
+    return if (subtype.isBlank()) this else this + ("record_subtype" to subtype)
+}
+
 internal fun cashDraftInitialValues(record: CashCurrentRecord): Map<String, String> = cashRecordInitialValues(record.fields, record.editableFields)
 
 internal fun cashRecordInitialValues(fields: StructuredObject, editableFields: List<String>): Map<String, String> = cashDraftScalarFields.filter { it in editableFields }.associateWith { field ->
@@ -67,7 +122,8 @@ internal fun validateCashDraftFinancialPatch(record: CashCurrentRecord, patch: S
 }
 
 internal fun validateCashImportFinancialPatch(original: StructuredObject, patch: StructuredObject, accounts: List<Account>) {
-    if (patch.fields.keys.none { it in setOf("amount", "currency", "account_id", "cash_granularity", "components") }) return
+    if (original.fields["cash_granularity"].cashText() != "aggregate" &&
+        patch.fields.keys.none { it in setOf("amount", "currency", "account_id", "cash_granularity", "components") }) return
     fun invalid(): Nothing = throw DomainFailure("invalid_allocation", 0, FailureCategory.RECOVERABLE)
     val fields = original.fields + patch.fields
     val amount = fields["amount"].cashText()?.takeIf(::isExactDecimalString)
@@ -92,9 +148,11 @@ internal fun validateCashImportFinancialPatch(original: StructuredObject, patch:
     if (amount != null) {
         val sign = displayDecimalSign(amount)!!
         if (parts.any { part -> displayDecimalSign(part.amount)?.let { it != 0 && it != sign } == true }) invalid()
-        if (parts.isNotEmpty() && parts.all { isExactDecimalString(it.amount) }) {
-            val total = parts.fold("0") { sum, part -> displayDecimalAdd(sum, part.amount) ?: invalid() }
-            if (displayDecimalCompare(total, amount) != 0) invalid()
+        if (parts.isNotEmpty()) {
+            val known = parts.filter { it.amount.isNotBlank() }
+            val total = known.fold("0") { sum, part -> displayDecimalAdd(sum, part.amount) ?: invalid() }
+            val compared = displayDecimalCompare(displayDecimalAbs(total), displayDecimalAbs(amount)) ?: invalid()
+            if (compared > 0 || known.size == parts.size && compared != 0) invalid()
         }
     }
 }

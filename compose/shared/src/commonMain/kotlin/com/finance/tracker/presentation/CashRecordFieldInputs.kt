@@ -9,7 +9,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -22,10 +21,11 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
     semanticPrefix: String, bookingContent: (@Composable () -> Unit)? = null,
     fieldErrors: Map<String, String> = emptyMap(), errorRevision: Int = 0,
     forCreation: Boolean = false, creationTimeZone: String? = null,
+    openingField: String? = null, selectSingleSubtype: Boolean = false,
+    firstErrorField: String? = fieldErrors.keys.firstOrNull(),
     onChange: (String, String) -> Unit) {
     val creationForm = forCreation || creationTimeZone != null
     val split = values["cash_granularity"] == "aggregate"
-    val firstErrorField = fieldErrors.keys.firstOrNull()
     val firstErrorRequester = remember { BringIntoViewRequester() }
     val firstErrorFocus = remember { FocusRequester() }
     LaunchedEffect(firstErrorField, errorRevision) {
@@ -40,7 +40,10 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
         if (value.isEmpty() || options.any { it.first == value }) options else options + (value to unavailable)
     val selectedAccount = accounts.firstOrNull { it.id.toString() == values["account_id"] }
     val selectedType = options.recordTypes.firstOrNull { it.value == values["record_type"] }
-    val visible = editableFields.filter { it in values && it in cashDraftScalarFields && !(it == "account_id" && split) }.toSet()
+    val noSubtype = selectSingleSubtype && values["record_subtype"] == "not_applicable" &&
+        selectedType?.subtypes?.singleOrNull()?.value == "not_applicable"
+    val visible = editableFields.filter { it in values && it in cashDraftScalarFields &&
+        !(it == "account_id" && split) && !(it == "record_subtype" && noSubtype) }.toSet()
     @Composable
     fun Field(field: String, modifier: Modifier = Modifier) {
         val fieldLabel = cashFieldLabel(field)?.let { localizedText(it) } ?: return
@@ -74,7 +77,12 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
                     { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.category_id",
                     accessibleLabel = label.takeIf { optional }, errorMessage = fieldError)
                 "record_type" -> ChoicePicker(label, value, optionsWithCurrent(value, listOf("" to localizedText("display_not_provided")) + options.recordTypes.map { it.value to cashRecordTypeLabel(it.value, options) }),
-                    { next -> onChange(field, next); if (next != value && "record_subtype" in values) onChange("record_subtype", "") }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.record_type", errorMessage = fieldError)
+                    { next ->
+                        onChange(field, next)
+                        if (next != value && "record_subtype" in values) {
+                            onChange("record_subtype", if (selectSingleSubtype) options.draftSubtype(next, values["record_subtype"]) else "")
+                        }
+                    }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.record_type", errorMessage = fieldError)
                 "record_subtype" -> ChoicePicker(label, value, optionsWithCurrent(value, listOf("" to localizedText("display_not_provided")) + selectedType?.subtypes.orEmpty().map { it.value to it.label }),
                     { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.record_subtype", errorMessage = fieldError)
                 "counterparty_account_attrs" -> {
@@ -90,7 +98,12 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
                 }
                 else -> {
                     val localAmountInvalid = field == "amount" && value.isNotEmpty() && !isExactDecimalString(value)
-                    val labelModifier = if (optional) Modifier.semantics { contentDescription = label } else Modifier
+                    val labelModifier = when {
+                        LocalWebFormMenus.current -> Modifier.webFormLabel(label,
+                            fieldError ?: if (localAmountInvalid) localizedText("copy_d9ea7affdf") else null)
+                        optional -> Modifier.accessibleTextFieldLabel(label)
+                        else -> Modifier
+                    }
                     OutlinedTextField(value, { onChange(field, it) }, label = { Text(label) }, enabled = !busy,
                         singleLine = field != "note",
                         isError = fieldError != null || localAmountInvalid,
@@ -102,9 +115,15 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
                         modifier = Modifier.fillMaxWidth().then(focusModifier).testTag("$semanticPrefix.$field").then(labelModifier).then(errorModifier))
                 }
             }
-            if (fieldError != null && field == "components") {
+        }
+    }
+    @Composable
+    fun BookingContent() {
+        Column(if (firstErrorField == "components") Modifier.bringIntoViewRequester(firstErrorRequester) else Modifier) {
+            bookingContent?.invoke()
+            fieldErrors["components"]?.let {
                 Text(
-                    fieldError,
+                    it,
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.testTag("$semanticPrefix.components.error"),
@@ -117,28 +136,24 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
         "cash_counterparty_information" to listOf("counterparty", "counterparty_account", "counterparty_account_attrs"),
     ).map { (title, fields) -> title to fields.filter { it in visible } }.filter { it.second.isNotEmpty() || it.first == "cash_booking_information" && bookingContent != null }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        val allocationFirst = split && openingField == "components"
+        if (allocationFirst) BookingContent()
         groups.forEach { (title, fields) ->
             Column(Modifier.fillMaxWidth().testTag("$semanticPrefix.group-$title"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (groups.size > 1) Text(localizedText(title), style = MaterialTheme.typography.titleSmall)
+                val first = when (openingField) {
+                    "record_type", "record_subtype" -> listOf("record_type", "record_subtype")
+                    "account_id", "occurred_at" -> listOf(openingField)
+                    else -> emptyList()
+                }.filter { it in fields }
+                first.forEach { Field(it) }
                 val moneyPair = "amount" in fields && "currency" in fields
                 if (moneyPair) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Field("amount", Modifier.weight(if (!creationForm && sizeClass == WindowSizeClass.COMPACT) 2f else 1f))
                     Field("currency", if (creationForm) Modifier.width(cashCreationCurrencyWidth) else Modifier.weight(1f))
                 }
-                fields.filterNot { moneyPair && it in setOf("amount", "currency") }.forEach { Field(it) }
-                if (title == "cash_booking_information") {
-                    Column(if (firstErrorField == "components") Modifier.bringIntoViewRequester(firstErrorRequester) else Modifier) {
-                        bookingContent?.invoke()
-                        fieldErrors["components"]?.let {
-                            Text(
-                                it,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.testTag("$semanticPrefix.components.error"),
-                            )
-                        }
-                    }
-                }
+                (fields - first.toSet()).filterNot { moneyPair && it in setOf("amount", "currency") }.forEach { Field(it) }
+                if (title == "cash_booking_information" && !allocationFirst) BookingContent()
             }
         }
     }

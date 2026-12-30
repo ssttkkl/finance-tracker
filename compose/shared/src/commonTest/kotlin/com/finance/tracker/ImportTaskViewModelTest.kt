@@ -38,6 +38,64 @@ class ImportTaskViewModelTest {
         assertNull(vm.state.value.internalFailure)
     } }
 
+    @Test fun retryAfterLocalReceiptWriteFailureSavesItBeforeReadingCounts() = runTest { task { vm, repo, store ->
+        repo.confirmationReceipt = taskReceipt().copy(needsAttentionCount = null, pendingItemCount = null)
+        store.beforeSave = { if (it is ImportRecoveryPointer.Receipt) {
+            throw DomainFailure("import_recovery_unavailable", 0, FailureCategory.RECOVERABLE)
+        } }
+        vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
+        vm.confirm(); advanceUntilIdle()
+        assertTrue(vm.state.value.receiptSaveFailed)
+        assertEquals(repo.confirmationReceipt, vm.state.value.receipt)
+        assertTrue(store.pointer is ImportRecoveryPointer.Submission)
+        assertEquals(0, repo.pendingReads)
+        store.beforeSave = {}
+        vm.refresh(); advanceUntilIdle()
+        assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
+        assertNull(vm.state.value.errorCode)
+        assertEquals(0L, vm.state.value.receipt?.pendingItemCount)
+        assertEquals(1, repo.pendingReads)
+        assertEquals(1, repo.confirmations.size)
+    } }
+
+    @Test fun retryAfterLocalReceiptWriteFailureDoesNotReadKnownCounts() = runTest { task { vm, repo, store ->
+        store.beforeSave = { if (it is ImportRecoveryPointer.Receipt) {
+            throw DomainFailure("import_recovery_unavailable", 0, FailureCategory.RECOVERABLE)
+        } }
+        vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
+        vm.confirm(); advanceUntilIdle()
+        assertTrue(vm.state.value.receiptSaveFailed)
+        store.beforeSave = {}
+        vm.refresh(); advanceUntilIdle()
+        assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
+        assertNull(vm.state.value.errorCode)
+        assertEquals(0, repo.pendingReads)
+        assertEquals(1, repo.confirmations.size)
+    } }
+
+    @Test fun acceptedFileIssueIsNotMaskedByAnUnneededSessionSave() = runTest { task { vm, repo, store ->
+        vm.restore(); advanceUntilIdle()
+        var writes = 0
+        store.beforeSave = {
+            if (++writes == 1) throw DomainFailure("import_recovery_unavailable", 0, FailureCategory.RECOVERABLE)
+        }
+        val issue = ImportIssue("statement_unreadable", "请重新选择文件", null, "file", "reselect_file")
+        val failed = ImportContextFile("ref", "slot", "one.csv", null, "failed", 0, listOf(issue), true)
+        repo.uploadHandler = { _, _, progress ->
+            repo.current = repo.current.copy(revision = 4, files = listOf(failed))
+            progress(repo.current)
+            ImportUploadBatch(repo.current, emptyList(), null)
+        }
+        vm.upload(listOf(ImportUpload("slot", taskFile())))
+        advanceUntilIdle()
+        assertEquals(failed, vm.state.value.context?.files?.single())
+        assertTrue(vm.state.value.localFileFailures.isEmpty())
+        assertTrue(vm.state.value.unprocessedFileRefs.isEmpty())
+        assertEquals(0, writes)
+        assertEquals(1, repo.uploadCalls.size)
+        assertEquals(ImportRecoveryPointer.Session(TASK_SESSION), store.pointer)
+    } }
+
     @Test fun failedReceiptDeliveryKeepsSuccessAndTheOriginalSubmission() = runTest { task { vm, repo, store ->
         repo.confirmationReceipt = taskReceipt()
         val bug = IllegalStateException("recovery save failed")
@@ -120,11 +178,10 @@ class ImportTaskViewModelTest {
         assertFalse(vm.state.value.canAddFiles)
     } }
 
-    @Test fun uploadRecoveryBugStopsQueueWithoutLosingAcceptedContext() = runTest { task { vm, repo, store ->
+    @Test fun uploadBugStopsQueueWithoutLosingAcceptedContext() = runTest { task { vm, repo, _ ->
         vm.restore(); advanceUntilIdle()
-        val bug = IllegalStateException("recovery bug")
-        store.beforeSave = { throw bug }
-        repo.uploadHandler = { _, _, progress -> progress(repo.current); ImportUploadBatch(repo.current, emptyList(), null) }
+        val bug = IllegalStateException("upload failed after progress")
+        repo.uploadHandler = { _, _, progress -> progress(repo.current); throw bug }
         vm.upload((1..6).map { ImportUpload("bug-$it", taskFile()) })
         advanceUntilIdle()
         assertSame(bug, vm.state.value.internalFailure)
@@ -170,34 +227,74 @@ class ImportTaskViewModelTest {
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
         assertEquals("pending", vm.state.value.filter)
         repo.pageFailure = DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE)
-        vm.loadItems("pending"); advanceUntilIdle()
+        val source = CashImportItemsPagingSource(repo, TASK_PLAN, "pending") { vm.markItemsLoaded(TASK_PLAN, "pending") }
+        assertTrue(source.load(PagingSource.LoadParams.Refresh(0, 20, true)) is PagingSource.LoadResult.Error)
         assertFalse(vm.state.value.itemsInitialized)
         assertFalse(vm.state.value.canConfirm)
         vm.confirm(); advanceUntilIdle()
         assertTrue(repo.confirmations.isEmpty())
         repo.pageFailure = null
         repo.pages.add(ImportItemPage(listOf(taskItem("pending-page")), null))
-        vm.loadItems("pending"); advanceUntilIdle()
+        assertTrue(source.load(PagingSource.LoadParams.Refresh(0, 20, true)) is PagingSource.LoadResult.Page)
         assertTrue(vm.state.value.canConfirm)
-        assertTrue("pending-page" in vm.state.value.details)
+        assertTrue(vm.state.value.details.isEmpty())
     } }
 
     @Test fun previewAndRestoreDefaultToPendingUntilTheUserChoosesAll() = runTest { task { vm, repo, store ->
         repo.pendingCount = 1
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
         assertEquals("pending", vm.state.value.filter)
-        assertNull(vm.state.value.nextCursor)
+        assertFalse(vm.state.value.itemsInitialized)
         assertTrue(repo.pageCalls.isEmpty())
         val restored = CashImportTaskViewModel(repo, store)
         restored.restore(); advanceUntilIdle()
         assertEquals("pending", restored.state.value.filter)
-        assertNull(restored.state.value.nextCursor)
-        repo.pages.add(ImportItemPage(listOf(taskItem("pending-page")), "pending-cursor"))
-        vm.loadItems("pending"); advanceUntilIdle()
-        assertEquals(listOf("pending-page"), vm.state.value.items.map { it.itemId })
-        assertEquals("pending-cursor", vm.state.value.nextCursor)
+        assertFalse(restored.state.value.itemsInitialized)
+        repo.pages.add(ImportItemPage(listOf(taskItem("pending-page")), null))
+        val source = CashImportItemsPagingSource(repo, TASK_PLAN, "pending") { vm.markItemsLoaded(TASK_PLAN, "pending") }
+        val result = source.load(PagingSource.LoadParams.Refresh(0, 20, true)) as PagingSource.LoadResult.Page
+        assertEquals(listOf("pending-page"), result.data.map { it.itemId })
+        assertTrue(vm.state.value.itemsInitialized)
         assertEquals(listOf<Pair<String?, String>>(null to "pending"), repo.pageCalls)
-        assertTrue("pending-page" in vm.state.value.details)
+        assertTrue(vm.state.value.details.isEmpty())
+    } }
+
+    @Test fun aClosedSessionCannotConfirmAfterTheFirstPreviewPage() = runTest {
+        for ((code, status) in listOf("import_batch_expired" to 410, "import_batch_not_found" to 404,
+            "import_batch_already_committed" to 409)) task { vm, repo, _ ->
+            repo.pendingCount = 2
+            vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
+            vm.markItemsLoaded(TASK_PLAN, "pending")
+            assertTrue(vm.state.value.canConfirm)
+            repo.pageFailure = DomainFailure(code, status, FailureCategory.RECOVERABLE)
+            val source = CashImportItemsPagingSource(repo, TASK_PLAN, "pending", onFailure = vm::pageFailed)
+            assertTrue(source.load(PagingSource.LoadParams.Append(1, 1, true)) is PagingSource.LoadResult.Error)
+            assertFalse(vm.state.value.canConfirm)
+            assertEquals(code, vm.state.value.errorCode)
+            assertNull(vm.state.value.internalFailure)
+            val taskId = vm.state.value.taskId
+            if (status == 409) repo.cancelFailure = repo.pageFailure
+            vm.cancel(); advanceUntilIdle()
+            assertEquals(taskId, vm.state.value.cancelledTaskId)
+        }
+    }
+
+    @Test fun invalidatedPageRequiresANewPlanAndAStaleFilterCannotUnlockIt() = runTest { task { vm, repo, _ ->
+        repo.pendingCount = 2
+        vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
+        vm.markItemsLoaded(TASK_PLAN, "pending")
+        assertTrue(vm.state.value.canConfirm)
+        repo.pageFailure = DomainFailure("plan_changed", 409, FailureCategory.RECOVERABLE)
+        val source = CashImportItemsPagingSource(repo, TASK_PLAN, "pending", onFailure = vm::pageFailed)
+        assertTrue(source.load(PagingSource.LoadParams.Append(1, 1, true)) is PagingSource.LoadResult.Error)
+        assertFalse(vm.state.value.canConfirm)
+        assertTrue(vm.state.value.needsContextRefresh)
+        assertNull(vm.state.value.internalFailure)
+        repo.pageFailure = null
+        vm.restartPreview(); advanceUntilIdle()
+        vm.selectReviewFilter("all")
+        vm.markItemsLoaded(TASK_PLAN, "pending")
+        assertFalse(vm.state.value.itemsInitialized)
     } }
 
     @Test fun importItemsPagingSourceLoadsAbsolutePageWithFilteredPlaceholderCounts() = runTest {
@@ -400,7 +497,7 @@ class ImportTaskViewModelTest {
         vm.loadResults(ImportResultKind.RELATION); advanceUntilIdle()
         assertTrue(vm.state.value.resultPages[ImportResultKind.ROW]!!.projectionRefs.isEmpty())
         assertEquals(12, vm.state.value.resultPages[ImportResultKind.ROW]!!.projectionVersion)
-        assertTrue(vm.state.value.items.isEmpty())
+        assertFalse(vm.state.value.itemsInitialized)
     } }
 
     @Test fun unavailableCurrentLocationsKeepPermanentOutcomesAndCanRecoverAtANewerVersion() = runTest { task { vm, repo, _ ->
@@ -474,12 +571,19 @@ class ImportTaskViewModelTest {
         assertEquals(ImportSubmissionState.UNKNOWN, vm.state.value.submission)
     } }
 
-    @Test fun definiteResultStartsNewOnlyAfterRecoveryClearSucceeds() = runTest { task { vm, _, store ->
+    @Test fun definiteResultStartsNewOnlyAfterRecoveryClearSucceeds() = runTest { task { vm, repo, store ->
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle(); vm.confirm(); advanceUntilIdle()
         store.failClear = true
         vm.startNew(); advanceUntilIdle()
         assertNotNull(vm.state.value.receipt)
         assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
+        assertFalse(vm.state.value.receiptSaveFailed)
+        var saves = 0
+        store.beforeSave = { saves++ }
+        vm.refresh(); advanceUntilIdle()
+        assertEquals(0, saves)
+        assertEquals(0, repo.pendingReads)
+        assertEquals(1, repo.confirmations.size)
         store.failClear = false
         vm.startNew(); advanceUntilIdle()
         assertNull(store.pointer)
@@ -1046,6 +1150,114 @@ class ImportTaskViewModelTest {
         assertEquals(TASK_SESSION, repo.uploadCalls.single().second.sessionId)
     } }
 
+    @Test fun replacingAFileCanRecoverFromServiceAndContextReadFailuresInPlace() = runTest {
+        for ((status, beforeUpload) in listOf("failed" to false, "password_required" to false, "failed" to true)) task { vm, repo, _ ->
+            val issue = ImportIssue("statement_unreadable", "请重新选择文件", null, "file", "reselect_file")
+            val file = ImportContextFile("old", "slot", "one.csv", null, status, 0, listOf(issue), true)
+            repo.current = repo.current.copy(files = listOf(file), canPreview = false)
+            vm.restore(); advanceUntilIdle()
+            val fresh = taskFile()
+            val replacement = ImportUpload("slot", fresh, if (status == "password_required") "entry" else null)
+            val diagnostic = ImportDiagnostic("0123456789abcdef0123456789abcdef", "file_read", "request", emptyList(), 0)
+            repo.uploadHandler = { _, ctx, _ ->
+                if (beforeUpload) throw DomainFailure("import_internal_error", 503, FailureCategory.RECOVERABLE, diagnostic = diagnostic)
+                ImportUploadBatch(ctx, emptyList(), ImportUploadInterruption("import_internal_error", 503,
+                    null, listOf("slot"), diagnostic))
+            }
+            vm.upload(listOf(replacement), file.fileRef); advanceUntilIdle()
+            assertEquals(diagnostic, vm.state.value.localFileFailures.single().diagnostic)
+            assertNull(vm.state.value.errorDiagnostic)
+            assertTrue(vm.state.value.needsContextRefresh)
+            repo.contextFailure = DomainFailure("request_failed", 503, FailureCategory.RECOVERABLE)
+            vm.refresh(); advanceUntilIdle()
+            assertTrue(vm.state.value.needsContextRefresh)
+            repo.contextFailure = null
+            vm.refresh(); advanceUntilIdle()
+            val refreshed = vm.state.value
+            assertTrue(refreshed.canEdit)
+            assertEquals(ImportTaskPhase.PREPARE, refreshed.phase)
+            assertEquals(1, repo.uploadCalls.size)
+            assertEquals(listOf("slot"), refreshed.unprocessedFileRefs)
+            val failure = refreshed.localFileFailures.single()
+            assertEquals("import_internal_error", failure.code)
+            assertEquals(diagnostic, failure.diagnostic)
+            assertNull(refreshed.errorDiagnostic)
+            assertSame(fresh, file.retrySource(mapOf("slot" to fresh), failure))
+            assertTrue(repo.events.isEmpty())
+            repo.uploadHandler = { files, _, progress ->
+                assertSame(fresh, files.single().file)
+                repo.current = repo.current.copy(revision = 3, canPreview = true,
+                    files = listOf(file.copy(fileRef = "new", status = "ready", issues = emptyList())))
+                progress(repo.current)
+                ImportUploadBatch(repo.current, emptyList(), null)
+            }
+            vm.upload(listOf(replacement), file.fileRef); advanceUntilIdle()
+            assertEquals("new", vm.state.value.context?.files?.single()?.fileRef)
+            assertTrue(vm.state.value.localFileFailures.isEmpty())
+            assertTrue(vm.state.value.unprocessedFileRefs.isEmpty())
+            assertNull(vm.state.value.errorDiagnostic)
+        }
+    }
+
+    @Test fun serviceFailureStopsQueuedUploadsAndKeepsTheDiagnostic() = runTest {
+        for (status in listOf(500, 503)) task { vm, repo, _ ->
+            vm.restore(); advanceUntilIdle()
+            val code = if (status == 500) "import_internal_error" else "import_session_storage_unavailable"
+            val release = CompletableDeferred<Unit>()
+            fun diagnosticFor(ref: String) = ImportDiagnostic(ref.last().toString().repeat(32), "file_read", "request", emptyList(), 0)
+            repo.uploadHandler = { files, context, _ ->
+                release.await()
+                val ref = files.single().clientFileRef
+                val diagnostic = diagnosticFor(ref)
+                if (status == 503) throw DomainFailure(code, status, FailureCategory.RECOVERABLE, diagnostic = diagnostic)
+                ImportUploadBatch(context, emptyList(), ImportUploadInterruption(code, status, null, listOf(ref), diagnostic))
+            }
+            val uploads = (1..6).map { ImportUpload("file$it", taskFile()) }
+            vm.upload(uploads); runCurrent()
+            release.complete(Unit)
+            advanceUntilIdle()
+            assertTrue(repo.uploadCalls.size in 2..3)
+            assertNull(vm.state.value.errorCode)
+            assertNull(vm.state.value.errorDiagnostic)
+            assertEquals(uploads.map { it.clientFileRef }.toSet(), vm.state.value.unprocessedFileRefs.toSet())
+            assertEquals(repo.current.sessionId, vm.state.value.context?.sessionId)
+            assertNull(vm.state.value.internalFailure)
+            assertFalse(vm.state.value.canConfirm)
+            val refs = vm.state.value.localFileFailures.filter { it.code == code }.map { it.clientFileRef }
+            assertEquals(repo.uploadCalls.size, refs.size)
+            for (ref in refs) {
+                val failure = vm.state.value.localFileFailures.single { it.clientFileRef == ref }
+                assertEquals(diagnosticFor(ref), failure.diagnostic)
+                vm.removeLocalFileFailure(ref)
+                assertNull(vm.state.value.errorDiagnostic)
+            }
+            assertNull(vm.state.value.errorCode)
+            assertNull(vm.state.value.errorDiagnostic)
+            assertTrue(vm.state.value.localFileFailures.all { it.code == "import_upload_paused" })
+        }
+    }
+
+    @Test fun replacementAcceptedBeforeRecoveryStorageFailsIsNotAnUnprocessedFile() = runTest { task { vm, repo, store ->
+        val old = ImportContextFile("old", "slot", "old.csv", null, "failed", 0, emptyList(), true)
+        repo.current = repo.current.copy(files = listOf(old), canPreview = false)
+        vm.restore(); advanceUntilIdle()
+        store.failSave = true
+        repo.uploadHandler = { _, ctx, progress ->
+            repo.current = ctx.copy(revision = 3, files = listOf(old.copy(fileRef = "new", status = "ready")))
+            progress(repo.current)
+            ImportUploadBatch(repo.current, emptyList(), null)
+        }
+        vm.upload(listOf(ImportUpload("slot", taskFile())), old.fileRef); advanceUntilIdle()
+        assertEquals("import_recovery_unavailable", vm.state.value.errorCode)
+        assertTrue(vm.state.value.localFileFailures.isEmpty())
+        assertTrue(vm.state.value.unprocessedFileRefs.isEmpty())
+        assertTrue(vm.state.value.needsContextRefresh)
+        store.failSave = false
+        vm.refresh(); advanceUntilIdle()
+        assertEquals("new", vm.state.value.context?.files?.single()?.fileRef)
+        assertEquals(1, repo.uploadCalls.size)
+    } }
+
     @Test fun fatalUploadMarksQueuedFilesAsUnprocessed() = runTest { task { vm, repo, _ ->
         vm.restore(); advanceUntilIdle()
         repo.uploadHandler = { files, _, _ ->
@@ -1082,13 +1294,18 @@ class ImportTaskViewModelTest {
     } }
 
     @Test fun pagesDetailsAndRowChoicesUseCurrentPlanAndFullInputs() = runTest { task { vm, repo, _ ->
+        repo.pendingCount = 2
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
-        repo.pages.addAll(listOf(ImportItemPage(listOf(taskItem("one")), "opaque/+"), ImportItemPage(listOf(taskItem("two")), null)))
-        vm.loadItems("pending"); advanceUntilIdle()
-        vm.loadItems("pending", append = true); advanceUntilIdle()
-        assertEquals(listOf("one", "two"), vm.state.value.items.map { it.itemId })
-        assertEquals(listOf(null to "pending", "opaque/+" to "pending"), repo.pageCalls)
+        repo.pages.addAll(listOf(ImportItemPage(listOf(taskItem("one")), null, totalCount = 2),
+            ImportItemPage(listOf(taskItem("two")), null, totalCount = 2)))
+        val source = CashImportItemsPagingSource(repo, TASK_PLAN, "pending") { vm.markItemsLoaded(TASK_PLAN, "pending") }
+        val first = source.load(PagingSource.LoadParams.Refresh(0, 1, true)) as PagingSource.LoadResult.Page
+        val next = source.load(PagingSource.LoadParams.Append(assertNotNull(first.nextKey), 1, true)) as PagingSource.LoadResult.Page
+        assertEquals(listOf("one", "two"), (first.data + next.data).map { it.itemId })
+        assertEquals(listOf<Triple<Int?, Int, String>>(Triple(0, 1, "pending"), Triple(1, 1, "pending")), repo.indexedCalls)
+        assertTrue(vm.state.value.details.isEmpty())
         vm.loadDetail("one"); advanceUntilIdle()
+        assertEquals(setOf("one"), vm.state.value.details.keys)
         vm.editRow(ImportRecordChoice("f:r1", ImportRowDecision.APPLY, StructuredObject(mapOf("note" to StructuredNull))))
         vm.preview(); advanceUntilIdle()
         assertEquals(StructuredNull, repo.lastChoices?.rows?.single()?.patch?.fields?.get("note"))
@@ -1184,7 +1401,7 @@ class ImportTaskViewModelTest {
         assertEquals(listOf(ImportFrozenCommand(TASK_PLAN, 3, "original")), repo.confirmations)
         assertEquals(ImportTaskPhase.RESULT, vm.state.value.phase)
         assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
-        assertTrue(vm.state.value.items.isEmpty())
+        assertFalse(vm.state.value.itemsInitialized)
     } }
 
     @Test fun failedLocalSaveNeverSendsAndRetriesSameFrozenCommand() = runTest { task { vm, repo, store ->
@@ -1339,6 +1556,11 @@ internal class TaskRepository : CashImportLifecycleRepository {
     val resolveCalls = mutableListOf<Pair<String, String>>()
     val resolutions = ArrayDeque<ImportResolveResult>()
     var confirmationReceipt = taskReceipt()
+    var pendingReads = 0
+    override suspend fun withPendingCounts(receipt: ImportReceipt): ImportReceipt {
+        pendingReads++
+        return receipt.copy(pendingItemCount = 0, needsAttentionCount = 0)
+    }
     var deliverTwice = false
     var confirmationCompletions = 0
     var resolutionCompletions = 0

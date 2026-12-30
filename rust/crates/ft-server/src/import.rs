@@ -67,6 +67,14 @@ impl Entry {
         document.rows[line.row].source_line(document.position)
     }
 
+    fn source_position(&self, line: &Line) -> Option<(&'static str, usize)> {
+        let kind = match self.data.files[line.file].document.position? {
+            ft_import::SourcePosition::CsvRecord(_) => "csv_record",
+            ft_import::SourcePosition::WorksheetRow(_) => "worksheet_row",
+        };
+        Some((kind, self.source_line(line)))
+    }
+
     fn single(&self) -> Option<i64> {
         match self.accounts.as_slice() {
             [id] => *id,
@@ -426,6 +434,7 @@ impl Component {
 struct Allocation {
     parts: Vec<Component>,
     draft: bool,
+    amount_mismatch: bool,
 }
 
 impl Allocation {
@@ -495,6 +504,7 @@ fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
                 amount: Some(parent),
             }],
             draft: row.record_type.is_empty() || entry.accounts[group].is_none(),
+            amount_mismatch: false,
         });
     }
     let mut total = Amount::default();
@@ -531,9 +541,13 @@ fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
             amount,
         });
     }
+    let amount_mismatch = !parts.is_empty()
+        && parts.iter().all(|part| part.amount.is_some())
+        && total != Amount::from_fact(&row.amount)?;
     Ok(Allocation {
         parts,
-        draft: draft || total != Amount::from_fact(&row.amount)?,
+        draft: draft || amount_mismatch,
+        amount_mismatch,
     })
 }
 
@@ -1736,6 +1750,7 @@ mod tests {
                 amount: Some(Money::parse("-30").unwrap()),
             }],
             draft: false,
+            amount_mismatch: false,
         };
         assert!(assigned
             .matches_components(r#"[[1,"-30.00","CNY"]]"#, "CNY")

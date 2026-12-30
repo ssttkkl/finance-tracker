@@ -25,7 +25,7 @@ class ImportAccountViewModelTest {
         }
     }
 
-    @Test fun reloadedCatalogReplacesOldDetailsWithoutLosingUndo() = runTest {
+    @Test fun reloadedCatalogReplacesOldDetails() = runTest {
         accountTask { vm, repo, _ ->
             vm.restore()
             advanceUntilIdle()
@@ -38,52 +38,8 @@ class ImportAccountViewModelTest {
             advanceUntilIdle()
             assertEquals("日常余额", vm.state.value.accounts.single().name)
             assertTrue(vm.state.value.currentAccounts.isEmpty())
-            assertEquals(setOf("1"), vm.state.value.changedAccountIds)
         }
     }
-
-    @Test fun onlineFrozenUndoSurvivesGoingOfflineBeforeItsFirstRequest() = runTest {
-        for (pauseAtVerification in listOf(false, true)) accountTask { vm, repo, recovery ->
-            vm.restore(); advanceUntilIdle()
-            val original = repo.current
-            vm.update(original, accountPatch("Temporary")); advanceUntilIdle()
-            val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
-            var online = true
-            val pause: suspend (String) -> Unit = { entered.complete(Unit); release.await() }
-            if (pauseAtVerification) recovery.beforeVerify = pause else recovery.beforeAdd = pause
-            vm.undo(canSubmit = { online })
-            entered.await(); online = false; release.complete(Unit); advanceUntilIdle()
-            assertEquals(1, repo.writes.size)
-            val key = recovery.keys().single()
-            assertEquals(listOf(key), vm.state.value.pendingKeys)
-            assertEquals("network_unavailable", vm.state.value.undoFailures["1"])
-            online = true; advanceUntilIdle()
-            assertEquals(1, repo.writes.size)
-            vm.retryOriginal(key); advanceUntilIdle()
-            val retry = repo.writes.last()
-            assertEquals(2, repo.writes.size)
-            assertEquals(key, retry.key)
-            assertEquals(2L, retry.revision)
-            assertEquals(accountPatch(original.name), retry.patch)
-            assertTrue(recovery.keys().isEmpty())
-        }
-    }
-
-    @Test fun undoCannotPrepareANewWriteAfterItsAccountReadGoesOffline() = runTest { accountTask { vm, repo, recovery ->
-        vm.restore(); advanceUntilIdle()
-        vm.update(repo.current, accountPatch("Temporary")); advanceUntilIdle()
-        assertEquals(1, repo.writes.size)
-        val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
-        var online = true
-        repo.beforeAccount = { entered.complete(Unit); release.await() }
-        vm.undo(canSubmit = { online })
-        entered.await(); online = false; release.complete(Unit); advanceUntilIdle()
-        assertEquals(1, repo.writes.size)
-        assertTrue(recovery.keys().isEmpty())
-        assertTrue(vm.state.value.pendingKeys.isEmpty())
-        assertTrue(vm.state.value.needsExitDecision)
-        assertEquals("network_unavailable", vm.state.value.undoFailures["1"])
-    } }
 
     @Test fun goingOfflineWhileSavingTheFirstCurrencyKeyLeavesNoUnsentBatch() = runTest { accountTask { vm, repo, recovery ->
         repo.second = accountValue().copy(accountId = "2")
@@ -200,8 +156,6 @@ class ImportAccountViewModelTest {
         assertEquals(1, repo.writes.size)
         assertTrue(recovery.keys().isEmpty())
         assertEquals("Current name", vm.state.value.currentAccounts["1"]?.name)
-        assertEquals(setOf("1"), vm.state.value.changedAccountIds)
-        assertTrue(vm.state.value.needsExitDecision)
     } }
 
     @Test fun nextStepAddsCombinedCurrenciesOnceAndReturnsTheLatestRevision() = runTest { accountTask { vm, repo, _ ->
@@ -216,7 +170,6 @@ class ImportAccountViewModelTest {
         assertEquals(listOf("USD", "EUR"), requirement.currencies)
         assertEquals(listOf("CNY", "USD", "EUR"), assertNotNull(completed)["1"]?.currencies)
         assertEquals(2L, completed?.get("1")?.revision)
-        assertEquals(setOf("1"), vm.state.value.changedAccountIds)
         assertTrue(repo.writes.isEmpty())
     } }
 
@@ -234,7 +187,6 @@ class ImportAccountViewModelTest {
         assertEquals(reads, repo.accountReads)
         assertEquals(listOf("CNY", "USD"), assertNotNull(completed)["1"]?.currencies)
         assertEquals(listOf("CNY", "EUR"), completed?.get("2")?.currencies)
-        assertEquals(setOf("1", "2"), vm.state.value.changedAccountIds)
         assertTrue(vm.state.value.pendingKeys.isEmpty())
         assertEquals(true, vm.state.value.currentAccounts["1"]?.capabilities?.get("can_update"))
     } }
@@ -249,7 +201,6 @@ class ImportAccountViewModelTest {
         assertTrue(repo.currencyCalls.isEmpty())
         assertEquals(reads, repo.accountReads)
         assertEquals(1L, assertNotNull(completed)["1"]?.revision)
-        assertFalse(vm.state.value.needsExitDecision)
     } }
 
     @Test fun suggestionSnapshotAvoidsTheFallbackRead() = runTest { accountTask { vm, repo, _ ->
@@ -290,23 +241,30 @@ class ImportAccountViewModelTest {
         assertEquals("account_changed", vm.state.value.errorCode)
         assertEquals(listOf("CNY", "USD"), repo.current.currencies)
         assertEquals(listOf("CNY"), repo.second?.currencies)
-        assertEquals(setOf("1"), vm.state.value.changedAccountIds)
         assertTrue(vm.state.value.pendingKeys.isEmpty())
         assertTrue(recovery.keys().isEmpty())
     } }
 
-    @Test fun batchCurrencyExpansionUndoesBackToTheSelectedSnapshot() = runTest { accountTask { vm, repo, recovery ->
+    @Test fun leavingAfterCurrencyExpansionKeepsTheNewBalanceCurrencies() = runTest { accountTask { vm, repo, recovery ->
         vm.restore(); advanceUntilIdle()
         vm.ensureCurrencies(mapOf("1" to listOf("USD"))) { }
         advanceUntilIdle()
+        assertEquals(ImportTaskExitAction.CANCEL, importTaskExitAction(ImportTaskUiState(), vm.state.value))
+        vm.detach()
         assertEquals(listOf("CNY", "USD"), repo.current.currencies)
         assertEquals(2L, repo.current.revision)
-        assertEquals(setOf("1"), vm.state.value.changedAccountIds)
-        vm.undo(); advanceUntilIdle()
-        assertEquals(listOf("CNY"), repo.current.currencies)
-        assertEquals(3L, repo.current.revision)
-        assertTrue(vm.state.value.changedAccountIds.isEmpty())
-        assertTrue(vm.state.value.pendingKeys.isEmpty())
+        assertTrue(recovery.keys().isEmpty())
+    } }
+
+    @Test fun leavingAfterCreatingAnAccountDoesNotDeactivateOrDeleteIt() = runTest { accountTask { vm, repo, recovery ->
+        vm.restore(); advanceUntilIdle()
+        vm.create("Created", "cash", listOf("CNY"))
+        advanceUntilIdle()
+        assertEquals(ImportTaskExitAction.CANCEL, importTaskExitAction(ImportTaskUiState(), vm.state.value))
+        vm.detach()
+        assertTrue(repo.current.active)
+        assertFalse(repo.current.deleted)
+        assertEquals(1, repo.writes.size)
         assertTrue(recovery.keys().isEmpty())
     } }
 
@@ -327,7 +285,6 @@ class ImportAccountViewModelTest {
         assertEquals("account_result_unknown", vm.state.value.errorCode)
         // 第二项成功仍被采纳并可撤销；第一项保留原恢复键等待核实。
         assertEquals(listOf("CNY", "EUR"), repo.second?.currencies)
-        assertEquals(setOf("2"), vm.state.value.changedAccountIds)
         assertEquals(1, vm.state.value.pendingKeys.size)
         assertEquals(1, recovery.keys().size)
     } }
@@ -369,7 +326,6 @@ class ImportAccountViewModelTest {
         assertEquals("account_unavailable", vm.state.value.errorCode)
         assertTrue(recovery.keys().isEmpty())
         assertTrue(vm.state.value.pendingKeys.isEmpty())
-        assertFalse(vm.state.value.needsExitDecision)
     } }
 
     @Test fun failedCurrencyExpansionStaysUnresolvedForTheCallingStep() = runTest { accountTask { vm, repo, recovery ->
@@ -380,7 +336,6 @@ class ImportAccountViewModelTest {
         advanceUntilIdle()
         assertFalse(completed)
         assertEquals("workspace_role_insufficient", vm.state.value.errorCode)
-        assertTrue(vm.state.value.changedAccountIds.isEmpty())
         assertEquals(1, repo.currencyCalls.size)
         assertTrue(vm.state.value.pendingKeys.isEmpty())
         assertTrue(recovery.keys().isEmpty())
@@ -391,7 +346,6 @@ class ImportAccountViewModelTest {
         vm.create("Created", "cash", listOf("CNY")); advanceUntilIdle()
         assertTrue(repo.writes.isEmpty())
         assertEquals("account_recovery_unavailable", vm.state.value.errorCode)
-        assertFalse(vm.state.value.needsExitDecision)
     } }
 
     @Test fun cancelledPreparationReleasesOnlyKeysNotYetSubmitted() = runTest {
@@ -454,7 +408,6 @@ class ImportAccountViewModelTest {
             advanceUntilIdle()
             assertEquals(1, repo.writes.size + repo.currencyCalls.size)
             assertTrue(recovery.keys().isEmpty())
-            assertTrue(vm.state.value.changedAccountIds.isEmpty())
         }
     }
 
@@ -536,7 +489,6 @@ class ImportAccountViewModelTest {
             vm.ensureCurrencies(mapOf("1" to listOf("USD"), "2" to listOf("EUR"))) { fail("Ambiguous batch") }
             advanceUntilIdle()
             assertEquals(listOf(repo.currencyCalls.single().first().idempotencyKey), recovery.keys())
-            assertEquals(setOf("2"), vm.state.value.changedAccountIds)
             assertEquals(listOf("CNY", "EUR"), vm.state.value.currentAccounts["2"]?.currencies)
         }
     }
@@ -565,17 +517,15 @@ class ImportAccountViewModelTest {
         assertTrue(vm.state.value.currentAccounts.isEmpty())
     } }
 
-    @Test fun aDeletedCreationCannotLeaveAnUndoStepOrASelection() = runTest { accountTask { vm, repo, recovery ->
+    @Test fun aDeletedCreationCannotLeaveASelection() = runTest { accountTask { vm, repo, recovery ->
         vm.restore()
         advanceUntilIdle()
         repo.accountFailure = DomainFailure("account_not_found", 404, FailureCategory.RECOVERABLE)
         vm.create("Created", "cash", listOf("CNY"))
         advanceUntilIdle()
         assertTrue(recovery.keys().isEmpty())
-        assertTrue(vm.state.value.changedAccountIds.isEmpty())
         assertNull(vm.state.value.createdAccountId)
         assertTrue(vm.state.value.accounts.isEmpty())
-        vm.undo()
         advanceUntilIdle()
         assertEquals(1, repo.writes.size)
     } }
@@ -636,66 +586,32 @@ class ImportAccountViewModelTest {
         assertEquals(listOf("prior-key"), recovery.keys())
     } }
 
-    @Test fun knownReceiptIsFollowedByCurrentReadAndDoesNotInventUndoHistory() = runTest { accountTask { vm, repo, recovery ->
+    @Test fun knownReceiptIsFollowedByCurrentRead() = runTest { accountTask { vm, repo, recovery ->
         recovery.add("prior-key")
         repo.receipts["prior-key"] = accountReceipt()
         vm.restore(); advanceUntilIdle()
         assertEquals("Current name", vm.state.value.currentAccounts["1"]?.name)
-        assertTrue(vm.state.value.changedAccountIds.isEmpty())
-        assertFalse(vm.state.value.needsExitDecision)
         assertTrue(recovery.keys().isEmpty())
     } }
 
-    @Test fun twoUpdatesUndoInReverseWithContinuouslyAdvancingRevisions() = runTest { accountTask { vm, repo, _ ->
-        vm.restore(); advanceUntilIdle()
-        val first = accountValue(name = "Original", revision = 1)
-        repo.current = first
-        vm.update(first, accountPatch("Second")); advanceUntilIdle()
-        val second = repo.current
-        vm.update(second, accountPatch("Third")); advanceUntilIdle()
-        vm.undo(); advanceUntilIdle()
-        assertEquals(listOf(1L, 2L, 3L, 4L), repo.writes.map { it.revision })
-        assertEquals(listOf("Second", "Third", "Second", "Original"), repo.writes.map { (it.patch!!.fields["name"] as StructuredText).value })
-        assertEquals("Original", repo.current.name)
-        assertFalse(vm.state.value.needsExitDecision)
-    } }
-
-    @Test fun newAccountUndoDeactivatesBeforeDeletingAndShowsPartialFailure() = runTest { accountTask { vm, repo, _ ->
-        vm.restore(); advanceUntilIdle(); vm.create("Created", "cash", listOf("CNY")); advanceUntilIdle()
-        repo.deleteFailure = DomainFailure("account_in_use", 409, FailureCategory.RECOVERABLE)
-        vm.undo(); advanceUntilIdle()
-        assertEquals(listOf("create", "update", "delete"), repo.writes.map { it.kind })
-        assertFalse(repo.current.active)
-        assertEquals("account_in_use", vm.state.value.undoFailures["1"])
-        assertTrue(vm.state.value.needsExitDecision)
-        repo.deleteFailure = null
-        vm.undo(); advanceUntilIdle()
-        assertEquals(listOf("create", "update", "delete", "delete"), repo.writes.map { it.kind })
-        assertFalse(vm.state.value.needsExitDecision)
-    } }
-
-    @Test fun concurrentAccountEditPreventsCompensationWithoutOverwritingOtherChanges() = runTest { accountTask { vm, repo, _ ->
+    @Test fun leavingDoesNotOverwriteConcurrentAccountEdits() = runTest { accountTask { vm, repo, _ ->
         vm.restore(); advanceUntilIdle(); repo.current = accountValue(name = "Original", revision = 1)
         vm.update(repo.current, accountPatch("Our change")); advanceUntilIdle()
         repo.current = repo.current.copy(name = "Other change", revision = 3)
-        vm.undo(); advanceUntilIdle()
+        vm.detach()
         assertEquals(1, repo.writes.size)
         assertEquals("Other change", repo.current.name)
-        assertEquals("account_changed", vm.state.value.undoFailures["1"])
-        assertTrue(vm.state.value.needsExitDecision)
     } }
 
-    @Test fun successfulWriteWithLostCurrentReadNeverRepeatsWriteOrDuplicatesUndoStep() = runTest { accountTask { vm, repo, recovery ->
+    @Test fun successfulWriteWithLostCurrentReadNeverRepeatsWrite() = runTest { accountTask { vm, repo, recovery ->
         vm.restore(); advanceUntilIdle(); repo.currentReadFailure = true
         vm.create("Created", "cash", listOf("CNY")); advanceUntilIdle()
         val key = recovery.keys().single()
-        assertEquals(setOf("1"), vm.state.value.changedAccountIds)
         assertTrue(vm.state.value.currentAccounts.isEmpty())
         repo.currentReadFailure = false
         vm.retryOriginal(key); advanceUntilIdle()
         assertEquals(1, repo.writes.size)
-        vm.undo(); advanceUntilIdle()
-        assertEquals(listOf("create", "update", "delete"), repo.writes.map { it.kind })
+        assertEquals("1", vm.state.value.createdAccountId)
     } }
 
     @Test fun commandDeeplyFreezesPatchWhileRequestIsSuspended() = runTest { accountTask { vm, repo, _ ->
@@ -716,7 +632,6 @@ class ImportAccountViewModelTest {
         vm.detach(); release.complete(Unit); advanceUntilIdle()
         assertFalse(vm.state.value.ready)
         assertTrue(vm.state.value.currentAccounts.isEmpty())
-        assertTrue(vm.state.value.changedAccountIds.isEmpty())
         assertEquals(1, recovery.keys().size)
     } }
 
@@ -731,46 +646,14 @@ class ImportAccountViewModelTest {
         assertNotNull(vm.state.value.internalFailure)
     } }
 
-    @Test fun unknownCompensationPausesOnlyOriginalChainUntilSameRequestCompletes() = runTest { accountTask { vm, repo, _ ->
-        vm.restore(); advanceUntilIdle(); repo.current = accountValue(name = "Original", revision = 1)
-        vm.update(repo.current, accountPatch("Changed")); advanceUntilIdle()
-        repo.unknownWrite = true
-        vm.undo(); advanceUntilIdle()
-        val command = repo.writes.last()
-        assertEquals(2, repo.writes.size)
-        assertEquals(listOf(command.key), vm.state.value.pendingKeys)
-        vm.undo(); advanceUntilIdle()
-        assertEquals(2, repo.writes.size)
-        assertTrue(vm.state.value.needsExitDecision)
-        repo.unknownWrite = false
-        vm.retryOriginal(command.key); advanceUntilIdle()
-        assertEquals(command, repo.writes.last())
-        assertFalse(vm.state.value.needsExitDecision)
-    } }
-
-    @Test fun accountKeyClearFailureDoesNotDuplicateSuccessfulCompensationEvidence() = runTest { accountTask { vm, repo, recovery ->
+    @Test fun accountKeyClearFailureDoesNotRepeatTheSuccessfulWrite() = runTest { accountTask { vm, repo, recovery ->
         vm.restore(); advanceUntilIdle(); recovery.failComplete = true
         vm.create("Created", "cash", listOf("CNY")); advanceUntilIdle()
         val key = recovery.keys().single()
         recovery.failComplete = false
         vm.resolve(key); advanceUntilIdle()
         assertEquals(1, repo.writes.size)
-        vm.undo(); advanceUntilIdle()
-        assertEquals(listOf("create", "update", "delete"), repo.writes.map { it.kind })
-        assertFalse(vm.state.value.needsExitDecision)
-    } }
-
-    @Test fun otherAccountsCanUndoWhileOneAccountHasAnUnknownCompensation() = runTest { accountTask { vm, repo, _ ->
-        vm.restore(); advanceUntilIdle(); repo.current = accountValue(name = "One", revision = 1)
-        repo.second = accountValue(name = "Two", revision = 1).copy(accountId = "2")
-        vm.update(repo.current, accountPatch("One changed")); advanceUntilIdle()
-        vm.update(repo.second!!, accountPatch("Two changed")); advanceUntilIdle()
-        repo.unknownIds += "2"
-        vm.undo(); advanceUntilIdle()
-        assertEquals("One", repo.current.name)
-        assertEquals("Two changed", repo.second?.name)
-        assertEquals(setOf("2"), vm.state.value.changedAccountIds)
-        assertEquals(1, vm.state.value.pendingKeys.size)
+        assertEquals("1", vm.state.value.createdAccountId)
     } }
 
     @Test fun permissionRefusalAfterUnknownWriteCannotEraseOriginalRecoveryKey() = runTest { accountTask { vm, repo, recovery ->
@@ -792,7 +675,6 @@ class ImportAccountViewModelTest {
         assertTrue(vm.state.value.pendingKeys.isEmpty())
         assertTrue(vm.state.value.currentAccounts.isEmpty())
         assertTrue(vm.state.value.accounts.isEmpty())
-        assertFalse(vm.state.value.needsExitDecision)
     } }
 
     @Test fun mismatchedCurrentAccountFailureStatusCannotCompleteRecovery() = runTest { accountTask { vm, repo, recovery ->
@@ -801,19 +683,6 @@ class ImportAccountViewModelTest {
         vm.restore(); advanceUntilIdle()
         assertEquals(listOf("prior-key"), recovery.keys())
         assertEquals(listOf("prior-key"), vm.state.value.pendingKeys)
-    } }
-
-    @Test fun interleavedAccountRenamesUndoInTrueGlobalReverseOrder() = runTest { accountTask { vm, repo, _ ->
-        vm.restore(); advanceUntilIdle(); repo.current = accountValue(name = "One", revision = 1)
-        repo.second = accountValue(name = "Two", revision = 1).copy(accountId = "2")
-        vm.update(repo.current, accountPatch("Temporary")); advanceUntilIdle()
-        vm.update(repo.second!!, accountPatch("One")); advanceUntilIdle()
-        vm.update(repo.current, accountPatch("Two")); advanceUntilIdle()
-        vm.undo(); advanceUntilIdle()
-        assertEquals("One", repo.current.name)
-        assertEquals("Two", repo.second?.name)
-        assertFalse(vm.state.value.needsExitDecision)
-        assertEquals(listOf("Temporary", "One", "Two", "Temporary", "Two", "One"), repo.writes.map { (it.patch!!.fields["name"] as StructuredText).value })
     } }
 
     @Test fun delayedLocalClearAfterDefiniteRefusalCannotPublishIntoDetachedState() = runTest { accountTask { vm, repo, recovery ->
@@ -827,7 +696,7 @@ class ImportAccountViewModelTest {
         assertFalse(vm.state.value.ready)
     } }
 
-    @Test fun unknownEarlierUpdateKeepsItsOriginalOrderWhenReceiptArrivesAfterLaterAccountEdit() = runTest { accountTask { vm, repo, _ ->
+    @Test fun lateReceiptDoesNotChangeEitherSuccessfulAccountEdit() = runTest { accountTask { vm, repo, _ ->
         vm.restore(); advanceUntilIdle(); repo.current = accountValue(name = "One", revision = 1)
         repo.second = accountValue(name = "Two", revision = 1).copy(accountId = "2")
         repo.loseNextResponse = true
@@ -836,11 +705,10 @@ class ImportAccountViewModelTest {
         repo.receipts[key] = accountReceipt("account_update").copy(accountRevision = 2, account = repo.current)
         vm.update(repo.second!!, accountPatch("One")); advanceUntilIdle()
         vm.resolve(key); advanceUntilIdle()
-        vm.undo(); advanceUntilIdle()
-        assertEquals("One", repo.current.name)
-        assertEquals("Two", repo.second?.name)
-        assertFalse(vm.state.value.needsExitDecision)
-        assertEquals(listOf("Temporary", "One", "Two", "One"), repo.writes.map { (it.patch!!.fields["name"] as StructuredText).value })
+        assertTrue(vm.state.value.pendingKeys.isEmpty())
+        assertEquals("Temporary", repo.current.name)
+        assertEquals("One", repo.second?.name)
+        assertEquals(listOf("Temporary", "One"), repo.writes.map { (it.patch!!.fields["name"] as StructuredText).value })
     } }
 
     @Test fun resolvingFullBatchExposesRemainingKeysForAnotherReadOnlyBatch() = runTest { accountTask { vm, repo, recovery ->

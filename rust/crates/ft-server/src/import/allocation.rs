@@ -94,6 +94,7 @@ pub(super) fn apply(
         return Err(invalid());
     }
     row.manual_parts = true;
+    assigned.amount_mismatch = false;
     assigned.draft = missing || missing_account || raw.record_type.is_empty();
     Ok(if missing_account {
         Outcome::MissingAccount

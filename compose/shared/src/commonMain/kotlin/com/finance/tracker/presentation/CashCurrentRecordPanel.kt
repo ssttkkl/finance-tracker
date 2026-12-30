@@ -50,15 +50,16 @@ internal fun CashCurrentRecordPanel(
     options: LedgerOptions = LedgerOptions(),
     onEdit: (() -> Unit)? = null,
     onProcessIssue: ((CashRecordIssue) -> Unit)? = null,
-    onProcessDraft: (() -> Unit)? = null,
     onProcessRelations: (() -> Unit)? = null,
     onResolveMemberIssue: ((String, String, String, String?) -> Unit)? = null,
     onOpenMember: (String) -> Unit = {},
 ) {
     var expandedIssue by remember(state.transactionId, state.savedRevision) { mutableStateOf<String?>(null) }
-    var draftExpanded by remember(state.transactionId, state.savedRevision) { mutableStateOf(false) }
-    var draftDirty by remember(state.transactionId, state.record?.rowRevision, state.savedRevision) { mutableStateOf(false) }
-    var draftPatch by remember(state.transactionId, state.record?.rowRevision, state.savedRevision) { mutableStateOf<StructuredObject?>(StructuredObject(emptyMap())) }
+    val draftForm = remember(state.transactionId, state.record?.rowRevision, state.savedRevision) {
+        state.record?.takeIf { it.state == "draft" }?.let(::CashDraftForm)
+    }
+    val draft = draftForm?.input ?: CashDraftEdit()
+    val draftPatch = draft.patch
     var associationOpen by remember(state.transactionId) { mutableStateOf(false) }
     var entryEditing by remember(state.transactionId, state.savedRevision) { mutableStateOf(false) }
     var entryDirty by remember(state.transactionId, state.savedRevision) { mutableStateOf(false) }
@@ -77,8 +78,11 @@ internal fun CashCurrentRecordPanel(
         val current = readTaskState()
         if (current.unresolved && !current.busy && onResolve == null) onClose()
         else if (current.canLeaveTask) {
-            if (draftDirty || entryDirty) discardAction = onClose else onClose()
+            if (draft.dirty || entryDirty) discardAction = onClose else onClose()
         }
+    }
+    val requestReload = {
+        if (draft.dirty || entryDirty) discardAction = onRetry else onRetry()
     }
     val cancelEntry = { if (onCancelEntry()) { entryEditing = false; entryDirty = false } }
     val requestCancelEntry = {
@@ -136,17 +140,17 @@ internal fun CashCurrentRecordPanel(
             val recordTransfer = record?.let { cashTransferEntryMembers(it, state.transferMembers) != null } == true
             val recordSplit = record?.let { cashDraftInitialValues(it)["cash_granularity"] == "aggregate" } == true
             val mappedRecordError = cashFieldErrorFor(state.errorCode, recordTransfer, recordSplit)
-            val editorVisible = (entryEditing && onSaveEntry != null) ||
-                (draftExpanded && record?.state == "draft" && onSaveDraft != null)
+            val draftEditing = record?.canEditDraft(onSaveDraft != null) == true
+            val editorVisible = (entryEditing && onSaveEntry != null) || draftEditing
             val showRecordFormError = state.errorCode != null && (mappedRecordError == null || !editorVisible)
             if (showRecordFormError) state.errorCode?.let {
                 StateMessage(ledgerErrorText(it), isError = true, modifier = Modifier.testTag("cash.current.error")) {
-                    if (!state.unresolved && !cashRelationConstraintError(it)) TextButton(onClick = onRetry, enabled = !state.busy) { Text(localizedText("copy_e2d53a6d3a")) }
+                    if (!state.unresolved && !cashRelationConstraintError(it)) TextButton(onClick = requestReload, enabled = !state.busy) { Text(localizedText("copy_e2d53a6d3a")) }
                 }
             }
             if (state.receipt != null && state.currentRecordStatus != "available" && state.errorCode == null) {
                 Text(localizedText("cash_saved_read_unavailable"), Modifier.testTag("cash.current.saved-unavailable"))
-                TextButton(onClick = onRetry, enabled = !state.busy) { Text(localizedText("copy_e2d53a6d3a")) }
+                TextButton(onClick = requestReload, enabled = !state.busy) { Text(localizedText("copy_e2d53a6d3a")) }
             }
             if (waitingForProjection) CashSourceReadStatus(sourceError, state.canReloadRecord, onLoadSources)
             if (statement != null && record != null) {
@@ -154,7 +158,8 @@ internal fun CashCurrentRecordPanel(
                 return@Column
             }
             if (record != null) {
-                val editingFields = if (entryEditing) cashEntryEditableFields(record).toSet() +
+                val editingFields = if (draftEditing) record.editableFields.toSet() - setOf("amount", "counterparty", "occurred_at")
+                else if (entryEditing) cashEntryEditableFields(record).toSet() +
                     (if (cashTransferEntryMembers(record, state.transferMembers) != null) cashTransferFinancialFields else emptyList()) else emptySet()
                 if (!entryEditing) CashCurrentRecordSummary(record, projection, editingFields, accounts, categories, options)
                 if (entryEditing && onSaveEntry != null) {
@@ -170,17 +175,10 @@ internal fun CashCurrentRecordPanel(
                         CashMaintenanceConfirmation(state, accounts, categories, options, onConfirmPlan, onCancelPlan, showActions = false)
                     }
                     if (record.state == "draft") {
-                        val problems = cashDraftEditingIssues(record)
                         CashRecordStatusBanner(
                             title = localizedText("cash_import_draft"),
-                            message = if (problems.isEmpty()) localizedText("cash_confirmation_pending") else cashDraftIncompleteMessage(
-                                problems.filter { it.code in setOf("incomplete_record", "posting_incomplete") }.map { it.fieldPath },
-                                problems.map { it.message },
-                            ),
+                            message = cashDraftStatusMessage(record, draft.takeIf { draftEditing }),
                             modifier = Modifier.testTag("cash.current.pending-draft"),
-                            actionLabel = localizedText("cash_fill_information"),
-                            onAction = if (onSaveDraft != null && record.editableFields.isNotEmpty()) ({ draftExpanded = true }) else onProcessDraft,
-                            enabled = !state.busy && !state.unresolved,
                         )
                     }
                     record.issues.filterNot { record.state == "draft" && it.nextAction == "edit" }.forEach { issue ->
@@ -212,17 +210,17 @@ internal fun CashCurrentRecordPanel(
                     if (record.relations.none { it.active && it.state == "draft" }) {
                         state.pendingMembers.firstOrNull { owner -> owner.relations.any { it.active && it.state == "draft" } }?.let { owner ->
                             CashPendingCard("member-relations", localizedText("cash_relation_problem"), localizedText("cash_review_relations"),
-                                if (onBeginRelations != null) ({ onOpenMember(owner.transactionId) }) else null, state.busy || state.unresolved || draftDirty)
+                                if (onBeginRelations != null) ({ onOpenMember(owner.transactionId) }) else null, state.busy || state.unresolved || draft.dirty)
                         }
                     }
-                    if (draftExpanded && onSaveDraft != null && record.state == "draft") CashDraftEditor(record, state.savedRevision, accounts, categories, options, sizeClass,
+                    if (draftEditing && onSaveDraft != null && draftForm != null) draftForm.CashDraftEditor(record, accounts, categories, options, sizeClass,
                         state.busy || state.unresolved || state.plan != null,
-                        onInput = { dirty, patch -> draftDirty = dirty; draftPatch = patch }, onSave = onSaveDraft,
+                        onSave = onSaveDraft,
                         serverErrorCode = state.errorCode)
                     CashDetailRelations(state, evidence, sourceError, sizeClass, accounts, categories, options,
                         onLoadSources, onBeginRelations?.let { begin -> { draftPatch?.let(begin) } },
                         onSaveRelationChoices, onAddAssociation, onSearchAssociations, onConfirmPlan, onCancelPlan,
-                        onRelationCommonFields, onResolve, onRetry,
+                        onRelationCommonFields, onResolve, requestReload,
                         onAssociationVisibilityChanged = { associationOpen = it })
 
                 }

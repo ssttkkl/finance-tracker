@@ -168,7 +168,7 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 #### Scenario: 确认前退出与确认后等待
 
 - **WHEN** 用户尚未确认导入
-- **THEN** Compose MUST 允许按现有退出流程放弃导入，并单独处理已保存的账户改动
+- **THEN** Compose MUST 允许放弃本次导入，保留独立创建的账户及已补充的币种
 - **WHEN** 用户确认后正在等待入账结果
 - **THEN** 服务端 MUST 在一次事务中完成确认。Compose MUST 展示“正在导入”和当前阶段，不显示取消导入操作，关闭或返回不得中断提交
 
