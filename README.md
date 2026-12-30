@@ -18,7 +18,7 @@ Gradle 编译前会用 [合同生成器](rust/scripts/gen-identity.py) 检查客
 
 ## 运行边界
 
-服务端从 `FT_DATABASE_URL` 读取唯一的数据库地址。SQLite 使用文件和 WAL，PostgreSQL 连接使用 UTC 会话。空库初始化为版本 8。已有库按 [Rust 启动规则](rust/crates/ft-store/src/migrate.rs)校验。仅 Render 的 PostgreSQL 可从 Rust 版本 7 自动升级。首次从 Kotlin 切换时使用独立空库，保留原库。
+服务端从 `FT_DATABASE_URL` 读取唯一的数据库地址。SQLite 使用文件和 WAL，PostgreSQL 连接使用 UTC 会话。空库初始化为版本 9。已有库按 [Rust 启动规则](rust/crates/ft-store/src/migrate.rs)校验。仅 Render 的 PostgreSQL 可从 Rust 版本 7 或 8 自动升级。首次从 Kotlin 切换时使用独立空库，保留原库。
 
 ## 环境准备
 

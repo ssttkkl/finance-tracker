@@ -28,6 +28,8 @@ CREATE TABLE workspace_memberships (
     user_id VARCHAR(36) NOT NULL,
     role VARCHAR(16) NOT NULL,
     created_at timestamptz NOT NULL,
+    import_pairing_revision BIGINT NOT NULL DEFAULT 1 CHECK (import_pairing_revision > 0),
+    import_auto_pairing BOOLEAN NOT NULL DEFAULT TRUE,
     PRIMARY KEY (workspace_id, user_id),
     CONSTRAINT ck_workspace_memberships_role CHECK (role IN ('admin', 'editor', 'viewer')),
     FOREIGN KEY(workspace_id) REFERENCES workspaces (id) ON DELETE CASCADE,

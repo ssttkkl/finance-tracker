@@ -41,9 +41,9 @@ Rust 只读取 `FT_DATABASE_URL`。PostgreSQL 连接固定使用 `public`，部�
 
 | 启动条件 | 结果 |
 |---|---|
-| 专用空库 | 在一个事务中建立版本 8 基线 |
+| 专用空库 | 在一个事务中建立版本 9 基线 |
 | 当前版本 | 复用数据，不改写版本时间 |
-| `RENDER=true` 的 PostgreSQL，已有 Rust 版本 7 | 在事务锁内新增 `system_settings` 并升至 8，原账本不变 |
+| `RENDER=true` 的 PostgreSQL，已有 Rust 版本 7 或 8 | 版本 7 先新增 `system_settings`，再从版本 8 为 `workspace_memberships` 增加默认开启的导入自动配对和版本字段，升至 9。整个过程在同一事务锁内完成，部署账号需能修改成员表结构 |
 | 其他环境的旧版 PostgreSQL、任意旧版 SQLite、Kotlin 库、未知版本或升级步骤不完整 | 停止启动，保留原库 |
 
 `storage_schema_lock_failed` 表示启动锁获取失败，先检查并发部署或长事务。锁等待上限为 10 秒。`storage_schema_migration_failed` 表示结构升级失败，检查表结构和权限。`storage_schema_mismatch` 表示版本或库不符合启动条件。升级步骤失败会回滚，排查后重新启动。禁止直接修改 `ft_schema_version`。升级前保留可还原的独立备份。

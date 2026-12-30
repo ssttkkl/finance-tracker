@@ -287,7 +287,7 @@ async fn create_online_plan_request(
     })
     .await
     .map_err(|_| FtError::internal("import_plan_failed"))??;
-    super::pairing::prepare(&state, &access, seq, &mut entry, &edits).await?;
+    super::pairing::prepare(&state, &access, seq, &mut entry, &edits, None).await?;
     let entry = crate::diagnostics::blocking(move || {
         let index = super::pages::Index::new(&entry, choices, edits)?;
         entry.online = Some(std::sync::Arc::new(index));

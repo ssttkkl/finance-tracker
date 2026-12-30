@@ -10,9 +10,9 @@ class ManagementNavigationTest {
     @Test
     fun directoryKeepsWorkspaceSettingsTogetherBeforeAccessAndLedger() {
         assertEquals(listOf(ManagementSection.WORKSPACE, ManagementSection.DANGER,
-            ManagementSection.MEMBERS, ManagementSection.INVITATIONS, ManagementSection.CATEGORIES), managementSections(true))
+            ManagementSection.MEMBERS, ManagementSection.INVITATIONS, ManagementSection.PERSONAL, ManagementSection.CATEGORIES), managementSections(true))
         assertEquals(listOf(ManagementSection.WORKSPACE, ManagementSection.MEMBERS,
-            ManagementSection.INVITATIONS, ManagementSection.CATEGORIES), managementSections(false))
+            ManagementSection.INVITATIONS, ManagementSection.PERSONAL, ManagementSection.CATEGORIES), managementSections(false))
     }
 
     @Test
@@ -32,7 +32,7 @@ class ManagementNavigationTest {
             managementSections(false).filter { it.group == ManagementGroup.WORKSPACE })
         assertEquals(listOf(ManagementSection.MEMBERS, ManagementSection.INVITATIONS),
             managementSections(false).filter { it.group == ManagementGroup.ACCESS })
-        assertEquals(listOf(ManagementSection.CATEGORIES),
+        assertEquals(listOf(ManagementSection.PERSONAL, ManagementSection.CATEGORIES),
             managementSections(false).filter { it.group == ManagementGroup.CASH_LEDGER })
     }
 

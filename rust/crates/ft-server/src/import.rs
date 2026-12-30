@@ -1067,7 +1067,15 @@ pub async fn preview(
     let mut plan = build_plan(state, workspace, &entry).await?;
     plan.preview_input_id = Some(batch_id.to_owned());
     entry.plan = Arc::new(plan);
-    pairing::prepare(state, access, seq, &mut entry, &BTreeMap::new()).await?;
+    pairing::prepare(
+        state,
+        access,
+        seq,
+        &mut entry,
+        &BTreeMap::new(),
+        choices.as_ref().map(|(plan, _)| &plan.relations),
+    )
+    .await?;
     if let Some((previous, choices)) = choices {
         pairing::choose(
             state,
@@ -1525,30 +1533,34 @@ async fn confirm_plan(
         .map(|(_, &(index, id))| (id, index))
         .collect();
     let suggestions = &entry.plan.relations;
-    let relations = crate::relation::commit(
-        &mut locked,
-        access,
-        &touched,
-        &new_rows,
-        &suggestions.discovery,
-        &suggestions.active_joints(),
-        &suggestions.decisions,
-    )
-    .await
-    .map_err(|e| {
-        diagnostic::related(
-            e,
-            "relation_save",
-            &entry,
-            &session,
-            entry
-                .plan
-                .rows
-                .iter()
-                .filter(|r| !r.assigned.draft)
-                .map(|r| r.index),
+    let relations = if suggestions.disabled {
+        Vec::new()
+    } else {
+        crate::relation::commit(
+            &mut locked,
+            access,
+            &touched,
+            &new_rows,
+            &suggestions.discovery,
+            &suggestions.active_joints(),
+            &suggestions.decisions,
         )
-    })?;
+        .await
+        .map_err(|e| {
+            diagnostic::related(
+                e,
+                "relation_save",
+                &entry,
+                &session,
+                entry
+                    .plan
+                    .rows
+                    .iter()
+                    .filter(|r| !r.assigned.draft)
+                    .map(|r| r.index),
+            )
+        })?
+    };
     let result = if let Some(input) = command {
         json!(confirmation::receipt(
             input,

@@ -5,6 +5,7 @@ import com.finance.tracker.business.contracts.CreateInvitationRequestDto
 import com.finance.tracker.business.contracts.CreateWorkspaceRequestDto
 import com.finance.tracker.business.contracts.CredentialsDto
 import com.finance.tracker.business.contracts.InvitationPreviewDto
+import com.finance.tracker.business.contracts.ImportPairingDto
 import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.business.contracts.SetMemberRoleDto
@@ -71,6 +72,17 @@ class ClientAccessOperations(
             workspace.name != created.name || workspace.role != created.role || created.role != Role.ADMIN
         ) throw ClientOperationFailure("protocol_error")
         return session
+    }
+
+    suspend fun importPairing(token: String?, workspace: String?): ImportPairingDto =
+        identity.getImportPairing(token, workspaceQuery(workspace)).also {
+            if (it.revision < 1) throw ClientOperationFailure("protocol_error")
+        }
+
+    suspend fun saveImportPairing(token: String?, workspace: String?, value: ImportPairingDto): ImportPairingDto {
+        val saved = identity.setImportPairing(token, workspaceQuery(workspace), value)
+        if (saved.enabled != value.enabled || saved.revision < value.revision) throw ClientOperationFailure("protocol_error")
+        return saved
     }
 
     suspend fun renameWorkspace(token: String?, workspace: String?, name: String): SessionDto {

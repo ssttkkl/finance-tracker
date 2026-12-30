@@ -779,6 +779,17 @@
     <string name="cash_counterparty_information">对方信息</string>
     <string name="cash_confirm_save">确认保存</string>
     <string name="management_workspace">工作区资料</string>
+    <string name="management_personal">个人设置</string>
+    <string name="management_import_pairing">导入自动配对</string>
+    <string name="management_pairing_loading">正在读取…</string>
+    <string name="management_pairing_failed">保存失败</string>
+    <string name="management_pairing_unknown">保存结果待确认</string>
+    <string name="management_pairing_off">未能开启，当前仍为关闭。可重新打开开关。</string>
+    <string name="management_pairing_on">未能关闭，当前仍为开启。可重新关闭开关。</string>
+    <string name="management_pairing_check_on">暂时无法确认是否已开启。恢复连接后会自动核对。</string>
+    <string name="management_pairing_check_off">暂时无法确认是否已关闭。恢复连接后会自动核对。</string>
+    <string name="management_pairing_saved">已保存</string>
+    <string name="management_pairing_hint">关闭后不再自动配对或推荐关联，仍可在收支详情中手动配对。</string>
     <string name="management_basic_info">基本信息</string>
     <string name="management_access">访问权限</string>
     <string name="management_members">成员与权限</string>

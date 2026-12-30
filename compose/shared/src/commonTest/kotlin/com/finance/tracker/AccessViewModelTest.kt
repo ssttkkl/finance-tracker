@@ -403,6 +403,9 @@ internal class FakeSessionRepository : SessionRepository {
         invitationAcceptFailure?.let { throw it }
         return signedIn
     }
+    private var pairing = ImportPairing(true, 1)
+    override suspend fun importPairing() = pairing
+    override suspend fun saveImportPairing(value: ImportPairing) = value.copy(revision = value.revision + 1).also { pairing = it }
     override suspend fun workspaceDetails(): WorkspaceMembers = WorkspaceMembers(WorkspaceDetails("workspace-1", "Home"), emptyList())
     override suspend fun updateWorkspace(name: String): Session = signedIn
     override suspend fun deleteWorkspace(name: String): Session = signedIn

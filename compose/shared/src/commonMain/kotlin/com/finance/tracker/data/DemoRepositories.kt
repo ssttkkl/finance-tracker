@@ -89,6 +89,15 @@ class DemoSessionRepository : SessionRepository {
         return currentSession()
     }
 
+    private val pairing = mutableMapOf<String, ImportPairing>()
+    override suspend fun importPairing() = pairing[requireNotNull(activeWorkspaceId)] ?: ImportPairing(true, 1)
+    override suspend fun saveImportPairing(value: ImportPairing): ImportPairing {
+        val current = importPairing()
+        if (value.revision != current.revision) throw DomainFailure("workspace_conflict", 409, FailureCategory.RECOVERABLE)
+        if (current.enabled == value.enabled) return current
+        return value.copy(revision = value.revision + 1).also { pairing[requireNotNull(activeWorkspaceId)] = it }
+    }
+
     override suspend fun workspaceDetails(): WorkspaceMembers {
         val active = activeWorkspace()
         return WorkspaceMembers(WorkspaceDetails(active.id, active.name), workspaceMembers.toList())

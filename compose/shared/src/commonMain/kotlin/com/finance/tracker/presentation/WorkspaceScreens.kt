@@ -9,6 +9,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -27,6 +31,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.Switch
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
@@ -200,6 +206,10 @@ internal fun WorkspaceManagementScreen(
             notice = savedMessage
         }
         viewModel.load()
+        viewModel.loadPairing()
+    }
+    LaunchedEffect(viewModel, state.pairingError, connection.canSubmit) {
+        if (connection.canSubmit && state.pairingError == "pairing_unconfirmed") viewModel.reconcilePairing()
     }
     LaunchedEffect(state.updatedSession) {
         state.updatedSession?.let {
@@ -273,6 +283,10 @@ internal fun WorkspaceManagementScreen(
         } else {
             val current = details ?: return@ManagementLayout
             when (section) {
+                ManagementSection.PERSONAL -> ManagementSectionContent {
+                    Text(localizedText("management_personal"), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                    ImportPairingSetting(state, sizeClass, connection.canSubmit, viewModel::savePairing, viewModel::loadPairing)
+                }
                 ManagementSection.WORKSPACE -> ManagementSectionContent {
                     Text(localizedText("management_basic_info"), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
                     val saveWorkspaceName: () -> Unit = { viewModel.saveName(canSubmit) }
@@ -507,4 +521,78 @@ private fun workspaceErrorText(code: String): String = when (code) {
     "network_unavailable" -> localizedText("copy_e0a1c9fd69")
     "unknown_error" -> localizedText("copy_382ef5a830")
     else -> localizedText("copy_e6a62f3e45")
+}
+
+
+@Composable
+private fun ImportPairingSetting(
+    state: WorkspaceManagementUiState,
+    sizeClass: WindowSizeClass,
+    canSubmit: Boolean,
+    onChange: (Boolean) -> Unit,
+    onRetry: () -> Unit,
+) {
+    val wide = sizeClass == WindowSizeClass.WIDE
+    val label = localizedText("management_import_pairing")
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (wide) managementColumnGap else 12.dp),
+        ) {
+            Text(
+                label,
+                modifier = if (wide) Modifier.width(managementLabelWidth) else Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            state.pairing?.let { preference ->
+                Switch(
+                    checked = preference.enabled,
+                    onCheckedChange = onChange,
+                    enabled = canSubmit && !state.pairingLocked,
+                    modifier = Modifier.testTag("workspace.importPairing").semantics { contentDescription = label },
+                )
+            }
+            val status = when {
+                state.pairingBusy && state.pairingAttempt != null -> localizedText("copy_6644f06197")
+                state.pairingBusy -> localizedText("management_pairing_loading")
+                state.pairingError == "pairing_not_saved" -> localizedText("management_pairing_failed")
+                state.pairingError == "pairing_unconfirmed" -> localizedText("management_pairing_unknown")
+                state.pairingSaved -> localizedText("management_pairing_saved")
+                else -> ""
+            }
+            Text(
+                status,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Column(
+            modifier = Modifier.padding(start = if (wide) managementLabelWidth + managementColumnGap else 0.dp)
+                .widthIn(max = 720.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            state.pairingError?.let { code ->
+                val message = when (code) {
+                    "pairing_not_saved" -> if (state.pairingAttempt == true) localizedText("management_pairing_off")
+                        else localizedText("management_pairing_on")
+                    "pairing_unconfirmed" -> if (state.pairingAttempt == true) localizedText("management_pairing_check_on")
+                        else localizedText("management_pairing_check_off")
+                    "unknown_error" -> localizedText("cash_import_system_error")
+                    else -> workspaceErrorText(code)
+                }
+                Text(message, color = MaterialTheme.colorScheme.error)
+                if (state.pairing == null && code == "network_unavailable") {
+                    TextButton(onClick = onRetry) { Text(localizedText("copy_e2d53a6d3a")) }
+                }
+            }
+            Text(
+                localizedText("management_pairing_hint"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }

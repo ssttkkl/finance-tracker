@@ -1,11 +1,29 @@
+use crate::workspace_access::PersonalWorkspace;
 use crate::{
     workspace_access::{AdminWorkspace, WorkspaceTx},
     ApiResult, AppState,
 };
 use axum::{extract::State, Json};
+use ft_contracts::auth::ImportPairing;
 use ft_contracts::auth::{DeletedWorkspace, RenamedWorkspace, SessionState, WorkspaceName};
 use ft_core::{FtError, FtResult};
 use serde_json::{json, value::RawValue};
+
+pub(crate) async fn get_import_pairing(
+    State(state): State<AppState>,
+    member: PersonalWorkspace,
+) -> ApiResult<ImportPairing> {
+    Ok(Json(member.get(&state).await?))
+}
+pub(crate) async fn set_import_pairing(
+    State(state): State<AppState>,
+    member: PersonalWorkspace,
+    Json(body): Json<Box<RawValue>>,
+) -> ApiResult<ImportPairing> {
+    let input: ImportPairing =
+        crate::object_input(&body).ok_or_else(|| FtError::bad_request("payload_invalid"))?;
+    Ok(Json(member.set(&state, input).await?))
+}
 
 fn storage(_: sqlx::Error) -> FtError {
     FtError::internal("storage_unavailable")

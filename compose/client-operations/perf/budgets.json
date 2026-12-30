@@ -1231,6 +1231,18 @@
   },
   {
    "kind": "http",
+   "method": "GET",
+   "path": "/api/v1/auth/import-pairing",
+   "handler": "get_import_pairing"
+  },
+  {
+   "kind": "http",
+   "method": "PUT",
+   "path": "/api/v1/auth/import-pairing",
+   "handler": "set_import_pairing"
+  },
+  {
+   "kind": "http",
    "method": "POST",
    "path": "/api/v1/auth/invitations",
    "handler": "create_invitation"
@@ -2348,6 +2360,16 @@
     "handler": "admin::settings"
    },
    {
+    "method": "GET",
+    "path": "/api/v1/auth/import-pairing",
+    "handler": "get_import_pairing"
+   },
+   {
+    "method": "PUT",
+    "path": "/api/v1/auth/import-pairing",
+    "handler": "set_import_pairing"
+   },
+   {
     "method": "POST",
     "path": "/api/v1/auth/invitations",
     "handler": "create_invitation"
@@ -2888,6 +2910,10 @@
    },
    {
     "method": "GET",
+    "path": "/api/v1/auth/import-pairing"
+   },
+   {
+    "method": "GET",
     "path": "/api/v1/auth/workspaces/{workspace_id}/members"
    },
    {
@@ -3085,6 +3111,10 @@
    {
     "method": "POST",
     "path": "/api/v1/ledger-assistant/inference"
+   },
+   {
+    "method": "PUT",
+    "path": "/api/v1/auth/import-pairing"
    },
    {
     "method": "PUT",

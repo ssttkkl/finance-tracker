@@ -1,5 +1,6 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.business.contracts.ImportPairingDto
 import com.finance.tracker.client.ClientOperationFailure
 import com.finance.tracker.client.ClientAccessOperations
 import com.finance.tracker.domain.*
@@ -92,6 +93,15 @@ suspend fun FinanceApiClient.acceptInvitation(token: String): SessionDto = accep
 
 internal suspend fun FinanceApiClient.acceptInvitation(token: String, credentials: ApiCredentialSnapshot): SessionDto =
     access(credentials) { acceptInvitation(credentials.token, token) }
+
+internal suspend fun FinanceApiClient.importPairing(credentials: ApiCredentialSnapshot): ImportPairing =
+    access(credentials) { importPairing(credentials.token, credentials.workspaceId) }
+        .let { ImportPairing(it.enabled, it.revision) }
+
+internal suspend fun FinanceApiClient.saveImportPairing(value: ImportPairing, credentials: ApiCredentialSnapshot): ImportPairing =
+    access(credentials) {
+        saveImportPairing(credentials.token, credentials.workspaceId, ImportPairingDto(value.enabled, value.revision))
+    }.let { ImportPairing(it.enabled, it.revision) }
 
 suspend fun FinanceApiClient.workspaceDetails(): WorkspaceMembersDto = members()
 

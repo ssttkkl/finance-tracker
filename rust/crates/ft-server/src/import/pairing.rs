@@ -11,6 +11,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Suggestions {
+    #[serde(default)]
+    pub disabled: bool,
     pub discovery: relation::Discovery,
     available_joints: std::collections::BTreeSet<usize>,
     joint_by_pair: BTreeMap<usize, (usize, usize)>,
@@ -89,7 +91,25 @@ pub(super) async fn prepare(
     seq: i64,
     entry: &mut Entry,
     edits: &BTreeMap<usize, super::edits::Edit>,
+    previous: Option<&Suggestions>,
 ) -> FtResult<()> {
+    let (mut tx, version) = access.begin_read(state).await?;
+    if version != seq {
+        return Err(FtError::conflict("plan_changed"));
+    }
+    let disabled = match previous {
+        Some(saved) => saved.disabled,
+        None => !access.import_pairing(&mut tx).await?.enabled,
+    };
+    if disabled {
+        Arc::get_mut(&mut entry.plan)
+            .ok_or_else(|| FtError::internal("import_plan_failed"))?
+            .relations = Suggestions {
+            disabled,
+            ..Default::default()
+        };
+        return tx.commit().await;
+    }
     let mut rows = Vec::new();
     let mut updates = BTreeMap::new();
     let mut indices = BTreeMap::new();
@@ -123,10 +143,6 @@ pub(super) async fn prepare(
             indices.insert(relation::planned_id(index), index);
             rows.push(incoming);
         }
-    }
-    let (mut tx, version) = access.begin_read(state).await?;
-    if version != seq {
-        return Err(FtError::conflict("plan_changed"));
     }
     let discovery = relation::preview(&mut tx, &access.workspace, &rows, &updates).await?;
     let mut manual = edits
@@ -182,6 +198,7 @@ pub(super) async fn prepare(
         }
     }
     let mut suggestions = Suggestions {
+        disabled,
         discovery,
         available_joints,
         joint_by_pair: BTreeMap::new(),

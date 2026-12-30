@@ -779,6 +779,17 @@
     <string name="cash_counterparty_information">Counterparty information</string>
     <string name="cash_confirm_save">Confirm save</string>
     <string name="management_workspace">Workspace</string>
+    <string name="management_personal">Personal settings</string>
+    <string name="management_import_pairing">Pair transactions on import</string>
+    <string name="management_pairing_loading">Loading…</string>
+    <string name="management_pairing_failed">Not saved</string>
+    <string name="management_pairing_unknown">Save unconfirmed</string>
+    <string name="management_pairing_off">Still off. You can switch it on again.</string>
+    <string name="management_pairing_on">Still on. You can switch it off again.</string>
+    <string name="management_pairing_check_on">Could not confirm whether it is on. We’ll check again when connected.</string>
+    <string name="management_pairing_check_off">Could not confirm whether it is off. We’ll check again when connected.</string>
+    <string name="management_pairing_saved">Saved</string>
+    <string name="management_pairing_hint">When off, imports won’t pair transactions or suggest links. You can still link them manually in transaction details.</string>
     <string name="management_basic_info">Basic info</string>
     <string name="management_access">Access</string>
     <string name="management_members">Members</string>

@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool, SqlitePool};
 
 use crate::Db;
 
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 const SCHEMA_SQLITE: &str = include_str!("../../../schema/sqlite.sql");
 const SCHEMA_POSTGRES: &str = include_str!("../../../schema/postgresql.sql");
 
@@ -17,10 +17,16 @@ pub enum PostgresStartup {
 }
 
 // 按目标版本递增。每个脚本只负责从前一版升级，不得自行提交事务。
-const UPGRADES: &[(i64, &str)] = &[(
-    8,
-    include_str!("../../../schema/migrations/008-system-settings.sql"),
-)];
+const UPGRADES: &[(i64, &str)] = &[
+    (
+        8,
+        include_str!("../../../schema/migrations/008-system-settings.sql"),
+    ),
+    (
+        9,
+        include_str!("../../../schema/migrations/009-import-pairing.sql"),
+    ),
+];
 
 fn mismatch() -> FtError {
     FtError::internal("storage_schema_mismatch")

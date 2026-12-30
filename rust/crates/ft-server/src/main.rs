@@ -34,7 +34,9 @@ mod sections;
 mod state;
 mod workspace_access;
 mod workspace_management;
-use workspace_management::{delete_workspace, rename_workspace};
+use workspace_management::{
+    delete_workspace, get_import_pairing, rename_workspace, set_import_pairing,
+};
 mod parsed_document;
 mod worker;
 

@@ -11,6 +11,8 @@ class KtorSessionRepository(private val apiClient: FinanceApiClient) : SessionRe
         override suspend fun createWorkspace(name: String): Session = domainCall { apiClient.createWorkspace(name, credentials).toDomain() }
         override suspend fun acceptInvitation(token: String): Session = domainCall { apiClient.acceptInvitation(token, credentials).toDomain() }
         override suspend fun members(): WorkspaceMembers = domainCall { apiClient.members(credentials).toDomain() }
+        override suspend fun importPairing() = domainCall { apiClient.importPairing(credentials) }
+        override suspend fun saveImportPairing(value: ImportPairing) = domainCall { apiClient.saveImportPairing(value, credentials) }
         override suspend fun workspaceDetails(): WorkspaceMembers = members()
         override suspend fun updateWorkspace(name: String): Session = domainCall { apiClient.updateWorkspace(name, credentials).toDomain() }
         override suspend fun deleteWorkspace(name: String): Session = domainCall { apiClient.deleteWorkspace(name, credentials).toDomain() }
@@ -45,6 +47,8 @@ class KtorSessionRepository(private val apiClient: FinanceApiClient) : SessionRe
 
     override suspend fun acceptInvitation(token: String): Session = domainCall { apiClient.acceptInvitation(token).toDomain() }
 
+    override suspend fun importPairing() = domainCall { apiClient.importPairing(apiClient.captureCredentials()) }
+    override suspend fun saveImportPairing(value: ImportPairing) = domainCall { apiClient.saveImportPairing(value, apiClient.captureCredentials()) }
     override suspend fun workspaceDetails(): WorkspaceMembers = domainCall { apiClient.workspaceDetails().toDomain() }
 
     override suspend fun updateWorkspace(name: String): Session = domainCall { apiClient.updateWorkspace(name).toDomain() }
