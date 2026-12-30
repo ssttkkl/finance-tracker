@@ -106,7 +106,7 @@ pub fn propose(kind: Kind, anchor: &Part, target: &Part) -> FtResult<Edge> {
     let (left, right) = match kind {
         PaymentMirror if a.refund() => ("refund", "refund"),
         PaymentMirror => ("expense", "expense"),
-        RefundOffset if a.record_type == "transfer_reversal" => ("p2p_out", "p2p_in"),
+        RefundOffset if b.record_type == "transfer_reversal" => ("p2p_out", "p2p_in"),
         RefundOffset => ("expense", "refund"),
         TransferPair => ("outgoing", "incoming"),
     };
@@ -140,7 +140,8 @@ fn check_roles(e: &Edge, a: &Part, b: &Part) -> FtResult<()> {
                 || (a.amount.is_zero() && b.amount.is_zero() && b.record_type == "refund"))
         }
         (RefundOffset, ("p2p_out", "p2p_in")) => {
-            a.record_type == "transfer_reversal"
+            (a.record_type == "transfer_reversal"
+                || (a.record_type == "transfer_out" && a.subtype == "ordinary_transfer"))
                 && b.record_type == "transfer_reversal"
                 && a.amount.negative()
                 && b.positive()

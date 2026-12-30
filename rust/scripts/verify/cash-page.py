@@ -1860,9 +1860,14 @@ with tempfile.TemporaryDirectory() as temp:
         import_call("batches/"+session_unknown+"/files?filename=unknown.csv",csv.encode())
         prepared_context = import_call("context",dict(session_id=session_unknown))
         assert prepared_context["can_preview"] and len(prepared_context["source_accounts"]) == int(mixed)
-        import_call("batches/"+session_unknown+"/preview",{},422)
-        partial = import_call("plans",dict(session_id=session_unknown,expected_session_revision=2,
-            previous_plan_id=None,account_selections=[target(s,account) for s in prepared_context["source_accounts"]]))
+        unassigned = import_call("batches/"+session_unknown+"/preview",{})
+        assert unassigned["total"] == 1 + int(mixed)
+        assert all(row["state"] == "draft" and row.get("account_id") is None for row in unassigned["items"])
+        assert sorted(row["issue"] for row in unassigned["items"]) == (
+            ["funding_unrecognized"] + (["import_account_required"] if mixed else []))
+        current = import_call("context",dict(session_id=session_unknown))
+        partial = import_call("plans",dict(session_id=session_unknown,expected_session_revision=current["session_revision"],
+            previous_plan_id=unassigned["batch_id"],account_selections=[target(s,account) for s in current["source_accounts"]]))
         assert (partial["posted_count"],partial["draft_count"],partial["processing_count"]) == (int(mixed),1,1+int(mixed))
         draft_page = online_page(partial,confirmation_status="pending")
         assert draft_page["items"][0]["issue_codes"] == ["funding_unrecognized"]
@@ -4901,10 +4906,15 @@ with tempfile.TemporaryDirectory() as temp:
 
         ready = prepare()
         before = sql("SELECT ledger_seq FROM workspaces")
-        error = import_call("batches/"+ready[0]+"/preview", dict(account_id=int(chosen)), 422)
-        assert "funding_unrecognized" in str(error)
+        assigned = import_call("batches/"+ready[0]+"/preview", dict(account_id=int(chosen)))
+        drafts = [row for row in assigned["items"] if row["state"] == "draft"]
+        assert assigned["total"] == 3 and len(drafts) == 2
+        assert all(row["issue"] == "funding_unrecognized" and not row.get("components") and row.get("account_id") is None
+                   for row in drafts)
         assert sql("SELECT ledger_seq FROM workspaces") == before
-        mixed = preview(*ready[1:])
+        current = import_call("context", dict(session_id=ready[1]))
+        mixed = import_call("plans", dict(session_id=ready[1], expected_session_revision=current["session_revision"],
+            previous_plan_id=assigned["batch_id"], account_selections=[target(current["source_accounts"][0],chosen)]))
         assert (mixed["posted_count"], mixed["draft_count"]) == (1, 2)
         drafts = online_page(mixed, confirmation_status="pending", limit=10)["items"]
         assert len(drafts) == 2
@@ -4918,7 +4928,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert sql(f"SELECT count(*) FROM cash_transactions WHERE amount='-21.23' AND state='posted' AND account_id={chosen}") == "1"
         repeated = preview(*prepare()[1:])
         assert repeated["posted_count"] == repeated["draft_count"] == 0
-        print("缺少本方账号时 CLI 停止、文件局部草稿及重传通过")
+        print("缺少本方账号的行保留草稿、其他行入账及重传通过")
 
     check_missing_bank_owner()
 

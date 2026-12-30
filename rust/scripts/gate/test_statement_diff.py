@@ -64,6 +64,21 @@ class StatementDiffTest(unittest.TestCase):
             self.assertTrue(relation_issues([bad], rows))
         self.assertTrue(relation_issues([link, dict(link,id=2,secondary_transaction_id=3,applied_amount="71")], rows))
 
+    def test_transfer_return_keeps_original_type_and_same_account(self):
+        from fixture_mappings import relation_issues
+        sent = dict(amount="-8", record_type="transfer_out", record_subtype="ordinary_transfer",
+                    currency="CNY", account_id=1, occurred_at="2026-04-01T12:00:00Z")
+        back = dict(sent, amount="8", record_type="transfer_reversal", record_subtype="not_applicable",
+                    occurred_at="2026-04-02T12:00:00Z")
+        link = dict(id=1, primary_transaction_id=1, secondary_transaction_id=2, primary_role="p2p_out",
+                    secondary_role="p2p_in", kind="refund_offset", state="confirmed", applied_amount="8")
+        legacy = dict(sent, record_type="transfer_reversal", record_subtype="not_applicable")
+        for original in (sent, legacy):
+            self.assertEqual(relation_issues([link], {1:original, 2:back}), [])
+        self.assertTrue(relation_issues([link], {1:sent, 2:dict(back, account_id=2)}))
+        for subtype in ("cross_border_remittance", "internal_account_transfer"):
+            self.assertTrue(relation_issues([link], {1:dict(sent, record_subtype=subtype), 2:back}))
+
     def test_refund_keeps_only_masked_order_evidence(self):
         generator = runpy.run_path(str(Path(__file__).with_name("make-fixtures-full.py")))
         mapping = generator["Bijection"](set())

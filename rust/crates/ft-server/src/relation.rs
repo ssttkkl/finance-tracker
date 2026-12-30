@@ -43,7 +43,8 @@ const RETURN_WINDOW: i64 = 60 * DAY;
 const FIELDS: &str = "CAST(t.id AS BIGINT), t.row_revision, t.record_type, t.record_subtype,
     CAST(t.amount AS TEXT), t.counterparty, CAST(t.occurred_at AS TEXT),
     CAST(c.id AS BIGINT), CAST(c.account_id AS BIGINT), c.currency, CAST(c.amount AS TEXT), t.source_type,
-      CASE WHEN t.record_type IN ('refund','consumption','transfer_reversal') THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
+      CASE WHEN t.record_type IN ('refund','consumption','transfer_reversal')
+          OR (t.record_type='transfer_out' AND t.source_type='wechat') THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
       t.counterparty_account, CAST(t.counterparty_account_attrs AS TEXT), t.record_id";
 const SOURCE: &str = "FROM cash_transactions t JOIN cash_transaction_components c
       ON c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.ordinal=0
@@ -155,22 +156,7 @@ fn original_expense(source: &str, meta: &serde_json::Value) -> bool {
     let Some(status) = meta["platform_status"].as_str().map(str::trim) else {
         return false;
     };
-    if matches!(status, "已全额退款" | "对方已退还") {
-        return true;
-    }
-    // 微信状态可在金额前后带说明。这里仅识别金额起始，实际抵扣金额取现金组成项。
-    let spaces = |c: char| c.is_ascii_whitespace() || c == '\u{b}';
-    status.split("已退款").skip(1).any(|suffix| {
-        let after_bracket = suffix
-            .strip_prefix(['(', '（'])
-            .unwrap_or(suffix)
-            .trim_start_matches(spaces);
-        let amount = after_bracket
-            .strip_prefix('¥')
-            .unwrap_or(after_bracket)
-            .trim_start_matches(spaces);
-        amount.as_bytes().first().is_some_and(u8::is_ascii_digit)
-    })
+    ft_import::record_type::wechat_refunded_status(status)
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -227,14 +213,24 @@ impl Side {
             .map_or(self.part.parent, |id| self.part.parent.min(id))
     }
 
+    fn transfer_return(&self) -> bool {
+        self.part.record_type == "transfer_reversal"
+            || (self.source == "wechat"
+                && self.part.record_type == "transfer_out"
+                && self.part.subtype == "ordinary_transfer"
+                && self.part.amount.negative()
+                && self.order.returned_transfer)
+    }
+
     fn key(&self) -> Option<Key> {
         let negative = self.part.amount.negative();
-        let reversal = self.part.record_type == "transfer_reversal";
+        let reversal = self.transfer_return();
         let kind = match (self.part.record_type.as_str(), negative) {
             ("consumption" | "investment_out", true) | ("refund", _) => Kind::RefundOffset,
-            ("transfer_reversal", _)
-                if self.source == "wechat" && self.order.transaction.is_some() =>
-            {
+            _ if reversal => {
+                if self.source != "wechat" || self.order.transaction.is_none() {
+                    return None;
+                }
                 Kind::RefundOffset
             }
             ("transfer_in" | "withdrawal_in" | "fx_in", false)

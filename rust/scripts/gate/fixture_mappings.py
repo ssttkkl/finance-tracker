@@ -85,7 +85,10 @@ def relation_issues(relations, by_id):
         elif "transfer_reversal" in (primary["record_type"], secondary["record_type"]):
             if (relation["kind"] != "refund_offset" or relation["state"] != "confirmed"
                     or (relation["primary_role"], relation["secondary_role"]) != ("p2p_out", "p2p_in")
-                    or primary["record_type"] != secondary["record_type"] or primary["currency"] != secondary["currency"]
+                    or secondary["record_type"] != "transfer_reversal"
+                    or not (primary["record_type"] == "transfer_reversal" or
+                            (primary["record_type"] == "transfer_out" and primary["record_subtype"] == "ordinary_transfer"))
+                    or primary["currency"] != secondary["currency"] or primary["account_id"] != secondary["account_id"]
                     or not timedelta() < instant(secondary) - instant(primary) <= timedelta(days=60)):
                 issues.append("原路退回的角色、状态、币种或时间不符")
         elif primary["counterparty"].strip().lower() != secondary["counterparty"].strip().lower():

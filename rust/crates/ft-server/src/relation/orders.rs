@@ -11,6 +11,7 @@ pub(super) struct Order {
     pub(super) method: Option<String>,
     pub(super) owner: Option<String>,
     pub(super) conflicting: bool,
+    pub(super) returned_transfer: bool,
 }
 
 impl Order {
@@ -27,6 +28,11 @@ impl Order {
             merchant: number("merchant_order_id"),
             method: number("payment_method"),
             owner: number("_source_account_identifier"),
+            returned_transfer: ft_import::record_type::wechat_returned_transfer(
+                meta["txn_type"].as_str().unwrap_or_default(),
+                meta["_wechat_direction"].as_str().unwrap_or_default(),
+                meta["platform_status"].as_str().unwrap_or_default(),
+            ),
             conflicting: meta["payment_id_conflict"].as_bool().unwrap_or(false),
         }
     }
@@ -67,7 +73,7 @@ pub(super) fn references(side: &Side) -> Vec<Reference<'_>> {
     if source == "alipay" && scope.is_none() {
         return Vec::new();
     }
-    if side.part.record_type == "transfer_reversal" {
+    if side.transfer_return() {
         // 商户单号必须引用对侧交易单号。两边只写了相同商户单号不足以证明退回。
         let (own, peer) = if side.part.amount.negative() {
             (Number::OutgoingTransaction, Number::IncomingTransaction)
@@ -152,7 +158,7 @@ type Lookup<'a> = BTreeMap<Reference<'a>, Recent>;
 
 fn unique(side: &Side, peers: &Lookup<'_>) -> Option<Position> {
     let mut matched = None;
-    let window = if side.part.record_type == "transfer_reversal" {
+    let window = if side.transfer_return() {
         RETURN_WINDOW
     } else {
         REFUND_WINDOW

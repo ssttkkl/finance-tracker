@@ -491,3 +491,41 @@ fn refund_uses_the_complete_payment_and_cannot_cross_economic_roots() {
         "relation_endpoint_occupied"
     );
 }
+
+#[test]
+fn return_roles_accept_ordinary_outgoing_transfers_and_legacy_returns_only() {
+    use ft_core::cash::{
+        graph::{propose, Part},
+        projection::Kind::RefundOffset,
+    };
+    let side = |id, kind: &str, subtype: &str, amount: &str| Part {
+        id,
+        parent: id,
+        account: 1,
+        currency: "CNY".into(),
+        amount: Amount::from_fact(amount).unwrap(),
+        record_type: kind.into(),
+        subtype: subtype.into(),
+    };
+    let back = side(2, "transfer_reversal", "not_applicable", "8");
+    for (kind, subtype, ok) in [
+        ("transfer_out", "ordinary_transfer", true),
+        ("transfer_reversal", "not_applicable", true),
+        ("transfer_out", "cross_border_remittance", false),
+        ("transfer_out", "internal_account_transfer", false),
+        ("consumption", "not_applicable", false),
+        ("withdrawal_out", "withdraw_to_bank", false),
+    ] {
+        let sent = side(1, kind, subtype, "-8");
+        for edge in [
+            propose(RefundOffset, &sent, &back),
+            propose(RefundOffset, &back, &sent),
+        ] {
+            assert_eq!(edge.is_ok(), ok, "{kind} {subtype}");
+            if let Ok(edge) = edge {
+                assert_eq!(edge.roles, ("p2p_out".into(), "p2p_in".into()));
+                assert_eq!((edge.primary, edge.secondary), (1, 2));
+            }
+        }
+    }
+}

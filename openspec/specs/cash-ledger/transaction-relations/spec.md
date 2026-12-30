@@ -13,7 +13,7 @@
 
 ### Requirement: 关系种类具有明确业务影响
 
-系统 MUST 支持 `payment_mirror`、`transfer_pair` 和 `refund_offset`。内部转账和信用账户还款不改变既有来源策略计算的账户余额，且不计入外部收支；退款必须冲销原消费而不改写原消费金额。三类关系 MUST 不保存或接受业务子类型；转账按两端币种派生同币种／跨币种形态。`refund_offset` 通过 `p2p_out/p2p_in` 角色表达个人转账、红包或群收款退回，不改变两端 `transfer_reversal` 记录类型。自动和人工的共同硬约束见“关系写入只受共同硬约束控制”；业务标签与发现规则分别派生和管理。
+系统 MUST 支持 `payment_mirror`、`transfer_pair` 和 `refund_offset`。内部转账和信用账户还款不改变既有来源策略计算的账户余额，且不计入外部收支；退款必须冲销原消费而不改写原消费金额。三类关系 MUST 不保存或接受业务子类型；转账按两端币种派生同币种／跨币种形态。`refund_offset` 通过 `p2p_out/p2p_in` 角色表达个人转账、红包或群收款退回，两端保留各自的记录类型。自动和人工的共同硬约束见“关系写入只受共同硬约束控制”；业务标签与发现规则分别派生和管理。
 
 #### Scenario: 内部转账
 - **WHEN** 两条方向相反的现金流水被确认为 `transfer_pair`
@@ -25,7 +25,7 @@
 
 #### Scenario: 转账或红包精确退回
 - **WHEN** 自动发现的转账或红包退回与原出账具有相同账户、币种、精确金额、明确原交易标识和有效时间顺序，并通过共同硬约束
-- **THEN** 系统 MUST 建立 `refund_offset` 并保存 `p2p_out/p2p_in` 角色，收支投影不得把退回展示为独立收入，且原始流水类型 MUST 保持 `transfer_reversal`
+- **THEN** 系统 MUST 建立 `refund_offset` 并保存 `p2p_out/p2p_in` 角色，收支投影不得把退回展示为独立收入，且原支出和退回 MUST 分别保留来源类型。退回为 `transfer_reversal`，原支出为普通转账转出或历史 `transfer_reversal`
 
 ### Requirement: 关系扫描使用正式分类和结构化证据
 
@@ -42,7 +42,7 @@
 - **THEN** 退款扫描 MUST 允许它按账户、币种、规范交易对方和剩余金额匹配原消费
 
 #### Scenario: 支付平台原生退回信号
-- **WHEN** 一条 `transfer_reversal` 流水与另一条 `transfer_reversal` 流水共享来源原生交易标识且满足账户、币种、金额和时间约束
+- **WHEN** 一条 `transfer_reversal` 回款与明确退回的微信普通转账支出或历史 `transfer_reversal` 出账共享来源原生交易标识且满足账户、币种、金额和时间约束
 - **THEN** 系统 MUST 只在该结构化证据唯一时自动建立带 `p2p_out/p2p_in` 角色的 `refund_offset`，不得仅凭自由文本或金额正负配对
 
 #### Scenario: 同笔支付事件组保留退款证据
@@ -806,7 +806,7 @@
 
 确认端点 MUST 属于当前有权限工作区的活动正式流水，所选现金部分属于对应父记录，账户资格、币种、精确 Decimal 金额及当前修订有效；禁止自身、同父自关联、删除端点、外部配对手动记录及独立投资事件。手动转账只允许自身双端关系。独立资金关系与现金配对不得重复占用同一现金部分。草稿决定可缺端点但不能产生确认财务效果，也不能承接非法确认输入。
 
-同笔支付 MUST 为负向 consumption/refund 的 expense/expense 或正向 refund 的 refund/refund；cash investment_out 仅可作为普通退款消费端，不可镜像。所选现金部分同账户、同币种、同方向、完整等额。普通退款 MUST 为负向 consumption/refund/investment_out 与正向 refund；转账退回 MUST 为负向和正向 transfer_reversal；两者同账户同币种。转账负端 MUST 属于 transfer_out/withdrawal_out/repayment/fx_out，正端属于 transfer_in/withdrawal_in/repayment/fx_in，允许家族间组合及相同或不同账户；同币种必须等额，跨币种不比较面额。多现金部分聚合父不得作为转账端点，避免未关联部分也被排除统计。
+同笔支付 MUST 为负向 consumption/refund 的 expense/expense 或正向 refund 的 refund/refund；cash investment_out 仅可作为普通退款消费端，不可镜像。所选现金部分同账户、同币种、同方向、完整等额。普通退款 MUST 为负向 consumption/refund/investment_out 与正向 refund；转账退回 MUST 为负向 transfer_out/ordinary_transfer 或历史负向 transfer_reversal 与正向 transfer_reversal；两者同账户同币种。转账负端 MUST 属于 transfer_out/withdrawal_out/repayment/fx_out，正端属于 transfer_in/withdrawal_in/repayment/fx_in，允许家族间组合及相同或不同账户；同币种必须等额，跨币种不比较面额。多现金部分聚合父不得作为转账端点，避免未关联部分也被排除统计。
 
 系统 MUST 校验完整组及最终图：无重复活动业务键、无不兼容经济端点占用、退款与转账不混组、镜像折叠后唯一经济根且无有向环。镜像证据及多次退款可以共享消费事件，不以“一条流水只能有一条边”替代经济占用校验。零金额仅保留普通退款两端父及现金部分均为零的既有合法证据例外；不允许单边零退款或零金额转账／镜像。
 

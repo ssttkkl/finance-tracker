@@ -389,3 +389,115 @@ fn bank_classification_does_not_change_legacy_identity_when_product_is_present()
     assert_eq!(key(current), key(&previous));
     assert_eq!(current.record_type, "consumption");
 }
+
+#[test]
+fn wechat_refund_status_does_not_turn_the_original_expense_into_a_return() {
+    let lines = [
+        "交易时间,交易类型,商品,收/支,金额(元),支付方式,当前状态,交易单号",
+        "2026-02-01 10:00:00,商户消费,茶,支出,28,零钱,已全额退款,E1",
+        "2026-02-01 10:00:01,商户消费,茶,支出,28,零钱,已退款(¥8.00),E2",
+        "2026-02-01 10:00:02,商户-退款,茶,收入,8,零钱,已退款(¥8.00),R2",
+        "2026-02-01 10:00:03,微信红包（单发）,红包,支出,5,零钱,已全额退款,E3",
+        "2026-02-01 10:00:04,微信红包-退款,退回,收入,5,零钱,已全额退款,R3",
+        "2026-02-01 10:00:05,转账,朋友,支出,6,零钱,对方已退还,E4",
+        "2026-02-01 10:00:06,转账退回,退回,收入,6,零钱,已退回,R4",
+        "2026-02-01 10:00:07,退款,退货,支出,7,零钱,退款处理中,X5",
+        "2026-02-01 10:00:08,商户消费,茶,支出,0,零钱,已全额退款,E6",
+    ];
+    for doc in [
+        csv_source::parse(&lines.join("\n")).unwrap(),
+        xlsx_source::parse_xlsx(&sheet(&lines)).unwrap(),
+    ] {
+        let expected = [
+            ("consumption", "-28"),
+            ("consumption", "-28"),
+            ("refund", "8"),
+            ("transfer_out", "-5"),
+            ("transfer_reversal", "5"),
+            ("transfer_out", "-6"),
+            ("transfer_reversal", "6"),
+            ("refund", "-7"),
+            ("consumption", "0"),
+        ];
+        assert_eq!(doc.rows.len(), expected.len());
+        for (r, (kind, amount)) in doc.rows.iter().zip(expected) {
+            assert_eq!(
+                (r.record_type.as_str(), r.amount.as_str()),
+                (kind, amount),
+                "{}",
+                r.provider_id
+            );
+            let metadata =
+                ft_import::effects::initial(ft_import::SourceType::Wechat, r, None).unwrap();
+            let info: serde_json::Value = serde_json::from_str(metadata.get()).unwrap();
+            assert_eq!(info["platform_status"], r.status);
+            if matches!(kind, "consumption" | "transfer_out") {
+                assert!(info.get("_refund_signal").is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn wechat_short_income_markers_and_other_refunded_purchases_keep_their_direction() {
+    for (kind, direction, status, expected, amount) in [
+        ("红包", "收", "已收款", "income", "8"),
+        ("微信红包", "收", "已收款", "transfer_in", "8"),
+        ("转账", "贷", "已收款", "transfer_in", "8"),
+        ("微信红包", "转入", "已收款", "transfer_in", "8"),
+        ("购物", "支出", "已全额退款", "consumption", "-8"),
+        ("充值缴费", "支出", "已退款(¥8.00)", "consumption", "-8"),
+        ("充值", "支出", "已退款(¥8.00)", "consumption", "-8"),
+        ("零钱充值", "支出", "已全额退款", "consumption", "-8"),
+        (
+            "QQ红包-退款",
+            "收入",
+            "已退款(¥8.00)",
+            "transfer_reversal",
+            "8",
+        ),
+        ("QQ红包", "支出", "已全额退款", "transfer_out", "-8"),
+    ] {
+        let doc=csv_source::parse(&format!(
+            "交易时间,交易类型,商品,收/支,金额(元),支付方式,当前状态,交易单号\n2026-02-01 10:00:00,{kind},礼物,{direction},8,零钱,{status},E1"
+        )).unwrap();
+        let r = &doc.rows[0];
+        assert_eq!(
+            (r.record_type.as_str(), r.amount.as_str()),
+            (expected, amount),
+            "{kind} {direction}"
+        );
+        let metadata = ft_import::effects::initial(ft_import::SourceType::Wechat, r, None).unwrap();
+        let info: serde_json::Value = serde_json::from_str(metadata.get()).unwrap();
+        assert_eq!(
+            info.get("_refund_signal").is_some(),
+            expected == "transfer_reversal"
+        );
+    }
+}
+
+#[test]
+fn wechat_transfer_status_needs_positive_return_evidence() {
+    use ft_import::record_type::wechat_returned_transfer;
+    for (status, expected) in [
+        ("已退回", true),
+        ("对方已退还", true),
+        ("已全额退款", true),
+        ("已退款¥18", true),
+        ("已完成，已退款（¥18.00）至零钱", true),
+        ("已退款(失败)", false),
+        ("已退款()", false),
+        ("已退款", false),
+        ("退款处理中", false),
+        ("已支付", false),
+    ] {
+        assert_eq!(
+            wechat_returned_transfer("转账", "支出", status),
+            expected,
+            "{status}"
+        );
+        assert!(!wechat_returned_transfer("转账", "收入", status));
+        assert!(!wechat_returned_transfer("商户消费", "支出", status));
+        assert!(!wechat_returned_transfer("转账退回", "支出", status));
+    }
+}

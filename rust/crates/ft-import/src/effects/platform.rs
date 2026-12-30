@@ -89,7 +89,7 @@ pub(super) fn explain(m: &mut Metadata, c: &Cells, wechat: bool, has_amount: boo
         let status = field(crate::tabular::WECHAT_STATUS);
         let kind = text(c, "交易类型");
         let method = if kind == crate::record_type::WECHAT_WITHDRAWAL
-            && !matches!(direction, "收入" | "收" | "收款" | "转入")
+            && !crate::record_type::income_direction(direction)
         {
             "零钱"
         } else {
@@ -107,7 +107,8 @@ pub(super) fn explain(m: &mut Metadata, c: &Cells, wechat: bool, has_amount: boo
             "payment_method",
             bank_label(method).as_deref().unwrap_or(method),
         );
-        if status.contains("退款") {
+        if status.contains("退款") && !crate::record_type::wechat_original_payment(kind, direction)
+        {
             put(m, "_refund_signal", "wechat_status");
         }
         return;

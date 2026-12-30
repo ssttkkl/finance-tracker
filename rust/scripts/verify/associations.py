@@ -1189,6 +1189,28 @@ with tempfile.TemporaryDirectory() as temp:
     transfer_return("退回同时", "T11,T12", "T12,M12", "2026-01-01 08:00:00", False)
     transfer_return("退回逆序", "T09,T10", "T10,M10", "2026-01-01 07:59:59", False)
 
+    # 同一退回跨批到达，双向都使用原交易编号。旧负向退回仍可与新回款匹配。
+    for i, (outgoing_first, historical, status, matched) in enumerate([
+        (True, False, "对方已退还", True), (False, False, "已全额退款", True),
+        (True, True, "已退回", True), (True, False, "已收钱", False),
+    ]):
+        label = f"分批退回{i}"
+        original = f"2026-01-01 08:00:00,微信红包（单发）,{label},红包,支出,72,零钱,{status},WXsend{i},Msend{i},"
+        incoming = f"2026-01-02 08:00:00,微信红包-退款,{label},退回,收入,72,零钱,已全额退款,WXback{i},WXsend{i},"
+        if outgoing_first:
+            import_rows(label + "out", [original], account)
+            if historical:
+                sql(f"UPDATE cash_transactions SET record_type='transfer_reversal',record_subtype='not_applicable' WHERE counterparty='{label}'")
+        import_rows(label + "in", [incoming], account)
+        if not outgoing_first:
+            import_rows(label + "out", [original], account)
+        kind = "transfer_reversal" if historical else "transfer_out"
+        assert sql(f"SELECT record_type FROM cash_transactions WHERE counterparty='{label}' AND CAST(amount AS NUMERIC)<0") == kind
+        assert sql(f"""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+            ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id
+            WHERE t.counterparty='{label}' AND r.active AND r.state='confirmed' AND r.kind='refund_offset'
+            AND r.primary_role='p2p_out' AND r.secondary_role='p2p_in'""") == str(int(matched)), label
+
     # CLI 明确延后自动抵扣时，以本次预览决定为准。
     order = Path(temp) / "defer.csv"
     order.write_text("微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
@@ -1241,7 +1263,8 @@ with tempfile.TemporaryDirectory() as temp:
         "2026-07-01 08:00:00,转账,用例庚,红包,支出,71,零钱,已退回,CS13,M13,",
         "2026-07-01 08:01:00,转账退回,用例庚,红包,收入,71,零钱,已退回,CS14,M14,",
     ],account)
-    assert sql("SELECT count(*) FROM cash_transactions WHERE counterparty='用例庚' AND record_type='transfer_reversal'")=="2"
+    assert sql("SELECT count(*) FROM cash_transactions WHERE counterparty='用例庚' AND record_type='transfer_reversal' AND CAST(amount AS NUMERIC)>0")=="1"
+    assert sql("SELECT count(*) FROM cash_transactions WHERE counterparty='用例庚' AND record_type='transfer_out' AND CAST(amount AS NUMERIC)<0")=="1"
     assert auto_count()=="1",auto_count()
     import_rows("no-proof",[
         "2026-07-01 08:00:00,退款,用例辛,订单,支出,81,零钱,退款处理中,CS15,M15,",
@@ -1264,6 +1287,7 @@ with tempfile.TemporaryDirectory() as temp:
         "2026-07-01 08:00:00,商户消费,用例癸,订单,支出,83,零钱,已全额退款,CS20,M20,",
         "2026-07-01 08:01:00,退款,用例癸,冲正说明,收入,83,零钱,退款成功,CS21,M21,",
     ],account)
+    assert sql("SELECT record_type FROM cash_transactions WHERE counterparty='用例癸' AND note='订单'") == "consumption"
     assert auto_count()=="3",auto_count()
     import_rows("boundary-expenses",[
         "2026-07-01 08:00:00,商户消费,边界内,订单,支出,84,零钱,已支付,CS22,M22,",
