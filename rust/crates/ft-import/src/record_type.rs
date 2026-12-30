@@ -26,7 +26,24 @@ pub fn neutral_credit_repayment(category: &str, direction: &str) -> bool {
     direction.trim() == "不计收支" && category.trim() == "信用借还"
 }
 
-/// 使用来源交易类型、交易分类或银行摘要判断类型。商品和自由备注不能证明发生了转账或退款。
+// note 可能来自自由备注。仅对候选行核对支付宝原始商品说明列。
+fn mybank_transfer(row: &ParsedRow) -> bool {
+    if row.category != "其他"
+        || row.counterparty != "网商银行"
+        || row.status != "交易成功"
+        || row.amount == "0"
+        || row.note != "转出到网商银行"
+    {
+        return false;
+    }
+    let Ok(raw) = row.original.json() else {
+        return false;
+    };
+    let fields: serde_json::Value = serde_json::from_str(raw).expect("validated OriginalRow");
+    fields["商品说明"].as_str().map(str::trim) == Some("转出到网商银行")
+}
+
+/// 使用来源交易类型、交易分类或银行摘要判断类型。自由备注不能证明发生了转账或退款。
 fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Option<Classification> {
     if source == SourceType::Alipay && neutral_credit_repayment(&row.category, &row.direction) {
         return Some(of("repayment"));
@@ -178,6 +195,17 @@ fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Option<Class
     if has("收入") || has("入金") || has("工资") {
         return Some(of("income"));
     }
+    if source == SourceType::Alipay && row.direction == "不计收支" {
+        if row.amount == "0" && row.status == "芝麻免押下单成功" {
+            return Some(of("other"));
+        }
+        if mybank_transfer(row) {
+            return Some(Classification {
+                record_type: "transfer_out",
+                record_subtype: "internal_account_transfer",
+            });
+        }
+    }
     // 支付平台单列收支，银行借贷和借记卡的推导方向不能替代业务摘要。
     if matches!(source, SourceType::Alipay | SourceType::Wechat) {
         return match row.direction.trim() {
@@ -243,7 +271,11 @@ pub fn classify_document(source: SourceType, document: &mut crate::ParsedDocumen
             continue;
         };
         let outflow = match source {
-            SourceType::Alipay => neutral_credit_repayment(&row.category, &row.direction),
+            SourceType::Alipay => {
+                neutral_credit_repayment(&row.category, &row.direction)
+                    || (classification.record_type == "transfer_out"
+                        && classification.record_subtype == "internal_account_transfer")
+            }
             SourceType::Wechat if matches!(row.record_type.trim(), "充值" | "零钱充值") => {
                 !matches!(row.direction.trim(), "收入" | "收款" | "转入")
             }
