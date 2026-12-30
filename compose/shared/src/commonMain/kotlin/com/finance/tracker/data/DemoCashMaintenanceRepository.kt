@@ -36,8 +36,10 @@ class DemoCashMaintenanceRepository(private val finance: DemoFinanceRepository) 
             val editable = if (draft) listOf("occurred_at", "amount", "currency", "account_id", "record_type", "record_subtype") + common else common.toList()
             val revision = revisions[transactionId] ?: 1
             val version = finance.fetchCashPage(CashFilters()).projectionVersion
-            val issues = if (!draft) emptyList() else listOf(CashRecordIssue("demo-account-$transactionId", revision, "posting_incomplete",
-                if (fields.fields["account_id"] is StructuredText) "请补充信息后保存" else "请选择对应账户", "account_id", "row", "edit", emptyList(), StructuredObject(emptyMap()), null, emptyList())) // i18n-allow: demo-fixture
+            val issues = if (!draft) emptyList() else demoCashPostingIssues(fields, finance.demoAccounts()).map { issue ->
+                CashRecordIssue("demo-$transactionId-${issue.fieldPath}", revision, issue.code, issue.message,
+                    issue.fieldPath, issue.blockingScope, issue.nextAction, emptyList(), StructuredObject(emptyMap()), null, emptyList())
+            }
             return CashCurrentRecord("import", CashPublicEntry("demo-entry-$transactionId", entryRevisions[transactionId] ?: 1,
                 StructuredObject(fields.fields.filterKeys { it in common } + finance.currentCommonFields(transactionId)), finance.currentCommonFields(transactionId).keys.toList(), common.toList(), false,
                 (fields.fields["note"] as? StructuredText)?.value.orEmpty()), transactionId,
@@ -282,7 +284,7 @@ class DemoCashMaintenanceRepository(private val finance: DemoFinanceRepository) 
         return receipt
     }
     private fun validateFinalDraft(fields: StructuredObject) {
-        if (!demoCashPostingComplete(fields, finance.demoAccounts())) failure("posting_incomplete", 422)
+        if (demoCashPostingIssues(fields, finance.demoAccounts()).isNotEmpty()) failure("posting_incomplete", 422)
     }
     private fun failure(code: String, status: Int): Nothing = throw DomainFailure(code, status, FailureCategory.RECOVERABLE)
 }

@@ -850,8 +850,6 @@
     <string name="cash_import_result_duplicate">Duplicate source records</string>
     <string name="cash_import_result_skipped">Skipped source records</string>
     <string name="cash_import_expected_items">Expected items</string>
-    <string name="cash_import_draft">Drafts</string>
-    <string name="cash_draft_needs_details">Draft needs details</string>
     <string name="cash_pair_suggestion">Pair suggestion</string>
     <string name="cash_source_update_needs_review">Bill update to review</string>
     <string name="cash_source_identity_needs_review">Possible duplicate to review</string>
@@ -871,6 +869,9 @@
     <string name="cash_draft_unsaved">Changes not saved yet.</string>
     <string name="cash_draft_check_edits">Check your entries. Changes have not been saved.</string>
     <string name="cash_import_draft_incomplete_fields">Fill in %1$s</string>
+    <string name="cash_draft_payment_account">account in the allocation</string>
+    <string name="cash_draft_payment_amount">amount in the allocation</string>
+    <string name="cash_draft_payment_currency">currency in the allocation</string>
     <string name="cash_import_split_amounts">amounts for each account</string>
     <string name="cash_import_account_needed">Account needed</string>
     <string name="cash_import_amount_needed">Amount needed</string>

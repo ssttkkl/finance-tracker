@@ -1511,7 +1511,7 @@ internal data class CashLedgerRowContent(
 )
 
 internal enum class CashLedgerRowStatusTag(val testKey: String, val labelId: String) {
-    DRAFT("draft", "cash_draft_needs_details"),
+    DRAFT("draft", "cash_import_draft_tag"),
     NEEDS_REVIEW("needs-review", "cash_information_needs_review"),
     RELATION_PENDING("relation-pending", "cash_pair_suggestion"),
     IMPORT_RELATION_PENDING("relation-pending", "cash_detail_suggestion"),

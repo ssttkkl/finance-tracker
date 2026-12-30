@@ -176,7 +176,7 @@ internal fun CashCurrentRecordPanel(
                     }
                     if (record.state == "draft") {
                         CashRecordStatusBanner(
-                            title = localizedText("cash_import_draft"),
+                            title = localizedText("cash_import_draft_tag"),
                             message = cashDraftStatusMessage(record, draft.takeIf { draftEditing }),
                             modifier = Modifier.testTag("cash.current.pending-draft"),
                         )

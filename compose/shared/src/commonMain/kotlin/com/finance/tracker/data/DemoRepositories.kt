@@ -138,12 +138,27 @@ class DemoSessionRepository : SessionRepository {
         ?: throw demoFailure("workspace_not_found", 404)
 }
 
-internal fun demoCashPostingComplete(fields: StructuredObject, accounts: List<Account>): Boolean {
+internal fun demoCashPostingIssues(fields: StructuredObject, accounts: List<Account>): List<ImportIssue> = buildList {
     fun text(key: String) = (fields.fields[key] as? StructuredText)?.value.orEmpty()
-    val account = accounts.firstOrNull { it.id.toString() == text("account_id") && it.active && it.type in setOf("cash", "loan", "lend") } ?: return false
-    return text("currency") in account.currencies.orEmpty() && isExactDecimalString(text("amount")) &&
-        text("record_type").isNotBlank() && text("record_subtype").isNotBlank() &&
-        runCatching { kotlin.time.Instant.parse(text("occurred_at")) }.isSuccess
+    fun issue(code: String, field: String, message: String) = add(ImportIssue(code, message, field, "row", "edit"))
+    val accountId = text("account_id")
+    val account = accounts.firstOrNull { it.id.toString() == accountId && it.active && it.type in setOf("cash", "loan", "lend") }
+    when {
+        accountId.isBlank() -> issue("account_missing", "account_id", "请选择对应账户") // i18n-allow: demo-fixture
+        account == null -> issue("account_unavailable", "account_id", "该账户不可用，请选择其他账户") // i18n-allow: demo-fixture
+        text("currency").isNotBlank() && text("currency") !in account.currencies.orEmpty() ->
+            issue("account_currency_missing", "account_id", "该账户不支持这笔收支的币种") // i18n-allow: demo-fixture
+    }
+    val typeField = if (text("record_type").isBlank()) "record_type" else "record_subtype"
+    for (field in listOf("amount", "currency", "occurred_at", typeField)) {
+        if (text(field).isBlank()) issue("incomplete_record", field, "请补齐收支信息") // i18n-allow: demo-fixture
+    }
+    if (text("amount").isNotBlank() && !isExactDecimalString(text("amount"))) {
+        issue("invalid_amount", "amount", "请检查金额格式") // i18n-allow: demo-fixture
+    }
+    if (text("occurred_at").isNotBlank() && kotlin.time.Instant.parseOrNull(text("occurred_at")) == null) {
+        issue("invalid_occurred_at", "occurred_at", "请检查发生时间") // i18n-allow: demo-fixture
+    }
 }
 
 /** All records are owned by this instance and disappear when the app process creates a new graph. */

@@ -49,6 +49,7 @@ class DemoCashImportLifecycleTest {
         val choices = ImportChoiceSet(accountSelections = context.sourceAccounts.map { ImportAccountSelection(it.sourceAccountRef, ImportAccountTarget(null, null)) })
         val plan = repo.preview(context.sessionId, context.revision!!, null, choices)
         assertEquals(2L, plan.itemCounts["pending"])
+        assertTrue(plan.items.all { it.attentionReasons.single().let { issue -> issue.code == "account_missing" && issue.fieldPath == "account_id" } })
         val receipt = repo.confirm(plan.planId, plan.sessionRevision, "draft-import")
         assertEquals("import_confirm", receipt.operationKind)
         assertEquals(context.sessionId, receipt.importSessionId)
@@ -76,12 +77,14 @@ class DemoCashImportLifecycleTest {
         val row = graph.financeRepository.fetchCashPage(CashFilters(state = "draft")).items.first()
         val repo = graph.cashMaintenanceRepository; val before = repo.record(row.transactionId!!)
         assertTrue(before.issues.all { it.nextAction == "edit" })
+        assertEquals("account_missing", before.issues.single().code)
         val source = before.fields.fields["source_payload"]
         val savedPlan = repo.preview(CashMaintenanceRequest("save_draft", before.transactionId, before.rowRevision,
             StructuredObject(mapOf("account_id" to StructuredText("1")))))
         repo.commit(ImportFrozenCommand(savedPlan.planId, savedPlan.revision, "ordinary-draft-save"))
         val saved = repo.record(before.transactionId)
         assertEquals("draft", saved.state)
+        assertTrue(saved.issues.isEmpty())
         assertEquals(StructuredText("1"), saved.fields.fields["account_id"])
         assertFalse(graph.financeRepository.fetchCashPage(CashFilters(state = "draft")).items.first { it.transactionId == saved.transactionId }.statisticsEligible)
         val finalize = repo.preview(CashMaintenanceRequest("finalize_draft", saved.transactionId, saved.rowRevision))
@@ -117,6 +120,7 @@ class DemoCashImportLifecycleTest {
         val plan = repo.preview(context.sessionId, initial.sessionRevision, initial.planId, choices)
         assertEquals("draft", plan.items.first { it.itemId == row }.anticipatedState)
         assertFalse(plan.items.first { it.itemId == row }.statisticsEligible)
+        assertEquals("amount", plan.items.first { it.itemId == row }.attentionReasons.single().fieldPath)
         repo.confirm(plan.planId, plan.sessionRevision, "empty-amount")
         assertTrue(graph.financeRepository.fetchCashPage(CashFilters()).items.filter { it.sourceType == "statement_import" }.all { !it.statisticsEligible })
     }
@@ -131,6 +135,7 @@ class DemoCashImportLifecycleTest {
         val plan = repo.preview(context.sessionId, initial.sessionRevision, initial.planId, choices)
         assertEquals("draft", plan.items.first { it.itemId == row }.anticipatedState)
         assertFalse(plan.items.first { it.itemId == row }.statisticsEligible)
+        assertEquals("account_currency_missing", plan.items.first { it.itemId == row }.attentionReasons.single().code)
     }
 
     @Test fun unknownImportedFieldsRemainNullInTheDemoLedger() = runTest {
@@ -141,6 +146,8 @@ class DemoCashImportLifecycleTest {
         val choices = ImportChoiceSet(rows = listOf(ImportRecordChoice(row, ImportRowDecision.APPLY,
             StructuredObject(mapOf("amount" to StructuredNull, "occurred_at" to StructuredNull, "currency" to StructuredNull)))))
         val plan = repo.preview(context.sessionId, initial.sessionRevision, initial.planId, choices)
+        assertEquals(setOf("amount", "currency", "occurred_at", "account_id"),
+            plan.items.first { it.itemId == row }.attentionReasons.map { it.fieldPath }.toSet())
         repo.confirm(plan.planId, plan.sessionRevision, "unknown-fields")
         val pending = graph.financeRepository.fetchCashPage(CashFilters(state = "draft")).items.first { it.counterparty == plan.items.first { it.itemId == row }.display.counterparty }
         assertNull(pending.amount); assertNull(pending.occurredAt); assertNull(pending.currency)
@@ -155,6 +162,7 @@ class DemoCashImportLifecycleTest {
             StructuredObject(mapOf("account_id" to StructuredText("3"), "currency" to StructuredText("USD"))))))
         val plan = repo.preview(context.sessionId, initial.sessionRevision, initial.planId, choices)
         assertEquals("draft", plan.items.first { it.itemId == row }.anticipatedState)
+        assertEquals("account_unavailable", plan.items.first { it.itemId == row }.attentionReasons.single().code)
         repo.confirm(plan.planId, plan.sessionRevision, "investment-account")
         val saved = graph.financeRepository.fetchCashPage(CashFilters(state = "draft")).items.first { it.counterparty == plan.items.first { it.itemId == row }.display.counterparty }
         val current = graph.cashMaintenanceRepository.record(saved.transactionId!!)

@@ -60,38 +60,49 @@ internal fun CashRecordStatusBanner(
     }
 }
 
+private fun draftFieldLabel(field: String): String? = when (field) {
+    "components" -> "cash_import_split_amounts"
+    "components.account_id" -> "cash_draft_payment_account"
+    "components.amount" -> "cash_draft_payment_amount"
+    "components.currency" -> "cash_draft_payment_currency"
+    else -> cashFieldLabel(field)
+}
+
 @Composable
 internal fun cashDraftStatusMessage(record: CashCurrentRecord, edit: CashDraftEdit?): String {
     if (edit != null && edit.hasChanges) {
-        val labels = edit.missingFields.mapNotNull { field ->
-            if (field == "components") "cash_import_split_amounts" else cashFieldLabel(field)
-        }.map { localizedText(it) }
+        val labels = edit.missingFields.mapNotNull(::draftFieldLabel).map { localizedText(it) }
         val missing = if (labels.isEmpty()) null else localizedText("cash_import_draft_incomplete_fields", labels.joinToString("、"))
         val problem = edit.fieldErrors.firstOrNull()?.let { localizedText(it.messageKey) }
             ?: if (edit.patch == null) localizedText("cash_draft_check_edits") else null
         return listOfNotNull(missing, problem).joinToString("\n").ifEmpty { localizedText("cash_draft_unsaved") }
     }
     val problems = cashDraftEditingIssues(record)
-    if (problems.isEmpty()) return localizedText("cash_confirmation_pending")
-    return cashDraftIncompleteMessage(problems.map { ImportIssue(it.code, it.message, it.fieldPath, it.blockingScope, it.nextAction) })
+    val missing = record.savedDraftMissingFields()
+    if (missing.isEmpty() && problems.isEmpty()) return localizedText("cash_confirmation_pending")
+    return cashDraftIncompleteMessage(
+        problems.map { ImportIssue(it.code, it.message, it.fieldPath, it.blockingScope, it.nextAction) }, missing,
+    )
 }
 
 @Composable
-internal fun cashDraftIncompleteMessage(issues: List<ImportIssue>): String {
-    val fields = mutableSetOf<String>()
+internal fun cashDraftIncompleteMessage(issues: List<ImportIssue>, missingFields: List<String> = emptyList()): String {
+    val fields = missingFields.mapNotNull(::draftFieldLabel).map { localizedText(it) }.toMutableSet()
     val messages = mutableSetOf<String>()
     for (issue in issues) {
+        val field = draftMissingField(issue.code, issue.fieldPath)
         val label = when (issue.code) {
-            "account_missing", "funding_unrecognized" -> cashFieldLabel("account_id")
-            "allocation_missing", "allocation_amount_missing" -> "cash_import_split_amounts"
-            "incomplete_record", "posting_incomplete" -> issue.fieldPath?.substringBefore('[')?.substringBefore('.')?.let(::cashFieldLabel)
-            else -> null
+            "incomplete_record", "posting_incomplete" -> field?.let(::cashFieldLabel)
+            else -> field?.let(::draftFieldLabel)
         }
         if (label != null) fields += localizedText(label)
         else if (issue.code !in setOf("incomplete_record", "posting_incomplete") && issue.message.isNotBlank()) messages += issue.message
     }
     val missing = if (fields.isEmpty()) null else localizedText("cash_import_draft_incomplete_fields", fields.joinToString("、"))
-    return (listOfNotNull(missing) + messages).joinToString("\n").ifEmpty { localizedText("cash_import_draft_incomplete_fallback") }
+    return (listOfNotNull(missing) + messages).joinToString("\n").ifEmpty {
+        if (issues.isNotEmpty() && issues.all { it.code == "posting_incomplete" }) localizedText("cash_confirmation_pending")
+        else localizedText("cash_import_draft_incomplete_fallback")
+    }
 }
 
 @Composable

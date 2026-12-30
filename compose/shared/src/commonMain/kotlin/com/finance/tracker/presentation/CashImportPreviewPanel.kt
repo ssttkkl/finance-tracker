@@ -50,7 +50,7 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
             val issues = (detail?.issues.orEmpty() + item.attentionReasons).distinctBy { it.code to it.fieldPath }
             val statusTitle = when {
                 item.isUpdate -> null
-                item.anticipatedState == "draft" -> localizedText("cash_import_draft")
+                item.anticipatedState == "draft" -> localizedText("cash_import_draft_tag")
                 issues.isNotEmpty() -> localizedText("cash_import_pending_title")
                 else -> null
             }

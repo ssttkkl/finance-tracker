@@ -850,8 +850,6 @@
     <string name="cash_import_result_duplicate">已存在，未重复导入</string>
     <string name="cash_import_result_skipped">未导入的账单记录</string>
     <string name="cash_import_expected_items">预计收支</string>
-    <string name="cash_import_draft">草稿</string>
-    <string name="cash_draft_needs_details">草稿待补充</string>
     <string name="cash_pair_suggestion">配对建议</string>
     <string name="cash_source_update_needs_review">账单有变动</string>
     <string name="cash_source_identity_needs_review">疑似重复</string>
@@ -871,6 +869,9 @@
     <string name="cash_draft_unsaved">修改尚未保存。</string>
     <string name="cash_draft_check_edits">请检查输入，修改尚未保存。</string>
     <string name="cash_import_draft_incomplete_fields">请补充%1$s</string>
+    <string name="cash_draft_payment_account">资金分配中的账户</string>
+    <string name="cash_draft_payment_amount">资金分配中的金额</string>
+    <string name="cash_draft_payment_currency">资金分配中的币种</string>
     <string name="cash_import_split_amounts">各账户金额</string>
     <string name="cash_import_account_needed">待选账户</string>
     <string name="cash_import_amount_needed">待补金额</string>

@@ -19,11 +19,11 @@ internal fun cashDraftEdit(
     record: CashCurrentRecord, values: Map<String, String>, changes: Map<String, String>,
     allocationChanges: List<CashDraftAllocation>?, accounts: List<Account>, zone: String, dirty: Boolean,
 ): CashDraftEdit {
-    val parts = allocationChanges ?: cashDraftInitialAllocations(record)
-    val missing = draftMissingFields(values, parts)
+    val parts = allocationChanges ?: record.knownDraftAllocations()
+    val missing = draftMissingFields(values, parts, changes.keys)
     val errors = buildList {
         addAll(validateCashScalarChanges(changes, zone))
-        validateCashAllocation(parts)?.let(::add)
+        validateCashAllocation(parts.orEmpty())?.let(::add)
     }
     if (errors.isNotEmpty()) return CashDraftEdit(dirty, null, missing, fieldErrors = errors)
     val patch = try {
@@ -35,18 +35,39 @@ internal fun cashDraftEdit(
     return CashDraftEdit(dirty, patch, missing)
 }
 
+private val linkedPaymentFields = setOf("account_id", "amount", "currency")
+
 // 只提示表单缺项。金额、币种、账户资格和能否转正式仍走保存校验。
-internal fun draftMissingFields(values: Map<String, String>, parts: List<CashDraftAllocation>): List<String> = buildList {
+internal fun draftMissingFields(
+    values: Map<String, String>, parts: List<CashDraftAllocation>?, changed: Set<String> = emptySet(),
+): List<String> = buildList {
     val split = values["cash_granularity"] == "aggregate"
     val type = if (values["record_type"].isNullOrBlank()) "record_type" else "record_subtype"
     for (field in listOf("amount", "currency", "occurred_at", type)) {
         if (values[field]?.isBlank() == true) add(field)
     }
     if (split) {
+        // 未返回分摊明细时，不能据此断定各项都为空。
+        if (parts == null) return@buildList
         if (parts.isEmpty() || parts.any { it.accountId.isBlank() }) add("account_id")
         if (parts.isEmpty() || parts.any { it.amount.isBlank() }) add("components")
         if ("currency" !in this && parts.any { it.currency.isBlank() }) add("currency")
-    } else if (values["account_id"]?.isBlank() == true) add("account_id")
+    } else {
+        if (values["account_id"]?.isBlank() == true) add("account_id")
+        if (values["cash_granularity"] != "atomic" || parts == null) return@buildList
+        // 单笔只同步修改过的主字段。没有支付项时，任一联动字段的修改会用主字段新建支付项。
+        if (parts.isEmpty()) {
+            if (!values["account_id"].isNullOrBlank() && changed.none { it in linkedPaymentFields }) add("components.account_id")
+        } else {
+            fun checkPart(field: String, value: String) {
+                if (field !in changed && value.isBlank() && !values[field].isNullOrBlank()) add("components.$field")
+            }
+            val part = parts.singleOrNull() ?: return@buildList
+            checkPart("account_id", part.accountId)
+            checkPart("amount", part.amount)
+            checkPart("currency", part.currency)
+        }
+    }
 }
 
 internal data class CashDraftAllocation(val componentId: String?, val ordinal: Int, val accountId: String, val amount: String, val currency: String)
@@ -62,7 +83,10 @@ internal data class CashDraftAllocationInput(val parts: List<CashDraftAllocation
         }.takeIf { it != initial }
 }
 
-internal fun cashDraftInitialAllocations(record: CashCurrentRecord): List<CashDraftAllocation> = cashRecordInitialAllocations(record.fields)
+internal fun CashCurrentRecord.knownDraftAllocations(): List<CashDraftAllocation>? =
+    if (fields.fields["components"] is StructuredArray) cashRecordInitialAllocations(fields) else null
+
+internal fun cashDraftInitialAllocations(record: CashCurrentRecord): List<CashDraftAllocation> = record.knownDraftAllocations().orEmpty()
 
 internal fun cashRecordInitialAllocations(fields: StructuredObject): List<CashDraftAllocation> =
     (fields.fields["components"] as? StructuredArray)?.values.orEmpty().mapIndexed { index, value ->
@@ -112,7 +136,7 @@ internal fun validateCashDraftFinancialPatch(record: CashCurrentRecord, patch: S
     var checked = patch
     val fields = record.fields.fields + patch.fields
     val parts = (fields["components"] as? StructuredArray)?.values.orEmpty()
-    val linked = patch.fields.keys.intersect(setOf("amount", "currency", "account_id"))
+    val linked = patch.fields.keys.intersect(linkedPaymentFields)
     if (linked.isNotEmpty() && "components" !in patch.fields && fields["cash_granularity"].cashText() != "aggregate" && parts.size <= 1) {
         val part = (parts.singleOrNull() as? StructuredObject)?.fields.orEmpty()
         val effective = part + linked.associateWith { fields[it] ?: StructuredNull }

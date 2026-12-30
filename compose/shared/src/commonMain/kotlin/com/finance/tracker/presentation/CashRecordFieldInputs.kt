@@ -141,7 +141,9 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
         groups.forEach { (title, fields) ->
             Column(Modifier.fillMaxWidth().testTag("$semanticPrefix.group-$title"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (groups.size > 1) Text(localizedText(title), style = MaterialTheme.typography.titleSmall)
+                val repairSingle = title == "cash_booking_information" && !split && openingField == "components"
                 val first = when (openingField) {
+                    "components" -> if (repairSingle) listOf("account_id") else emptyList()
                     "record_type", "record_subtype" -> listOf("record_type", "record_subtype")
                     "account_id", "occurred_at" -> listOf(openingField)
                     else -> emptyList()
@@ -152,8 +154,9 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
                     Field("amount", Modifier.weight(if (!creationForm && sizeClass == WindowSizeClass.COMPACT) 2f else 1f))
                     Field("currency", if (creationForm) Modifier.width(cashCreationCurrencyWidth) else Modifier.weight(1f))
                 }
+                if (repairSingle) BookingContent()
                 (fields - first.toSet()).filterNot { moneyPair && it in setOf("amount", "currency") }.forEach { Field(it) }
-                if (title == "cash_booking_information" && !allocationFirst) BookingContent()
+                if (title == "cash_booking_information" && openingField != "components") BookingContent()
             }
         }
     }

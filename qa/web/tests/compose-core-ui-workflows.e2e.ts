@@ -1069,7 +1069,7 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   expect((await pending).ok()).toBe(true);
   await expect(byId(page,"ledger.filter.pending")).toBeVisible();
   await page.waitForTimeout(450);
-  await expect(page.getByRole("button", { name: /2025年1月1日 00:01 日常余额、花呗.*草稿待补充.*-100 CNY/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /2025年1月1日 00:01 日常余额、花呗.*草稿\s+.*-100 CNY/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /2025年1月2日 12:00 日常余额.*-28 CNY/ })).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("pending.png") });
   const all = page.waitForResponse(r => r.url().endsWith("/cash-ledger/page") &&
@@ -1077,7 +1077,7 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   await click(page,"ledger.filter.pending");
   expect((await all).ok()).toBe(true);
   await expect(page.getByRole("button", { name: /2025年1月2日 12:00 日常余额.*-28 CNY/ })).toBeVisible();
-  const draft = page.getByRole("button", { name: /2025年1月1日 00:01 日常余额、花呗.*草稿待补充.*-100 CNY/ });
+  const draft = page.getByRole("button", { name: /2025年1月1日 00:01 日常余额、花呗.*草稿\s+.*-100 CNY/ });
   const pageErrors: string[] = [];
   page.on("pageerror", () => pageErrors.push("pageerror"));
   page.on("response", response => {

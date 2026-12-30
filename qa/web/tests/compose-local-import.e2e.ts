@@ -380,6 +380,7 @@ test.describe("窄屏触控", () => {
     const tagged = (id: string) => page.locator(`[id="${id}"]:visible`).last();
     const click = (id: string) => clickStableComposeTarget(page, tagged(id));
     const row = page.locator('[id^="ledger.record-import-"]:visible').first();
+    await expect(row).toHaveAccessibleName(/草稿(?:\s|$)/);
     await expect(row).toContainText("流水类型");
     await expect(row).toContainText("账户");
     await waitForCanvasToSettle(page);
@@ -397,7 +398,7 @@ test.describe("窄屏触控", () => {
     await expect(details).toHaveCount(0);
     await click("cash.import.confirm");
     await click("cash.import.review-pending");
-    const draft = page.getByRole("button", { name: /草稿待补充/ }).first();
+    const draft = page.getByRole("button", { name: /草稿(?:\s|$)/ }).first();
     await expect(draft).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
     await waitForCanvasToSettle(page);
