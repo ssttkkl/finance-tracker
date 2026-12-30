@@ -187,10 +187,7 @@ fn method_parts(row: &ParsedRow) -> FtResult<Vec<(String, Option<String>)>> {
             .replace('（', "(")
             .replace('）', ")")
             .replace("()", "");
-        static INSTALMENT: OnceLock<regex_lite::Regex> = OnceLock::new();
-        let suffix = INSTALMENT
-            .get_or_init(|| regex_lite::Regex::new(r"(?:分期)?[(]?[0-9]+期[)]?$|分期$").unwrap());
-        let base = suffix.replace(cleaned.trim(), "");
+        let base = crate::effects::without_installment(&cleaned);
         let name = base.trim();
         let name = match name {
             "" | "/" | "-" => continue,
@@ -370,6 +367,98 @@ mod tests {
         let mut doc = bill(&[""]);
         doc.source_type = Some(SourceType::IcbcDebit);
         assert!(scan(&[doc]).is_err());
+    }
+
+    fn alipay_methods<'a>(methods: impl Iterator<Item = &'a str>) -> ParsedDocument {
+        let mut csv =
+            String::from("交易时间,交易分类,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号\n");
+        for (index, raw) in methods.enumerate() {
+            csv.push_str(&format!(
+                "2026-05-01 12:00:00,购物,商品,支出,20,{raw},交易成功,card{index}\n"
+            ));
+        }
+        crate::csv_source::parse(&csv).unwrap()
+    }
+
+    #[test]
+    fn alipay_installments_use_the_card_described_in_the_statement() {
+        let cases = [
+            ("工商银行信用卡(1234)", "工商银行信用卡(1234)"),
+            ("工商银行信用卡分期(1234) 3期", "工商银行信用卡(1234)"),
+            ("工商银行信用卡分期(1234)", "工商银行信用卡(1234)"),
+            (
+                "工商银行信用卡分期(1234) 6期&银行立减",
+                "工商银行信用卡(1234)",
+            ),
+            (
+                "云闪付-中国工商银行信用卡分期（3期）（尾号 1234）",
+                "工商银行信用卡(1234)",
+            ),
+            ("工商银行信用卡1234分期3期", "工商银行信用卡(1234)"),
+            ("工商银行信用卡尾号1234分期3期", "工商银行信用卡(1234)"),
+            ("工商银行信用卡分期(2345) 6期", "工商银行信用卡(2345)"),
+            ("工商银行信用卡分期", "工商银行信用卡"),
+            ("工商银行储蓄卡(1234)", "工商银行储蓄卡(1234)"),
+            ("花呗分期(3期)", "花呗"),
+        ];
+        let doc = alipay_methods(cases.iter().map(|(raw, _)| *raw));
+        let scan = scan(std::slice::from_ref(&doc)).unwrap();
+        assert_eq!(scan.lines.len(), cases.len());
+        for (line, (raw, expected)) in scan.lines.iter().zip(cases) {
+            let row = &doc.rows[line.row];
+            assert_eq!(row.payment_method, raw);
+            let original: serde_json::Value =
+                serde_json::from_str(row.original.json().unwrap()).unwrap();
+            assert_eq!(original["收/付款方式"], raw);
+            let metadata = crate::effects::initial(SourceType::Alipay, row, None).unwrap();
+            let metadata: serde_json::Value = serde_json::from_str(metadata.get()).unwrap();
+            assert_eq!(
+                metadata["payment_method"]
+                    .as_str()
+                    .unwrap()
+                    .split('&')
+                    .next(),
+                Some(expected)
+            );
+            assert_eq!(line.parts.len(), 1);
+            assert_eq!(scan.groups[line.parts[0].group].name, expected, "{raw}");
+        }
+        assert_eq!(scan.groups.len(), 5);
+        assert_eq!(scan.groups[0].count, 7);
+    }
+
+    #[test]
+    fn wechat_does_not_use_alipay_installment_rules() {
+        let doc = bill(&["工商银行信用卡分期(1234) 3期"]);
+        assert!(scan(&[doc]).unwrap().groups.is_empty());
+    }
+
+    #[test]
+    fn installment_text_cannot_create_a_card_number() {
+        let doc = alipay_methods(
+            [
+                "工行信用卡分期(12(3期)34)",
+                "工商银行信用卡分期(12(3期)34)",
+                "工商银行信用卡(12(3期)34)",
+                "工商银行信用卡(12分期34)",
+                "工商银行信用卡(12分期(3期)34)",
+            ]
+            .into_iter(),
+        );
+        let scan = scan(std::slice::from_ref(&doc)).unwrap();
+        assert_eq!(scan.groups.len(), 1);
+        assert_eq!(scan.groups[0].name, "支付宝余额");
+        assert_eq!(scan.groups[0].count, doc.rows.len());
+        for row in &doc.rows {
+            let metadata = crate::effects::initial(SourceType::Alipay, row, None).unwrap();
+            let value: serde_json::Value = serde_json::from_str(metadata.get()).unwrap();
+            let method = value["payment_method"].as_str().unwrap();
+            assert!(!matches_payment_card(
+                method,
+                "icbc_credit",
+                "6222000011111234"
+            ));
+        }
     }
 
     #[test]

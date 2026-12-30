@@ -24,25 +24,43 @@ fn bank_label(label: &str) -> Option<String> {
     Some(result)
 }
 
+pub(crate) fn without_installment(value: &str) -> std::borrow::Cow<'_, str> {
+    // 整段移除期数，不能把原有卡尾和期数连在一起，也不能拼接不相邻的卡号数字。
+    const TERM: &str = r"(?:[（(]\s*\d+\s*期\s*[）)]|\d+\s*期)";
+    static END: LazyLock<Regex> =
+        LazyLock::new(|| super::pattern(&format!(r"\s*(?:分期(?:\s*{TERM})?|{TERM})$")));
+    static MARKER: LazyLock<Regex> =
+        LazyLock::new(|| super::pattern(r"([卡行])\s*分期\s*([（(]|尾号|[0-9])"));
+    static BEFORE_TAIL: LazyLock<Regex> = LazyLock::new(|| {
+        super::pattern(
+            r"\s*[（(]?\s*\d+\s*期\s*[）)]?\s*([（(]\s*(?:尾号)?\s*[0-9]{4}\s*[）)]|(?:尾号)?\s*[0-9]{4})$",
+        )
+    });
+    let value = value.trim_matches(space);
+    if !value.contains('期') {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let base = END.find(value).map_or(value, |m| &value[..m.start()]);
+    let base = MARKER.replace(base, "$1$2");
+    if !base.contains('期') {
+        return base;
+    }
+    std::borrow::Cow::Owned(BEFORE_TAIL.replace(&base, "$1").into_owned())
+}
+
 const AMOUNT: &str =
     r"(?:[¥￥]\s*[+-]?[0-9][0-9,]*(?:\.[0-9]+)?|[+-]?[0-9][0-9,]*(?:\.[0-9]+)?\s*元)";
 fn part(value: &str) -> String {
     static GROUP: LazyLock<Regex> =
         LazyLock::new(|| super::pattern(&format!(r"[（(\[【]\s*({AMOUNT})\s*[）)\]】]")));
-    static COUNT: LazyLock<Regex> =
-        LazyLock::new(|| super::pattern(r"分期\s*[（(]\s*\d+\s*期\s*[）)]"));
-    static REST: LazyLock<Regex> = LazyLock::new(|| super::pattern(r"\s*[（(]?\d+\s*期[）)]?"));
     static SUFFIX: LazyLock<Regex> = LazyLock::new(|| super::pattern(&format!("{AMOUNT}$")));
     let value = value.trim_matches(space);
     let token = GROUP.replace_all(value.strip_prefix("云闪付-").unwrap_or(value), "$1");
-    let token = COUNT.replace_all(&token, "").replace("分期", "");
-    let token = REST.replace_all(&token, "");
     let token = token.trim_matches(space);
     let (label, suffix) =
         token.split_at(SUFFIX.find(token).map(|m| m.start()).unwrap_or(token.len()));
-    bank_label(label)
-        .map(|bank| bank + suffix)
-        .unwrap_or_else(|| token.to_owned())
+    let label = without_installment(label);
+    bank_label(&label).unwrap_or_else(|| label.into_owned()) + suffix
 }
 
 fn wealth<'a>(desc: &str, method: &'a str) -> &'a str {

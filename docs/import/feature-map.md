@@ -4,6 +4,8 @@
 
 建行和工行借记卡按[明确摘要和本方资金方向](../../openspec/specs/cash-ledger/cash-record-classification/spec.md)识别消费、费用、转账和提现。建行代理收款、工行金融付款等缺乏明确业务含义时保留草稿。微信零钱提现从微信零钱扣款，到账银行卡保留在账单原文中，不额外生成银行流水。微信原消费和原转账保留原来的类型，独立的消费退款或转账退回按[原订单和金额](../cash-ledger/feature-map.md)核对。
 
+支付宝分期按[实际付款账户](../../rust/crates/ft-import/src/funding.rs)分组。银行卡分期保留银行、卡种和四位尾号，与同卡普通支付共用映射。账单原文保留分期期数和优惠。
+
 支付宝账单中，以下规则只适用于“不计收支”的交易。分类为“其他”、对方为网商银行、商品说明为“转出到网商银行”的成功交易，非零金额按账户间转账从付款账户转出。交易状态为“芝麻免押下单成功”的零元记录没有其他明确类型时，按“其他”保留。规则见[支付宝导入规格](../../openspec/specs/import/statement-import/spec.md)。
 
 正式导入页一次读取账户、分类和账本选项。请求发不出去时显示“网络异常”，可以重试。[导入恢复记录](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/ImportRecoveryStore.kt)与[建户操作](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/ImportAccountRecovery.kt)分开保存。账户恢复完成后才可确认导入。

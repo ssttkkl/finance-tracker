@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 mod bank;
 mod merchant;
 mod platform;
+pub(crate) use platform::without_installment;
 #[cfg(test)]
 mod tests;
 
