@@ -259,6 +259,12 @@ fn parse_credit_row(
         (balance, "", "", summary, place)
     };
     let occurred_at = normalize_wall_clock(&format!("{date} {time}")).ok_or(RowIssue::Time)?;
+    // 紧凑文本的场所可能紧贴摘要。保留原分列用于历史去重，分类时检查完整业务前缀。
+    let kind = if columns.is_none() && summary == "转帐" && place.starts_with("收入") {
+        "转帐收入"
+    } else {
+        summary
+    };
     let signed = parse_amount(settled).ok_or(RowIssue::Amount)?;
     let mut row = ParsedRow {
         issue: None,
@@ -284,7 +290,7 @@ fn parse_credit_row(
         currency: crate::bank_currency(&caps[7]).unwrap_or_default().into(),
         counterparty: if name.is_empty() { place } else { name }.to_owned(),
         note: summary.to_owned(),
-        record_type: summary.to_owned(),
+        record_type: kind.to_owned(),
         record_subtype: String::new(),
         category: String::new(),
         provider_id: String::new(),
@@ -455,6 +461,21 @@ mod tests {
             assert_eq!(rows[0].record_type, kind, "{summary}");
             assert_eq!(rows[0].record_subtype, subtype, "{summary}");
             assert_eq!(rows[0].counterparty, "测试甲");
+        }
+    }
+
+    #[test]
+    fn compact_credit_transfer_income_requires_a_credit_direction() {
+        for (direction, amount, kind) in [
+            ("贷", "28.00", "transfer_in"),
+            ("借", "28.00", ""),
+            ("借", "0.00", ""),
+        ] {
+            let rows = parse_credit(&format!("2025-01-0110:00:010000000000000101{direction}人民币{amount}人民币{amount}-28.00转帐收入测试甲"));
+            assert_eq!(rows[0].record_type, kind, "{direction} {amount}");
+            assert_eq!(rows[0].note, "转帐");
+            assert_eq!(rows[0].counterparty, "收入测试甲");
+            assert!(rows[0].original.json().unwrap().contains("收入测试甲"));
         }
     }
 

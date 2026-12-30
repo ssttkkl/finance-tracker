@@ -1239,7 +1239,7 @@ def main():
            and only["confirm"]["inserted"] == 0, str(only))
     with open(wx, "a", encoding="utf-8") as output:
         output.write("2023-02-01 12:00:00,转账,张三,餐费,收入,18,零钱,转账成功,wx-no-direction,m1\n")
-        output.write("2023-02-01 13:00:00,零钱提现,银行,提现,/,6,零钱,提现成功,wx-withdraw,m2\n")
+        output.write("2023-02-01 13:00:00,零钱提现,银行,提现,/,6,建设银行储蓄卡(5678),提现已到账,wx-withdraw,m2\n")
     group = cli_json("import", "prepare", wx)
     assert [g["count"] for g in group["sources"]] == [2], group
     preview = cli_json("import", "preview", "--preparation-id", group["preparation_id"],
@@ -1250,6 +1250,12 @@ def main():
            and items[0]["issue"] == "direction_unrecognized")
     saved = cli_json("import","confirm",preview["batch_id"],"--idempotency-key","wx-direction")
     record("processing.direction.confirm",saved["inserted"] == 2,saved)
+    withdrawals = [r for r in dump("cash_transactions") if r.get("note") == "提现"
+                   and r.get("amount") == "-6"]
+    record("wechat.withdrawal.wallet",len(withdrawals)==1 and
+           withdrawals[0]["account_id"] == accounts["微信"] and
+           withdrawals[0]["record_type"] == "withdrawal_out" and
+           withdrawals[0]["record_subtype"] == "withdraw_to_bank")
     mixed = cli_json("import", "run", wx, "--account-id", str(accounts["微信"]))
     record("processing.direction.mixed.pending", mixed["mapping"]["pending"]["category"] == 2, str(mixed))
 

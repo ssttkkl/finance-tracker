@@ -262,9 +262,10 @@ pub fn scan_files<'a>(
             .filter(|s| !s.is_empty());
             let methods = match source {
                 SourceType::Wechat => {
-                    let name = match item.payment_method.trim() {
-                        "/" | "零钱" | "微信零钱" => "微信零钱",
-                        name => name,
+                    // 零钱提现的支付方式列写的是到账卡，付款侧始终是零钱。
+                    let name = match (item.record_type.as_str(), item.payment_method.trim()) {
+                        ("withdrawal_out", _) | (_, "/" | "零钱" | "微信零钱") => "微信零钱",
+                        (_, name) => name,
                     };
                     normalize_method(name)
                         .into_iter()

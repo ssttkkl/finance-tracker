@@ -29,12 +29,20 @@ fn pattern(rule: &str) -> regex_lite::Regex {
     digits.push(']');
     regex_lite::Regex::new(&rule.replace(r"\s", spaces).replace(r"\d", &digits)).unwrap()
 }
-fn cells(source: &str, fields: &Fields) -> Cells {
+fn cells(source: &str, fields: &Fields, for_explanation: bool) -> Cells {
     let pdf = matches!(source, "icbc_credit" | "icbc_debit");
     let mut result = Cells::new();
     for (k, v) in fields {
         let name = if pdf {
             k.chars().filter(|c| !space(*c)).collect()
+        } else if for_explanation && matches!(source, "wechat" | "alipay") {
+            let key = crate::tabular::label(k);
+            match key.as_str() {
+                "交易单号" | "交易订单号" | "商户单号" | "商家订单号" => {
+                    k.clone()
+                }
+                _ => key,
+            }
         } else {
             k.clone()
         };
@@ -60,7 +68,7 @@ pub fn neutral_credit_repayment(fields: &Fields) -> bool {
 }
 
 pub fn source_note(source: &str, fields: &Fields) -> String {
-    let fields = cells(source, fields);
+    let fields = cells(source, fields, false);
     if source == "wechat" {
         return fields.get("商品").cloned().unwrap_or_default();
     }
@@ -240,7 +248,7 @@ fn explain_with_identity(
     mut metadata: Metadata,
 ) -> Metadata {
     payment_references(source, fields, &mut metadata);
-    let fields = cells(source, fields);
+    let fields = cells(source, fields, true);
     let positive = amount.is_some_and(|a| a > &Amount::default());
     match source {
         "wechat" | "alipay" => {

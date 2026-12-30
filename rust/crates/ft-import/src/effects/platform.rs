@@ -68,14 +68,32 @@ fn wealth<'a>(desc: &str, method: &'a str) -> &'a str {
 }
 
 pub(super) fn explain(m: &mut Metadata, c: &Cells, wechat: bool, has_amount: bool) {
-    let direction = text(c, "收/支");
+    // 一段手填原文可能混有另一渠道的列。完整账单才使用该渠道支持的别名。
+    let statement = c.contains_key(if wechat {
+        "交易单号"
+    } else {
+        "交易订单号"
+    });
+    let field = |names: &[&str]| {
+        if !statement {
+            return text(c, names[0]);
+        }
+        names
+            .iter()
+            .find_map(|key| c.get(*key))
+            .map(|s| s.trim_matches(space))
+            .unwrap_or_default()
+    };
+    let direction = field(crate::tabular::DIRECTION);
     if wechat {
-        let status = text(c, "当前状态");
+        let status = field(crate::tabular::WECHAT_STATUS);
         let kind = text(c, "交易类型");
-        let method = if !matches!(direction, "支出" | "收入") && kind == "零钱提现" {
+        let method = if kind == crate::record_type::WECHAT_WITHDRAWAL
+            && !matches!(direction, "收入" | "收" | "收款" | "转入")
+        {
             "零钱"
         } else {
-            text(c, "支付方式")
+            field(crate::tabular::WECHAT_METHOD)
         };
         let method = method.strip_prefix("云闪付-").unwrap_or(method);
         put(m, "txn_type", kind);
@@ -94,12 +112,12 @@ pub(super) fn explain(m: &mut Metadata, c: &Cells, wechat: bool, has_amount: boo
         }
         return;
     }
-    let status = text(c, "交易状态");
-    let kind = text(c, "交易分类");
+    let status = field(crate::tabular::ALIPAY_STATUS);
+    let kind = field(crate::tabular::CATEGORY);
     let party = text(c, "交易对方");
     let hint = text(c, "商品说明");
     let (_, description) = merchant::merchant(party, if hint.is_empty() { party } else { hint });
-    let method = text(c, "收/付款方式");
+    let method = field(crate::tabular::ALIPAY_METHOD);
     let method = if has_amount {
         wealth(&description, method)
     } else {

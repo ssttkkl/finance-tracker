@@ -15,7 +15,7 @@ pub(crate) struct SourceTable<'a> {
 impl<'a> SourceTable<'a> {
     pub fn new(header: &'a [String], source: SourceType, columns: Columns) -> FtResult<Self> {
         let mut keys = std::collections::HashSet::new();
-        if header.iter().any(|name| !keys.insert(name)) {
+        if header.iter().any(|name| !keys.insert(label(name))) {
             return Err(FtError::bad_request("import_parse_failed"));
         }
         let order = match source {
@@ -88,7 +88,9 @@ impl<'a> SourceTable<'a> {
         if !self.source.is_bank() && id.is_none() {
             return Err(RowIssue::ProviderId);
         }
-        let mut row = self.columns.row(line, cells, id.unwrap_or_default())?;
+        let mut row = self
+            .columns
+            .row(line, cells, id.unwrap_or_default(), self.source)?;
         if self.source.is_bank() {
             if let Some(col) = exact_column(self.header, "对方账号") {
                 row.read_counterparty_account(field(Some(col)));
@@ -106,17 +108,6 @@ impl<'a> SourceTable<'a> {
 
     fn capture(&mut self, mut row: ParsedRow, cells: &[String]) -> FtResult<ParsedRow> {
         let cell = |index| cells.get(index).cloned().unwrap_or_default();
-        if self.source == SourceType::Wechat {
-            let field = |key| {
-                self.header
-                    .iter()
-                    .position(|name| name == key)
-                    .map(cell)
-                    .unwrap_or_default()
-            };
-            row.note = field("商品");
-            row.counterparty = field("交易对方");
-        }
         row.original = OriginalRow::from_fields(
             self.header
                 .iter()
@@ -175,38 +166,42 @@ pub(crate) fn detect(header: &[String]) -> FtResult<Option<SourceType>> {
     Ok(source)
 }
 
-/// 按关键词优先级找列：先找第一个关键词，命中即用。
-///
-/// 表头单元格里可能有换行（工行信用证明细的「收\n支」），匹配前统一去掉空白。
-pub fn column(header: &[String], keywords: &[&str]) -> Option<usize> {
-    let normalized: Vec<String> = header
-        .iter()
-        .map(|cell| cell.chars().filter(|ch| !ch.is_whitespace()).collect())
-        .collect();
-    keywords
-        .iter()
-        .find_map(|keyword| normalized.iter().position(|cell| cell.contains(keyword)))
+pub(crate) fn label(cell: &str) -> String {
+    cell.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
-fn party_column(header: &[String]) -> Option<usize> {
-    ["对方户名", "交易对方", "对方账号与户名", "对方"]
-        .iter()
-        .find_map(|name| exact_column(header, name))
+/// 只接受完整列名，按来源别名的优先级选择。原文仍保留表头中的空格和换行。
+pub fn column(header: &[String], names: &[&str]) -> Option<usize> {
+    names.iter().find_map(|name| exact_column(header, name))
 }
-const NOTE_COLUMNS: &[&str] = &["商品说明", "商品", "摘要", "备注"];
 
-/// 保留展示值与来源列的对应关系。微信只读取固定列。
+fn display_indices(header: &[String], source: &str) -> (Option<usize>, Option<usize>) {
+    match source {
+        "wechat" => (
+            exact_column(header, "交易对方"),
+            exact_column(header, "商品"),
+        ),
+        "alipay" => (
+            exact_column(header, "交易对方"),
+            exact_column(header, "商品说明"),
+        ),
+        _ => (
+            column(header, &["对方户名", "交易对方", "对方账号与户名", "对方"]),
+            // 银行无编号时备注参与身份。分类单独读取摘要，保持历史备注列的优先级。
+            column(header, &["商品说明", "商品", "摘要", "备注"]),
+        ),
+    }
+}
+
+/// 复导比较展示值时，沿用首次解析所选的原文列。
 pub fn display_columns<'a>(
     header: &'a [String],
     source: &str,
 ) -> (Option<&'a str>, Option<&'a str>) {
-    if source == "wechat" {
-        return (Some("交易对方"), Some("商品"));
-    }
-    let name = |keys| column(header, keys).map(|i| header[i].as_str());
+    let (party, note) = display_indices(header, source);
     (
-        party_column(header).map(|i| header[i].as_str()),
-        name(NOTE_COLUMNS),
+        party.map(|i| header[i].as_str()),
+        note.map(|i| header[i].as_str()),
     )
 }
 
@@ -224,27 +219,20 @@ pub struct Columns {
     category: Option<usize>,
 }
 
-/// 草稿按列名读取原文时，顺序可能和文件不同。优先匹配完整列名，再按同一规则消除顺序差异。
+pub(crate) const CATEGORY: &[&str] = &["交易分类", "分类"];
+pub(crate) const DIRECTION: &[&str] = &["收/支", "收/付", "收支", "收支方向"];
+pub(crate) const ALIPAY_METHOD: &[&str] = &[
+    "收/付款方式",
+    "收/付款方式（支付渠道）",
+    "收/付款方式(支付渠道)",
+    "支付方式",
+];
+pub(crate) const WECHAT_METHOD: &[&str] = &["支付方式", "收/付款方式"];
+pub(crate) const ALIPAY_STATUS: &[&str] = &["交易状态", "当前状态"];
+pub(crate) const WECHAT_STATUS: &[&str] = &["当前状态", "交易状态"];
+
 pub(crate) fn category_and_direction(header: &[String]) -> (Option<usize>, Option<usize>) {
-    let find = |names: &[&str]| {
-        header
-            .iter()
-            .enumerate()
-            .filter_map(|(index, cell)| {
-                let label: String = cell.chars().filter(|c| !c.is_whitespace()).collect();
-                if label.contains("收/付款方式") {
-                    return None;
-                }
-                let rank = names.iter().position(|key| label.contains(key))?;
-                Some((label != names[rank], rank, cell, index))
-            })
-            .min()
-            .map(|(_, _, _, index)| index)
-    };
-    (
-        find(&["交易分类", "分类"]),
-        find(&["收/支", "收/付", "收支"]),
-    )
+    (column(header, CATEGORY), column(header, DIRECTION))
 }
 
 // 表头换行不影响列名，入账列有多个匹配时拒绝猜测。
@@ -260,11 +248,35 @@ fn exact_column(header: &[String], name: &str) -> Option<usize> {
 
 impl Columns {
     pub fn locate(header: &[String], source: SourceType) -> Option<Self> {
-        let (category, direction) = category_and_direction(header);
-        let amount = if source == SourceType::IcbcCredit {
-            exact_column(header, "入账金额")?
-        } else {
-            column(header, &["收入/支出金额", "交易金额", "入账金额", "金额"])?
+        let (counterparty, note) = display_indices(header, source.as_str());
+        let (category, direction) = match source {
+            SourceType::Alipay => category_and_direction(header),
+            _ => (None, column(header, DIRECTION)),
+        };
+        let amount = match source {
+            SourceType::CcbDebit => exact_column(header, "交易金额"),
+            SourceType::IcbcCredit => exact_column(header, "入账金额"),
+            SourceType::IcbcDebit => column(header, &["收入/支出金额", "交易金额"]),
+            SourceType::Alipay | SourceType::Wechat => {
+                let mut amounts = ["金额(元)", "金额（元）", "金额"]
+                    .iter()
+                    .filter_map(|name| exact_column(header, name));
+                let only = amounts.next()?;
+                amounts.next().is_none().then_some(only)
+            }
+        }?;
+        let (record_type, status, payment_method) = match source {
+            SourceType::Alipay => (
+                None,
+                column(header, ALIPAY_STATUS),
+                column(header, ALIPAY_METHOD),
+            ),
+            SourceType::Wechat => (
+                exact_column(header, "交易类型"),
+                column(header, WECHAT_STATUS),
+                column(header, WECHAT_METHOD),
+            ),
+            _ => (exact_column(header, "摘要"), None, None),
         };
         Some(Self {
             time: column(
@@ -272,28 +284,39 @@ impl Columns {
                 &["交易时间", "付款时间", "创建时间", "入账日期", "交易日期"],
             )?,
             amount,
-            counterparty: party_column(header),
-            // 备注按契约取来源的说明列，不回退「备注」：微信取「商品」、支付宝取「商品说明」、
-            // 建行取「摘要」（docs/import/cash-import-redesign-contracts.md:361、
-            // docs/import/cash-import-flow.md:115）。
-            note: column(header, NOTE_COLUMNS),
-            record_type: column(header, &["交易类型", "类型", "摘要"]),
+            counterparty,
+            note,
+            record_type,
             direction,
-            status: column(header, &["交易状态", "当前状态"]),
+            status,
             balance: column(header, &["账户余额", "余额"]),
-            card: header.iter().position(|cell| cell.trim() == "交易卡号"),
-            payment_method: column(header, &["收/付款方式", "支付方式"]),
+            card: exact_column(header, "交易卡号"),
+            payment_method,
             category,
         })
     }
 
     /// 不向处理明细或日志回传原始单元格。
-    fn row(&self, line: usize, cells: &[String], provider_id: &str) -> Result<ParsedRow, RowIssue> {
-        let get = |index: Option<usize>| {
+    fn row(
+        &self,
+        line: usize,
+        cells: &[String],
+        provider_id: &str,
+        source: SourceType,
+    ) -> Result<ParsedRow, RowIssue> {
+        let raw = |index: Option<usize>| {
             index
-                .and_then(|index| cells.get(index))
-                .map(|cell| cell.trim().to_string())
+                .and_then(|i| cells.get(i))
+                .map(String::as_str)
                 .unwrap_or_default()
+        };
+        let get = |index| raw(index).trim().to_owned();
+        let display = |index| {
+            if source == SourceType::Wechat {
+                raw(index).to_owned()
+            } else {
+                get(index)
+            }
         };
         let amount = parse_amount(&get(Some(self.amount))).ok_or(RowIssue::Amount)?;
         let occurred_at =
@@ -307,8 +330,8 @@ impl Columns {
             occurred_at,
             amount,
             currency: "CNY".to_string(),
-            counterparty: get(self.counterparty),
-            note: get(self.note),
+            counterparty: display(self.counterparty),
+            note: display(self.note),
             record_type: get(self.record_type),
             record_subtype: String::new(),
             category: get(self.category),
