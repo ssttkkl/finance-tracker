@@ -1091,6 +1091,45 @@ with tempfile.TemporaryDirectory() as temp:
     split_request["relation_choices"]=decide(1712,split_choice["suggestion_id"],"ignore")["relation_choices"]
     assert save(preview(split_request),"pick-split")["summary"]["relations_confirmed"]==1
     assert sql("SELECT primary_component_id FROM transaction_relations WHERE primary_transaction_id=1711 AND state='confirmed'")=="16711"
+    # 同一支付项有三份凭证，两笔都指向第二笔。父流水还含一笔独立的等额付款。
+    def check_mirror_balance():
+        wallet = str(cli("account", "create", "--name", "核对付款分项")["id"])
+        seed(1901, "-60", parts=["-30", "-30"], owner=wallet)
+        for tid in (1902, 1903, 1904, 1905):
+            seed(tid, "-30", owner=wallet)
+        for tid in (1906, 1907):
+            seed(tid, "4", "refund", owner=wallet)
+        seed(1908, "-20", "transfer_out", "ordinary_transfer", owner=wallet)
+        seed(1909, "-0.000000000000000001", owner=wallet)
+
+        def balance():
+            row, = cli("account", "show", wallet, "--json")["balances"]
+            assert row["currency"] == "CNY"
+            return row["balance"]
+
+        assert balance() == "-172.000000000000000001"
+        sql(f"""INSERT INTO transaction_relations
+            (workspace_id,kind,primary_transaction_id,secondary_transaction_id,primary_component_id,
+             secondary_component_id,anchor_transaction_id,anchor_component_id,primary_role,secondary_role,applied_amount,state)
+            VALUES
+            ('{workspace}','payment_mirror',1901,1902,6901,6902,1901,6901,'expense','expense','30','confirmed'),
+            ('{workspace}','payment_mirror',1903,1902,6903,6902,1903,6903,'expense','expense','30','confirmed'),
+            ('{workspace}','payment_mirror',1901,1904,6901,6904,1901,6901,'expense','expense','30','draft'),
+            ('{workspace}','payment_mirror',1905,1902,6905,6902,1905,6905,'expense','expense','30','ignored'),
+            ('{workspace}','payment_mirror',1906,1907,6906,6907,1906,6906,'refund','refund','4','confirmed')""")
+        assert balance() == "-116.000000000000000001"
+        # 中间的凭证一旦失效，另外两份就没有连通关系。币种大小写沿用关系校验口径。
+        sql("UPDATE cash_transactions SET deleted_at=created_at WHERE id=1902")
+        assert balance() == "-146.000000000000000001"
+        sql("UPDATE cash_transactions SET deleted_at=NULL, state='draft' WHERE id=1902")
+        assert balance() == "-146.000000000000000001"
+        sql("""UPDATE cash_transactions SET state='posted' WHERE id=1902;
+               UPDATE cash_transaction_components SET currency='cny' WHERE id=6902;""")
+        assert balance() == "-116.000000000000000001"
+        sql("UPDATE transaction_relations SET active=false WHERE primary_transaction_id=1903")
+        assert balance() == "-146.000000000000000001"
+
+    check_mirror_balance()
     workspace,account=previous
     cli("workspace","use",workspace)
 

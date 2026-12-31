@@ -1,6 +1,6 @@
 # 账户模块
 
-Compose 记账表单通过 Rust 收支目录选择账户，可以直接新建账户并返回原表单。服务端按操作 ID 保存创建结果，表单按账户 ID 读取最新名称和币种。`ft account list` 读取完整现金账户目录。现金导入使用相同的账户资格检查与补币种操作。`ft account show` 按账户 ID 展示分币种余额。Rust 汇总正式支付项，排除草稿和已删除流水。用 `ft cash transfer` 可同币种或跨币种转账。入口见[账本 CLI](../../compose/README.md#账本-cli)。
+Compose 记账表单通过 Rust 收支目录选择账户，可以直接新建账户并返回原表单。服务端按操作 ID 保存创建结果，表单按账户 ID 读取最新名称和币种。`ft account list` 读取完整现金账户目录。现金导入使用相同的账户资格检查与补币种操作。`ft account show` 按账户 ID 展示分币种余额。[服务端](../../rust/crates/ft-server/src/account/balances.rs)只汇总正式有效的支付项。同一笔付款或退款在不同账单中各有记录，确认合并后对应金额只计一次。明确的账户间转账按实际方向影响所属账户，其他导入的转入和转出沿用[来源规则](../../openspec/specs/shared/ledger-cli/spec.md#requirement-现金账户详情与转账)。用 `ft cash transfer` 可同币种或跨币种转账。入口见[账本 CLI](../../compose/README.md#账本-cli)。
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)
 
@@ -23,7 +23,7 @@ Rust 创建普通账户时要求提供币种列表，按原顺序保存。[Rust 
 
 未指定用途时，[账户模块](../../rust/crates/ft-server/src/account.rs)为列表和单项返回相同的账户字段。列表按 ID 升序取前 1000 个账户，指定 `active=true` 时在这些账户中筛选启用项。币种可以为空，存储结构错误时返回读取错误。
 
-账户新建、币种补齐与取消恢复的具体路径和验证缺口见 [导入模块](../import/feature-map.md)。账户别名、生命周期、多币种和分币种余额以 [账户规格](../../openspec/specs/accounts/multi-currency-accounts/spec.md) 为准，不据后端能力认定存在独立客户端管理入口。
+账户新建、币种补齐和取消导入的处理见 [导入模块](../import/feature-map.md)。账户别名、生命周期、多币种和分币种余额以 [账户规格](../../openspec/specs/accounts/multi-currency-accounts/spec.md) 为准，不据后端能力认定存在独立客户端管理入口。
 
 修改账户需要指定原修订。改名、停用和修改币种一次提交只推进一次修订。账户停用且没有流水、组成项、投资事件、别名、账单映射或同步游标引用时才允许删除。删除后仍能按操作键读取原结果。
 

@@ -253,7 +253,7 @@ ft-cli import preview ~/账单/微信.xlsx --account-id 1
 
 ### 账户与转账
 
-用 `ft-cli account list --json` 查看账户 ID，用 `ft-cli account show "$ACCOUNT_ID" --json` 查看账户资料和分币种余额。余额只统计已入账且尚未删除的流水。多账户支付按各自分摊额计算，未发生交易的币种不列余额。
+用 `ft-cli account list --json` 查看账户 ID，用 `ft-cli account show "$ACCOUNT_ID" --json` 查看账户资料和分币种余额。余额只统计已入账且尚未删除的流水。多账户支付按各自分摊额计算。已确认是同一笔付款或退款的金额只计一次，其他等额分项分别计算。明确的账户间转账影响余额，其他导入的转入和转出不计入。未发生交易的币种不列余额。
 
 ```sh
 ft-cli cash transfer --from-account "$FROM" --to-account "$TO" \

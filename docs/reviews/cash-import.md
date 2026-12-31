@@ -50,6 +50,7 @@
 | 把原支出改成退款或重复抵扣 | 原交易状态出现退款、退回时保留原支出性质。独立回款先按方向统计，确认抵扣后才归回原支出。明确账户间转账不计外部收支 | [账本投影](../../rust/crates/ft-core/src/cash/projection.rs) |
 | 更正账号后仍用旧凭证或覆盖手填值 | 账号和属性一并处理，区分明确清空和缺格。稍后采用时重验原建议的双方修订和凭证，只撤下核对后失效的独立转账建议 | [详情采用回归](../../rust/scripts/verify/cash-page.py) |
 | 终端回显原始账号 | 账号户名合列和并存的付款方式别名分别核对。终端只标示敏感值发生变化，授权详情保留原文 | [表格取证](../../rust/crates/ft-import/src/tabular.rs) |
+| 同一付款已合并，账户余额仍重复扣款，明确的账户间转账漏算 | 余额按已确认的同笔支付分组计入各分项，独立的同额分项仍保留。账户间转账按实际方向计入已有一端 | [账户余额](../../rust/crates/ft-server/src/account/balances.rs)、[关联用例](../../rust/scripts/verify/associations.py) |
 | 分批导入越来越慢，查看一笔收支也会超时 | SQLite 按两端的流水编号查找已有抵扣和同笔退款。读取收支依据时先确定相关流水编号，避免为每笔无关流水重复查找关联。PostgreSQL 新工作区尚未采样时，按实际工作区和关系端点读取，避免反复扫描整份账本 | [配对读取](../../rust/crates/ft-server/src/relation.rs)、[两端索引查询](../../rust/crates/ft-server/src/relation/events.rs)、[收支依据](../../rust/crates/ft-server/src/cash_page/evidence.rs)、[分批导入和详情回归](../../rust/scripts/verify/associations.py) |
 | 拒绝一次后漏掉真正的另一端 | 保留被拒绝的转账组合。新导入的合格对侧仍可供核对，已有确认、暂缓和成组决定保持不变 | [导入与关联回归](../../rust/scripts/verify/associations.py) |
 | 错把整笔金额归到一个账户 | 单账户明确金额损坏或矛盾时只跳过该行。组合支付保留已知分项，未知值保留为空。账户、类型、合计问题分别提示 | [付款项用例](../../rust/crates/ft-import/tests/alipay_funding.rs) |

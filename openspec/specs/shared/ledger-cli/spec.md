@@ -179,7 +179,20 @@ ft account list 和 ft account show ACCOUNT_ID MUST 沿用原命令及业务 JSO
 #### Scenario: 查询已入账的支付项
 
 - **WHEN** 同一账户有已入账的分摊项、尚待分摊的草稿和已删除的流水
-- **THEN** 仅按正式有效支付项汇总。无支付项时使用原单笔流水，导入的 transfer_in 和 transfer_out 按来源策略排除，手工记账和手工转账计入对应账户。无发生额时不虚构余额
+- **THEN** 仅按当前工作区内正式有效的支付项分账户、分币种精确汇总。没有支付项时使用原单笔流水。手工记账和手工转账计入对应账户。无发生额时不虚构余额
+
+#### Scenario: 同一笔支付有多份记录
+
+- **WHEN** 多个支付项经活动且已确认的 [同笔支付关系](../../cash-ledger/transaction-relations/spec.md) 表明同一账户、币种、方向和金额的同一次资金变动
+- **THEN** 账户余额 MUST 只计一次直接或间接关联的同一支付项。消费和实际退款分别按方向计算。未关联的其他分项仍各自计算，不能再加一次父流水金额
+- **AND** 不因金额相同、收支相同、存在待确认或已忽略的建议而少算。解除后只按剩余确认关系计算。退款抵扣和两端转账关系本身不得去掉实际资金变动
+- **AND** SQLite 和 PostgreSQL 的金额和币种口径一致。仅读取当前账本，不改变流水、来源、关联或账本版本
+
+#### Scenario: 导入明确的账户间转账
+
+- **WHEN** 正式导入流水为 `transfer_in` 或 `transfer_out`，子类型为 `internal_account_transfer`
+- **THEN** 该账户余额 MUST 按实际金额和方向增减，独立一端不推算另一端。外部收支统计遵守[收支账本规则](../../cash-ledger/cash-ledger-browser/spec.md)
+- **AND** 其他导入的 `transfer_in` 和 `transfer_out` 仍按来源策略排除
 
 #### Scenario: 仅通过转账命令记转账
 

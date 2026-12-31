@@ -331,7 +331,8 @@ impl<'a> Inputs<'a> {
     }
 }
 
-fn representatives(
+/// 用同一个编号标记通过关联直接或间接相连的成员。编号只用于本次计算。
+pub fn representatives(
     ids: impl Iterator<Item = i64>,
     pairs: impl Iterator<Item = (i64, i64)>,
 ) -> BTreeMap<i64, i64> {

@@ -2196,7 +2196,13 @@ with tempfile.TemporaryDirectory() as temp:
     business_plan = import_call("plans",dict(session_id=business_session,expected_session_revision=2,
         account_selections=[target(source,account)]))
     assert summary(business_plan)["all"] == dict(count=3,months=[dict(month="2026-03",currencies=[])])
+    def business_balance():
+        rows = cli("account", "show", str(account), "--json")["balances"]
+        return sum(Decimal(row["balance"]) for row in rows if row["currency"] == "CNY")
+
+    balance_before = business_balance()
     business_receipt = submit(business_plan,"zero-and-internal")
+    assert business_balance() == balance_before - Decimal("12.34")
     business_page = results(business_receipt,limit=10)
     assert len(business_page["projection_refs"]) == 3
     for item in business_page["items"]:
