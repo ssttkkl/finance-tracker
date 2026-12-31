@@ -13,6 +13,6 @@ Compose 与 `ft` 都把原文件交给当前工作区的 Rust 服务。CSV、XLS
 | 确认 | `plans/confirm` | `ft import confirm BATCH_ID --idempotency-key KEY` |
 | 查询结果 | `plans/resolve`、`receipt`、`results` | `ft import status BATCH_ID` |
 
-预览排队时等待服务端执行，CLI 自动等待。确认使用本次预览，不接受新的账户或版本。账本版本发生变化时重新预览。账户创建和补币种单独生效，确认前退出时按实际资格处理撤销。
+预览排队时等待服务端执行，CLI 自动等待。确认使用本次预览，不接受新的账户或版本。账本版本发生变化时重新预览。账户创建和补币种单独生效，退出导入时保留已生效的改动。
 
 确认后若连接中断，Compose 使用保存的原操作查询结果。仅在服务端允许时重试原请求。CLI 必须保留批次 ID 和操作键，在有效期内使用同一批次及原键恢复。缺少原参数或批次过期时先查证入账结果，不能再次执行 `import run`。成功后按收据和实际明细报告，翻页不会产生新入账。更多说明见[导入流程](../../../../docs/import/cash-import-flow.md)。
