@@ -931,6 +931,7 @@
     <string name="cash_detail_restore_split">恢复各笔原有信息</string>
     <string name="cash_detail_unknown_hint">关联操作遇到问题。</string>
     <string name="cash_detail_stale_title">关联信息已失效</string>
+    <string name="cash_association_parts_unreadable">已选分项缺少账户、金额或币种，请刷新详情后重新核对。</string>
     <string name="cash_detail_stale_hint">这笔收支已被其他操作修改，请刷新详情后重新决定。</string>
     <string name="cash_detail_preview_hint">确认后才会保存以下关联。</string>
     <string name="cash_detail_conflict_hint">以下信息不一致，请选择要保留的内容。</string>
@@ -948,7 +949,7 @@
     <string name="cash_relation_refund_exceeds_remaining">退款合计超过了原支出金额。</string>
     <string name="cash_relation_refund_incomplete">这笔退款必须完整计入同一笔支出。</string>
     <string name="cash_relation_endpoint_occupied">流水已有不能并存的关联，请先处理现有关联。</string>
-    <string name="cash_relation_aggregate_unsupported">组合支付不能作为转账的一端。</string>
+    <string name="cash_relation_aggregate_unsupported">组合支付不能作为转账或同笔支付的一端。</string>
     <string name="cash_relation_endpoint_incompatible">这些流水暂不能合并，请重新选择。</string>
     <string name="cash_business_balance_adjustment">余额调整</string>
     <string name="cash_relation_state_invalid">当前关联无法处理，请刷新后重试。</string>

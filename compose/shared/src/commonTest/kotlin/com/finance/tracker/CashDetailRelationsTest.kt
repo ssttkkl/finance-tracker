@@ -9,6 +9,10 @@ import com.finance.tracker.presentation.cashRelationInitialCandidate
 import com.finance.tracker.presentation.cashRelationIsJoint
 import com.finance.tracker.presentation.cashRelationConflictGroups
 import com.finance.tracker.presentation.cashAssociationChoice
+import com.finance.tracker.presentation.cashReviewedAddition
+import com.finance.tracker.presentation.cashPartReadable
+import com.finance.tracker.presentation.cashAssociationView
+import com.finance.tracker.presentation.cashAssociationStaleHint
 import com.finance.tracker.presentation.cashAssociationDisplayParts
 import com.finance.tracker.presentation.cashRelationConstraintError
 import kotlin.test.*
@@ -71,6 +75,75 @@ class CashDetailRelationsTest {
         assertNull(cashAssociationChoice(anchor, eligible.copy(unavailableReason = "relation_endpoint_occupied"), "a1", "b2"))
         assertNull(cashAssociationChoice(anchor, eligible.copy(state = "draft"), "a1", "b2"))
         assertNull(cashAssociationChoice(anchor, target.copy(componentChoices = listOf(CashAssociationComponentChoice("missing", "b2"))), null, null))
+    }
+
+    @Test fun previewReadsSubmittedPartsAfterSearchChoicesAreGone() {
+        fun part(id: String, account: String? = "钱包", amount: String? = "-30", currency: String? = "CNY") =
+            StructuredObject(mapOf("component_id" to StructuredText(id)) + listOfNotNull(
+                account?.let { "account_name" to StructuredText(it) },
+                amount?.let { "amount" to StructuredText(it) },
+                currency?.let { "currency" to StructuredText(it) },
+            ))
+        fun item(id: String, vararg parts: StructuredObject) = CashCurrentRecord("import", null, id, "posted", 2, "confirmed",
+            StructuredObject(mapOf("components" to StructuredArray(parts.toList()))), emptyList(), emptyList(), emptyList(), null)
+        val payment = item("11", part("wallet"), part("card"))
+        val debit = item("12", part("bank"))
+        val addition = CashRelationAddition("12", 2, "card", "bank", "payment_mirror")
+        assertNull(cashAssociationChoice(payment, debit, "card", "bank"))
+        val reviewed = assertNotNull(cashReviewedAddition(payment, debit, addition, emptyList()))
+        assertTrue(reviewed.hasSplit)
+        assertEquals(StructuredText("card"), reviewed.anchorPart.fields["component_id"])
+        assertEquals(StructuredText("bank"), reviewed.targetPart.fields["component_id"])
+        val reverse = CashRelationAddition("11", 2, "bank", "card", "payment_mirror", StructuredObject(emptyMap()))
+        assertEquals(reviewed.anchorPart, assertNotNull(cashReviewedAddition(debit, payment, reverse, emptyList())).targetPart)
+        assertFalse(assertNotNull(cashReviewedAddition(item("11", part("card")), debit, addition, emptyList())).hasSplit)
+        assertNull(cashReviewedAddition(payment, null, addition, emptyList()))
+        assertNull(cashReviewedAddition(payment, debit.copy(rowRevision = 3), addition, emptyList()))
+        assertNull(cashReviewedAddition(payment, debit.copy(transactionId = "13"), addition, emptyList()))
+        assertNull(cashReviewedAddition(payment, debit, addition.copy(anchorComponentId = "gone"), emptyList()))
+        assertNull(cashReviewedAddition(payment, debit, addition.copy(targetComponentId = "gone"), emptyList()))
+    }
+
+    @Test fun previewStopsWhenSubmittedPartIsIncomplete() {
+        fun item(id: String, part: StructuredObject) = CashCurrentRecord("import", null, id, "posted", 2, "confirmed",
+            StructuredObject(mapOf("components" to StructuredArray(listOf(part)))), emptyList(), emptyList(), emptyList(), null)
+        fun part(vararg fields: Pair<String, StructuredValue>) = StructuredObject(fields.toMap() + ("component_id" to StructuredText("only")))
+        val addition = CashRelationAddition("12", 2, "only", "only", "payment_mirror")
+        val complete = part("account_name" to StructuredText("钱包"), "amount" to StructuredText("-30"), "currency" to StructuredText("CNY"))
+        val debit = item("12", complete)
+        assertNotNull(cashReviewedAddition(item("11", complete), debit, addition, emptyList()))
+        assertNull(cashReviewedAddition(item("11", part("amount" to StructuredText("-30"), "currency" to StructuredText("CNY"))), debit, addition, emptyList()))
+        assertNull(cashReviewedAddition(item("11", part("account_name" to StructuredText("钱包"), "currency" to StructuredText("CNY"))), debit, addition, emptyList()))
+        assertNull(cashReviewedAddition(item("11", part("account_name" to StructuredText("钱包"), "amount" to StructuredText("-30"))), debit, addition, emptyList()))
+        assertNull(cashReviewedAddition(item("11", complete), item("12", part("amount" to StructuredText("-30"), "currency" to StructuredText("CNY"))),
+            addition, emptyList()))
+        val listed = listOf(Account(7, "工资卡", "cash"))
+        assertEquals(true, cashPartReadable(part("account_id" to StructuredText("7"), "amount" to StructuredText("-30"), "currency" to StructuredText("CNY")), listed))
+        assertNull(cashReviewedAddition(item("11", complete), item("12", part("account_id" to StructuredText("8"),
+            "amount" to StructuredText("-30"), "currency" to StructuredText("CNY"))), addition, listed))
+    }
+
+    @Test fun reviewViewOnlyBlocksWhenSubmittedPartsAreStale() {
+        fun view(error: String? = null, ready: Boolean = true, busy: Boolean = false, reviewed: Int = 1, additions: Int = 1,
+                 conflict: Boolean = false, unresolved: Boolean = false, step: String = "review") =
+            cashAssociationView(unresolved, error, ready, busy, reviewed, additions, conflict, step)
+        assertEquals("review", view())
+        assertEquals("search", view(ready = false, step = "search"))
+        assertEquals("stale", view(error = "record_not_found"))
+        assertEquals("stale", view(error = "record_changed"))
+        assertEquals("stale", view(error = "plan_expired"))
+        assertEquals("stale", view(reviewed = 0))
+        assertEquals("review", view(reviewed = 0, busy = true))
+        assertEquals("review", view(reviewed = 0, ready = false))
+        assertEquals("conflict", view(conflict = true))
+        assertEquals("stale", view(conflict = true, reviewed = 0))
+        assertEquals("unknown", view(unresolved = true, error = "record_changed"))
+    }
+
+    @Test fun staleHintSeparatesUnreadablePartsFromChangedRecords() {
+        assertEquals("cash_association_parts_unreadable", cashAssociationStaleHint(null, 1))
+        assertEquals("cash_detail_stale_hint", cashAssociationStaleHint("record_not_found", 1))
+        assertEquals("cash_detail_stale_hint", cashAssociationStaleHint(null, 0))
     }
 
     @Test fun singleLegalCombinationIsVisibleAsSelectedAndUnavailableRowsExplainWhy() {

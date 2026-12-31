@@ -931,6 +931,7 @@
     <string name="cash_detail_restore_split">Restore each record's original values</string>
     <string name="cash_detail_unknown_hint">There was a problem updating the linked records.</string>
     <string name="cash_detail_stale_title">Review is out of date</string>
+    <string name="cash_association_parts_unreadable">The selected parts are missing an account, amount, or currency. Refresh the details and check again.</string>
     <string name="cash_detail_stale_hint">This record changed. Refresh its details and decide again.</string>
     <string name="cash_detail_preview_hint">Review these results before confirming the save.</string>
     <string name="cash_detail_conflict_hint">These values differ. Choose values to keep, then review again.</string>
@@ -948,7 +949,7 @@
     <string name="cash_relation_refund_exceeds_remaining">Total refunds exceed the original expense.</string>
     <string name="cash_relation_refund_incomplete">Include the entire refund in one expense.</string>
     <string name="cash_relation_endpoint_occupied">Resolve the existing relationship before adding this one.</string>
-    <string name="cash_relation_aggregate_unsupported">A split payment cannot be one side of a transfer.</string>
+    <string name="cash_relation_aggregate_unsupported">A split payment cannot be one side of a transfer or a same-payment link.</string>
     <string name="cash_relation_endpoint_incompatible">These transactions cannot be combined. Choose again.</string>
     <string name="cash_business_balance_adjustment">Balance adjustment</string>
     <string name="cash_relation_state_invalid">This relationship cannot be verified. Refresh and try again.</string>

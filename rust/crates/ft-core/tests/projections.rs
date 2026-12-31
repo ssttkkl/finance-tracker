@@ -372,6 +372,106 @@ fn mirror(id: i128, from: i64, to: i64) -> Edge {
     }
 }
 
+fn repayment(id: i64, parent: i64, account: i64, amount: &str) -> Part {
+    Part {
+        record_type: "repayment".into(),
+        subtype: "credit_repayment".into(),
+        ..debit(id, parent, account, amount)
+    }
+}
+
+#[test]
+fn repayment_mirror_requires_one_complete_matching_debit() {
+    use ft_core::cash::projection::Kind::*;
+    let paid = repayment(11, 1, 1, "-30");
+    let charge = debit(21, 2, 1, "-30.00");
+    for (a, b) in [(&paid, &charge), (&charge, &paid)] {
+        let edge = graph::propose(PaymentMirror, a, b).unwrap();
+        assert_eq!((edge.from, edge.to), (a.id, b.id));
+        assert_eq!(edge.roles, ("expense".into(), "expense".into()));
+    }
+    for other in [
+        debit(21, 2, 1, "-30.000000000000000001"),
+        debit(21, 2, 2, "-30"),
+        Part {
+            currency: "USD".into(),
+            ..debit(21, 2, 1, "-30")
+        },
+        Part {
+            record_type: "refund".into(),
+            ..debit(21, 2, 1, "-30")
+        },
+        repayment(21, 2, 1, "-30"),
+        debit(21, 2, 1, "30"),
+    ] {
+        assert!(graph::propose(PaymentMirror, &paid, &other).is_err());
+        assert!(graph::propose(PaymentMirror, &other, &paid).is_err());
+    }
+    let returned = Part {
+        record_type: "refund".into(),
+        ..debit(31, 3, 1, "30")
+    };
+    assert!(graph::propose(RefundOffset, &paid, &returned).is_err());
+    assert!(graph::propose(PaymentMirror, &repayment(11, 1, 1, "30"), &charge).is_err());
+}
+
+#[test]
+fn repayment_mirrors_keep_the_whole_payment_and_reserve_each_charge_once() {
+    let mut facts = [
+        sample(1, "alipay", "-100"),
+        sample(2, "bank", "-30"),
+        sample(3, "bank", "-70"),
+        sample(4, "bank", "-30"),
+    ];
+    for (f, account) in facts.iter_mut().zip([None, Some(1), Some(2), Some(1)]) {
+        f.imported = true;
+        f.account = account;
+    }
+    facts[0].aggregate = true;
+    let parts = [
+        repayment(11, 1, 1, "-30"),
+        repayment(12, 1, 2, "-70"),
+        debit(21, 2, 1, "-30"),
+        debit(31, 3, 2, "-70"),
+        debit(41, 4, 1, "-30"),
+    ];
+    let first = mirror(1, 11, 21);
+    let second = Edge {
+        primary: 3,
+        secondary: 1,
+        ..mirror(2, 31, 12)
+    };
+    for edges in [vec![first.clone()], vec![second, first.clone()]] {
+        let rows = graph::derive(&facts, &parts, &edges, &[]).unwrap();
+        let merged = rows.iter().find(|p| p.members.contains(&1)).unwrap();
+        assert_eq!(merged.members.len(), edges.len() + 1);
+        assert_eq!(merged.amount.as_ref().unwrap().to_string(), "-100");
+        assert_eq!(merged.economic, Some("expense"));
+    }
+    for extra in [
+        Edge {
+            secondary: 4,
+            ..mirror(3, 11, 41)
+        },
+        Edge {
+            primary: 2,
+            secondary: 4,
+            ..mirror(3, 21, 41)
+        },
+    ] {
+        for edges in [[extra.clone(), first.clone()], [first.clone(), extra]] {
+            assert!(graph::derive(&facts, &parts, &edges, &[]).is_err());
+        }
+    }
+    assert!(graph::derive(&facts, &parts, std::slice::from_ref(&first), &[21]).is_err());
+    facts[1].imported = false;
+    assert!(graph::derive(&facts, &parts, std::slice::from_ref(&first), &[]).is_err());
+    facts[1].imported = true;
+    facts[1].aggregate = true;
+    facts[1].account = None;
+    assert!(graph::derive(&facts, &parts, &[first], &[]).is_err());
+}
+
 #[test]
 fn display_source_cannot_drop_the_unmirrored_part() {
     let mut facts = [sample(1, "bank", "-30"), sample(2, "other", "-100")];

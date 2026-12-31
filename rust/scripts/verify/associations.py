@@ -1130,6 +1130,95 @@ with tempfile.TemporaryDirectory() as temp:
         assert balance() == "-146.000000000000000001"
 
     check_mirror_balance()
+
+    def check_repayment_charges():
+        wallet = str(cli("account", "create", "--name", "还款余额")["id"])
+        bank = str(cli("account", "create", "--name", "还款扣款卡")["id"])
+        seed(1921, "-100", "repayment", "credit_repayment", owner=wallet, parts=["-70", "-30"])
+        sql(f"UPDATE cash_transaction_components SET account_id={bank} WHERE id=16921")
+        seed(1922, "-30", owner=bank)
+        seed(1923, "-70", owner=wallet)
+        seed(1924, "-30", owner=bank)
+        seed(1925, "-30", "transfer_out", "ordinary_transfer", owner=bank)
+        seed(1926, "-35", parts=["-30", "-5"], owner=bank)
+        seed(1927, "30", "refund", owner=bank)
+        seed(1928, "-30", "repayment", "credit_repayment", owner=bank)
+        seed(1929, "30", "repayment", "credit_repayment", owner=bank)
+        sql("""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,
+                counterparty_account,counterparty_account_attrs,manual_fields,identity_transaction_id)
+            SELECT 'e-'||id,workspace_id,id,1,note,counterparty,'','[]','[]',id
+            FROM cash_transactions WHERE id BETWEEN 1921 AND 1929;
+            INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+            SELECT workspace_id,id,'e-'||id,'{}','[]' FROM cash_transactions WHERE id BETWEEN 1921 AND 1929;""")
+
+        def balance(owner):
+            row, = cli("account", "show", owner, "--json")["balances"]
+            return Decimal(row["balance"])
+
+        kind = "payment_mirror"
+        assert ids(search(1921, kind=kind)) == ["1922", "1923", "1924"]
+        page = cli("cash", "candidates", "1922", "--kind", kind, "--keyword", "商家1921", "--json")
+        target, = page["items"]
+        assert target["component_choices"] == [dict(anchor_component_id="6922", target_component_id="16921")]
+        preview(proposal(1921, 1922, kind), 422)
+        for other in [1925, 1926, 1927, 1928, 1929]:
+            preview(proposal(1921, other, kind, anchor_component_id="16921"), 422)
+
+        # 从扣款端选择其中一项，金额按整笔还款。重复提交不再扣款。
+        sql(f"""INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,secondary_transaction_id,
+                anchor_transaction_id,primary_component_id,secondary_component_id,anchor_component_id,
+                primary_role,secondary_role,applied_amount,created_by,state,active,decision_source)
+            VALUES ('{workspace}','refund_offset',1922,1927,1922,6922,6927,6922,
+                    'expense','refund','30','matcher','draft',true,'rule');
+            INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,
+                candidate_component_id,expected_row_revision,evidence,validity)
+            SELECT r.workspace_id,r.id,t.id,t.id+5000,t.row_revision,'{{}}','valid'
+            FROM transaction_relations r JOIN cash_transactions t ON t.workspace_id=r.workspace_id
+            WHERE r.primary_transaction_id=1922 AND t.id IN (1922,1927);""")
+        pending, = suggestions(1927)
+        assert "accept" in pending["allowed_actions"]
+        refund_plan = preview(decide(1927, pending["suggestion_id"]))
+        assert refund_plan["can_commit"]
+        before = (balance(wallet), balance(bank))
+        stale = preview(proposal(1921, 1924, kind, anchor_component_id="16921"))
+        plan = preview(proposal(1922, 1921, kind, target_component_id="16921"))
+        assert plan["can_commit"] and plan["items"][0]["display"]["amount"] == "-100"
+        assert (balance(wallet), balance(bank)) == before
+        receipt = save(plan, "repayment-bank")
+        assert receipt["summary"]["relations_confirmed"] == 1
+        assert save(plan, "repayment-bank") == receipt
+        assert (balance(wallet), balance(bank)) == (before[0], before[1]+30)
+        save(stale, "repayment-stale", 409)
+        save(refund_plan, "repayment-stale-refund", 409)
+        pending, = suggestions(1927)
+        assert pending["allowed_actions"] == ["ignore"]
+        assert (balance(wallet), balance(bank)) == (before[0], before[1]+30)
+        assert ids(search(1921, kind=kind)) == ["1923"]
+        assert "1927" not in ids(search(1922, kind="refund_offset"))
+        preview(proposal(1922, 1927), 422)
+        preview(proposal(1922, 1924, kind), 422)
+
+        # 另一分项可独立核对。解除两项后再选，验证扣款与抵扣、还款与到账互斥。
+        second = preview(proposal(1921, 1923, kind))
+        assert second["items"][0]["display"]["amount"] == "-100"
+        save(second, "repayment-wallet")
+        assert (balance(wallet), balance(bank)) == (before[0]+70, before[1]+30)
+        for index, anchor in enumerate([1923, 1922]):
+            item, = [choice for choice in removals(anchor) if len(choice["relations"]) == 1
+                     and {ref["transaction_id"] for ref in choice["relations"][0]["member_refs"]}
+                     == {"1921", str(anchor)}]
+            save(preview(decide(anchor, item["suggestion_id"], "remove")), f"detach-repayment-{index}")
+            assert balance(wallet) == before[0]
+            assert balance(bank) == before[1]+(30 if index == 0 else 0)
+        assert (balance(wallet), balance(bank)) == before
+        save(preview(proposal(1922, 1927)), "charge-refund")
+        assert "1922" not in ids(search(1921, kind=kind))
+        assert "1924" in ids(search(1928, kind=kind))
+        save(preview(proposal(1928, 1929, "transfer_pair")), "repayment-arrival")
+        assert not ids(search(1928, kind=kind))
+        preview(proposal(1928, 1924, kind), 422)
+
+    check_repayment_charges()
     workspace,account=previous
     cli("workspace","use",workspace)
 
@@ -1509,6 +1598,34 @@ with tempfile.TemporaryDirectory() as temp:
         prepared = cli("import","prepare",*map(str, files))
         args = [arg for s in prepared["sources"] for arg in ("--map",s["ref"]+"="+str(account))]
         return cli("import","preview","--preparation-id",prepared["preparation_id"],*args)
+
+    # 两张账单末四位、时间、金额和商户名都吻合。信用还款只能由用户核实同笔扣款。
+    def check_imported_repayment():
+        platform = Path(temp) / "repayment.csv"
+        platform.write_text("交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号\n"
+                            "2028-06-10 12:00:01,信用借还,本期还款,还款,不计收支,97,工商银行信用卡(5678),还款成功,paid-one\n")
+        bank = Path(temp) / "charge.csv"
+        bank.write_text("入账日期,交易卡号,收支,入账币种,入账金额,账户余额,对方户名,摘要\n"
+                        "2028-06-10 12:00:01,6222020012345678,借,人民币,97,100,支付宝-本期还款,消费\n")
+        for inserted in [2, 0]:
+            batch = preview_files(platform, bank)
+            assert not any(row["relations"] for row in batch["items"])
+            assert cli("import", "confirm", batch["batch_id"])["inserted"] == inserted
+        paid = sql(f"SELECT id FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='本期还款'")
+        assert sql(f"SELECT record_type FROM cash_transactions WHERE id={paid}") == "repayment"
+        assert not suggestions(int(paid))
+        item, = cli("cash", "candidates", paid, "--kind", "payment_mirror", "--keyword", "本期还款", "--json")["items"]
+        charge = int(item["transaction_id"])
+        command = proposal(int(paid), charge, "payment_mirror", **item["component_choices"][0])
+        source.write_text(json.dumps(command))
+        plan = cli("cash", "edit", "--input", str(source), "--json")
+        assert plan["can_commit"] and Decimal(plan["items"][0]["display"]["amount"]) == -97
+        result = cli("cash", "commit", plan["plan_id"], "--review", str(plan["plan_revision"]), "--json")
+        assert result["receipt"]["summary"]["relations_confirmed"] == 1
+        assert cli("import", "confirm", preview_files(bank, platform)["batch_id"])["inserted"] == 0
+        assert len(removals(charge)) == 1
+
+    check_imported_repayment()
 
     # 秒级时间、明确的支付渠道、卡和唯一的商户名必须同时成立。
     def channel_purchase(day, channel, party, expected, *, seconds="08:00:05", method="工商银行信用卡(5678)",

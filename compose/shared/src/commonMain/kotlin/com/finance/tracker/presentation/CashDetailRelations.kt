@@ -404,18 +404,21 @@ private fun CashAssociationDialog(
         ?: state.input?.relationChoices?.singleOrNull { it.action == "accept" }?.commonFields?.fields.orEmpty()
     val needsConflict = submitted && !state.busy && activeConflicts.any { (field, values) -> preparedCommon[field] !in cashRelationCommonValues(field, values) } &&
         state.input?.let { it.relationAdditions.isNotEmpty() || it.relationChoices.any { choice -> choice.action == "accept" } } == true
-    val stale = state.errorCode in setOf("record_changed", "plan_changed", "plan_expired", "relation_context_changed", "issue_changed")
-    val view = when { state.unresolved -> "unknown"; stale -> "stale"; needsConflict -> "conflict"; else -> step }
+    val ready = submitted && state.plan != null && !state.selectionPlan && !state.previewDirty
+    val additions = state.input?.relationAdditions.orEmpty()
+    val reviewed = additions.mapNotNull { cashReviewedAddition(record, records[it.targetTransactionId], it, accounts) }
+    val view = cashAssociationView(state.unresolved, state.errorCode, ready, busy, reviewed.size, additions.size, needsConflict, step)
     val choosing = view in setOf("plans", "search")
     val joint = group?.let(::cashRelationIsJoint) == true
-    val ready = submitted && state.plan != null && !state.selectionPlan && !state.previewDirty
     val invalidAmount = amount.isNotBlank() && !isExactDecimalString(amount)
+    fun currentSearch() = CashAssociationSearch(query, account.takeIf(String::isNotBlank), amount.takeIf(String::isNotBlank),
+        date.takeIf(String::isNotBlank), date.takeIf(String::isNotBlank), kind = kind)
     suspend fun search(more: Boolean = false) {
         if (invalidAmount) return
         val requestGeneration = generation
         searching = true; error = null
         try {
-            val input = if (more) appliedSearch.copy(cursor = cursor) else CashAssociationSearch(query, account.takeIf(String::isNotBlank), amount.takeIf(String::isNotBlank), date.takeIf(String::isNotBlank), date.takeIf(String::isNotBlank), kind = kind)
+            val input = if (more) appliedSearch.copy(cursor = cursor) else currentSearch()
             val page = onSearch(input)
             if (requestGeneration != generation) return
             if (!more) appliedSearch = input
@@ -426,13 +429,25 @@ private fun CashAssociationDialog(
         catch (failure: DomainFailure) { if (requestGeneration == generation) error = failure.code }
         finally { if (requestGeneration == generation) searching = false }
     }
-    LaunchedEffect(query, account, amount, date, kind, view) {
+    val filters = currentSearch()
+    var fetched by remember { mutableStateOf<CashAssociationSearch?>(null) }
+    // 筛选条件或关系类型变化后，旧的搜索结果和已选分项不再适用。
+    LaunchedEffect(query, account, amount, date, kind) {
         generation++; searching = false
-        if (view == "search") {
-            selected = null; anchorPart = null; targetPart = null; searchItems = emptyList(); cursor = null; searching = true
-            if (!invalidAmount) { searching = true; delay(300); search() } else searching = false
-        }
+        selected = null; anchorPart = null; targetPart = null; searchItems = emptyList(); cursor = null
+        fetched = null
     }
+    // 返回核对页时沿用本次结果和选择，只在筛选条件变化或首次进入搜索时请求。
+    LaunchedEffect(view, filters, invalidAmount) {
+        if (view != "search" || fetched == filters) return@LaunchedEffect
+        if (invalidAmount) { searching = false; return@LaunchedEffect }
+        fetched = filters
+        searching = true
+        delay(300)
+        search()
+    }
+    // 更换核对目标、分项或关系类型后，旧的公共字段选择不再适用。
+    LaunchedEffect(selected?.transactionId, anchorPart, targetPart, kind, candidate, chosenGroup) { common = emptyMap() }
     fun requestPreview() {
         if (step != "review" && step != "conflict") returnStep = step
         submitted = true; step = "review"
@@ -489,12 +504,12 @@ private fun CashAssociationDialog(
                             val label = localizedText("copy_1cac8ac7f5")
                             CircularProgressIndicator(Modifier.semantics { contentDescription = label })
                         }
-                        if (!stale && !state.unresolved) state.errorCode?.let { Text(ledgerErrorText(it), color = MaterialTheme.colorScheme.error) }
+                        if (view != "stale" && !state.unresolved) state.errorCode?.let { Text(ledgerErrorText(it), color = MaterialTheme.colorScheme.error) }
                         when (view) {
                             "unknown" -> {
                                 if (!state.busy) Text(localizedText("cash_detail_unknown_hint"))
                             }
-                            "stale" -> Text(localizedText("cash_detail_stale_hint"), color = MaterialTheme.colorScheme.error)
+                            "stale" -> Text(localizedText(cashAssociationStaleHint(state.errorCode, additions.size)), color = MaterialTheme.colorScheme.error)
                             "review" -> {
                                 Text(localizedText("cash_detail_preview_hint"), style = MaterialTheme.typography.bodySmall)
                                 if (ready) {
@@ -509,12 +524,10 @@ private fun CashAssociationDialog(
                                                 val refs = option?.members ?: original?.members.orEmpty()
                                                 refs.mapNotNull { records[it.transactionId] }.distinctBy { it.transactionId }.forEach { RelatedRecordInformation(it.fields, accounts, categories, options) }
                                             }
-                                            state.input?.relationAdditions.orEmpty().forEach { addition ->
+                                            reviewed.forEach { addition ->
                                                 Text(cashRelationTypeLabel(addition.kind, options), style = MaterialTheme.typography.titleSmall)
-                                                val target = records[addition.targetTransactionId] ?: selected
-                                                target?.let { RelatedRecordInformation(it.fields, accounts, categories, options) }
-                                                target?.let { cashAssociationChoice(record, it, addition.anchorComponentId, addition.targetComponentId) }
-                                                    ?.let { SelectedComponentSummary(record, target, it, accounts) }
+                                                RelatedRecordInformation(addition.target.fields, accounts, categories, options)
+                                                if (addition.hasSplit) SelectedComponentSummary(addition, accounts)
                                             }
                                         }
                                     }
@@ -740,16 +753,67 @@ private fun cashAssociationPartLabel(part: StructuredObject, accounts: List<Acco
         cashAmountWithCurrencyLabel(part.fields["amount"].cashText(), part.fields["currency"].cashText())).distinct().joinToString(" · ")
 }
 
+internal data class CashReviewedAddition(
+    val kind: String,
+    val target: CashCurrentRecord,
+    val anchorPart: StructuredObject,
+    val targetPart: StructuredObject,
+    val hasSplit: Boolean,
+)
+
+// 候选组合只用于搜索。核对时按送审的分项编号读取本次预览的双方详情。
+internal fun cashReviewedAddition(
+    anchor: CashCurrentRecord,
+    target: CashCurrentRecord?,
+    addition: CashRelationAddition,
+    accounts: List<Account>,
+): CashReviewedAddition? {
+    if (target == null || target.transactionId != addition.targetTransactionId ||
+        target.rowRevision != addition.expectedTargetRevision) return null
+    val anchors = cashAssociationParts(anchor)
+    val targets = cashAssociationParts(target)
+    val anchorPart = anchors.singleOrNull { it.first == addition.anchorComponentId }?.second ?: return null
+    val targetPart = targets.singleOrNull { it.first == addition.targetComponentId }?.second ?: return null
+    if (!cashPartReadable(anchorPart, accounts) || !cashPartReadable(targetPart, accounts)) return null
+    return CashReviewedAddition(
+        addition.kind, target, anchorPart, targetPart,
+        anchors.size > 1 || targets.size > 1,
+    )
+}
+
+// 读不全账户、金额或币种时无法核对，按失效处理并交由刷新。
+internal fun cashPartReadable(part: StructuredObject, accounts: List<Account>): Boolean =
+    (part.fields["account_name"].cashText()?.isNotBlank() == true ||
+        accounts.any { it.id.toString() == part.fields["account_id"].cashText() }) &&
+        part.fields["amount"].cashText()?.isNotBlank() == true &&
+        part.fields["currency"].cashText()?.isNotBlank() == true
+
+internal val cashAssociationStaleCodes = setOf(
+    "record_changed", "record_not_found", "plan_changed", "plan_expired", "relation_context_changed", "issue_changed",
+)
+
+// 送审的两端被改动或分项读不全时只保留刷新出口，不沿用上一次搜索结果。
+internal fun cashAssociationView(
+    unresolved: Boolean, errorCode: String?, ready: Boolean, busy: Boolean,
+    reviewedAdditions: Int, additions: Int, needsConflict: Boolean, step: String,
+): String = when {
+    unresolved -> "unknown"
+    errorCode in cashAssociationStaleCodes || (ready && !busy && reviewedAdditions != additions) -> "stale"
+    needsConflict -> "conflict"
+    else -> step
+}
+
+// 分项读不全与两端被改动是两种原因，只在分项丢失时说明缺少的内容。
+internal fun cashAssociationStaleHint(errorCode: String?, additions: Int): String =
+    if (errorCode == null && additions > 0) "cash_association_parts_unreadable" else "cash_detail_stale_hint"
+
 @Composable
-private fun SelectedComponentSummary(anchor: CashCurrentRecord, target: CashCurrentRecord, choice: CashAssociationComponentChoice, accounts: List<Account>) {
-    val anchorPart = cashAssociationParts(anchor).firstOrNull { it.first == choice.anchorComponentId }?.second
-    val targetPart = cashAssociationParts(target).firstOrNull { it.first == choice.targetComponentId }?.second
-    if (anchorPart == null && targetPart == null) return
+private fun SelectedComponentSummary(addition: CashReviewedAddition, accounts: List<Account>) {
     Column(Modifier.fillMaxWidth().testTag("cash.association.selected-parts"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        anchorPart?.let { Text(localizedText("ledger_detail_current_record") + " · " + cashAssociationPartLabel(it, accounts),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        targetPart?.let { Text(localizedText("cash_detail_counterpart") + " · " + cashAssociationPartLabel(it, accounts),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Text(localizedText("ledger_detail_current_record") + " · " + cashAssociationPartLabel(addition.anchorPart, accounts),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(localizedText("cash_detail_counterpart") + " · " + cashAssociationPartLabel(addition.targetPart, accounts),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
