@@ -1556,9 +1556,38 @@ with tempfile.TemporaryDirectory() as temp:
                         (f"{date} 08:30:{gap:02},6222020012345678,贷,人民币,100,300,{prefix}{party},退货\n" if bank else ""))
         batches = {None:[docs if platform else [card,paid]], "payment":[[paid,card],[returned]],
                    "bank":[[card],[paid,returned]], "platform":[[paid,returned],[card]]}
+        joint = platform and bank and same and gap <= 5 and not duplicate
         for files in batches[split]:
             plan = preview_files(*files)
             links = {p["suggestion_id"]:p for item in plan["items"] for p in item["relations"]}
+            grouped = [p for p in links.values() if p.get("review_together")]
+            if joint and files == batches[split][-1]:
+                assert len(grouped) == 2, (day, "须分别列出消费和退款的同笔合并")
+                assert all(p["kind"] == "payment_mirror" and p["action"] == "defer"
+                           and "projection" not in p for p in grouped)
+                refs = [m for p in grouped for m in p["members"]]
+                assert len(refs) == 4 and len({tuple(ref.items()) for ref in refs}) == 4
+                assert {m["row_ref"] for m in refs if "row_ref" in m} == {row["row_ref"] for row in plan["items"]}
+                assert sum("transaction_id" in m for m in refs) == (2 if split else 0)
+                for row in plan["items"]:
+                    link, = [p for p in row["relations"] if p.get("review_together")]
+                    assert link in grouped and {"row_ref":row["row_ref"]} in link["members"]
+                if auto and split == "platform":
+                    saved, = [p["merged_refund"] for p in grouped if "merged_refund" in p]
+                    assert saved["amount"] == "100" and saved["currency"] == "CNY"
+                if day == "05":
+                    offset = next(r["suggestion_id"] for r in links.values() if r["kind"]=="refund_offset")
+                    for action, other in [("accept",[]), ("defer",[]), ("ignore",[]),
+                                          ("accept",["--decide",offset+"=accept"])]:
+                        result = subprocess.run(["target/debug/ft-cli","--server",base,"--json","import","preview",
+                            "--batch-id",plan["batch_id"],*other,"--decide",grouped[0]["suggestion_id"]+"="+action],
+                            text=True,capture_output=True,timeout=15)
+                        assert result.returncode and json.loads(result.stdout)["error"]["code"] == "plan_input_invalid"
+                    for i, row in enumerate(plan["items"]):
+                        page = cli("import","review",plan["batch_id"],"--after",str(i),"--limit","1")
+                        assert page["items"] == [row]
+            else:
+                assert not grouped, day
             if cross:
                 assert [p["kind"] for p in links.values()] == ["payment_mirror"], day
                 return
@@ -1585,7 +1614,6 @@ with tempfile.TemporaryDirectory() as temp:
             WHERE r.workspace_id='{workspace}' AND r.active AND t.counterparty IN ('{party}','{prefix}{party}')"""
         def count(kind, state):
             return int(sql(f"SELECT count(*) {scope} AND r.kind='{kind}' AND r.state='{state}'"))
-        joint = platform and bank and same and gap <= 5 and not duplicate
         assert count("refund_offset","confirmed") == int(auto or explicit), day
         assert count("refund_offset","draft") == int(platform)+int(bank)-int(auto or explicit), day
         mirror = explicit or (same and not auto and not (platform and bank))
@@ -1683,8 +1711,15 @@ with tempfile.TemporaryDirectory() as temp:
             payment.write_text(header + (paid.replace("茶点","糕点") if scenario == "update" else paid) + returned)
             later = preview_files(payment)
             links = [link for item in later["items"] for link in item["relations"]]
-            assert links and all(r["kind"] == "refund_offset" and r["action"] == "accept"
-                                 and not r.get("payment_mirrors") for r in links), scenario
+            offsets = [r for r in links if not r.get("review_together")]
+            assert offsets and all(r["kind"] == "refund_offset" and r["action"] == "accept"
+                                   and not r.get("payment_mirrors") for r in offsets), scenario
+            together = [r for r in links if r.get("review_together")]
+            assert len(together) == (2 if scenario == "bank-returned" else 0)
+            if together:
+                assert all(r["kind"] == "payment_mirror" and r["action"] == "defer" for r in together)
+                saved, = [r["merged_refund"] for r in together if "merged_refund" in r]
+                assert saved["amount"] == "66" and saved["currency"] == "CNY"
         receipt = cli("import","confirm",later["batch_id"])
         assert receipt == cli("import","confirm",later["batch_id"])
         scope = f"""FROM transaction_relations r JOIN cash_transactions t
@@ -2094,6 +2129,14 @@ with tempfile.TemporaryDirectory() as temp:
                 assert "payment_mirrors" not in platform
                 plan = cli("import","preview","--batch-id",plan["batch_id"],
                            "--decide",platform["suggestion_id"]+"=accept")
+            if order == "refund-first" and not accept_bank and docs == [wx]:
+                # 两笔退款都已入账，本次只补消费。只读提示只随本次消费列出。
+                item, = plan["items"]
+                refund, mirror = item["relations"]
+                assert refund["kind"] == "refund_offset" and refund["action"] == "accept"
+                assert mirror["kind"] == "payment_mirror" and mirror["review_together"]
+                assert mirror["action"] == "defer" and mirror["members"][0] == {"row_ref":item["row_ref"]}
+                assert "transaction_id" in mirror["members"][1]
             if order=="same" and joined:
                 interrupt_mirror_write(plan["batch_id"])
                 assert cli("import","review",plan["batch_id"]) == plan
@@ -2110,6 +2153,8 @@ with tempfile.TemporaryDirectory() as temp:
             assert len(links) == (2 if joined else 0)
             if joined:
                 assert len({tuple(ref.items()) for link in links for ref in link}) == 4
+                assert all(pair["kind"] == "refund_offset" and "merged_refund" not in pair
+                           and "review_together" not in pair for pair in item["relations"])
         if joined:
             assert sql(f"""SELECT count(*) FROM cash_mutation_results
                 WHERE workspace_id='{workspace}' AND receipt_id='{confirmed["receipt_id"]}'
@@ -2145,6 +2190,7 @@ with tempfile.TemporaryDirectory() as temp:
     refund_channels("13", "bank", partial=True, different=True)
     refund_channels("14", "same", partial=True, conflict=True, joined=False)
     refund_channels("15", "more-refunds", partial=True, joined=False)
+    refund_channels("16", "refund-first", accept_bank=False, joined=False)
 
     def multiple_refunds(day, *, first=None, ambiguous=False, mismatch=False, defer=0, earlier=0, prior_state=None, third=False, reject=False, ignore=False):
         party = "春茶" + day

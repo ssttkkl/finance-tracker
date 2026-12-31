@@ -20,7 +20,7 @@ pub(super) struct Suggestions {
     pub decisions: BTreeMap<usize, Decision>,
     conflicts: BTreeMap<usize, Vec<String>>,
     by_row: BTreeMap<usize, Vec<(usize, Option<usize>)>>,
-    // 联合建议只供在线核对，不作为可以单独接受的决定。
+    // 联合建议可在各端核对，不作为可以单独接受的决定。
     #[serde(default)]
     review_by_row: BTreeMap<usize, (usize, Option<usize>)>,
     refund_nets: BTreeMap<i64, String>,
@@ -374,6 +374,13 @@ pub(super) async fn choose(
     Ok(())
 }
 
+fn transaction_of(planned: &PlannedRow) -> i64 {
+    planned.update.as_ref().map_or_else(
+        || relation::planned_id(planned.index),
+        |update| update.transaction,
+    )
+}
+
 pub(super) fn describe(
     entry: &Entry,
     session: &str,
@@ -381,16 +388,24 @@ pub(super) fn describe(
     item: &mut Value,
 ) -> FtResult<()> {
     let suggestions = &entry.plan.relations;
-    let mut relations = Vec::new();
-    if let Some(positions) = suggestions.by_row.get(&planned.index) {
+    let selected = suggestions.review_links(planned.index, transaction_of(planned))?;
+    let mut relations = Vec::with_capacity(selected.len());
+    if !selected.is_empty() {
         item["row_ref"] = json!(super::pages::refs(entry, session, planned.index).0);
-        for &(position, _) in positions {
-            let action = suggestions.action(position);
-            let pair = &suggestions.discovery.pairs[position];
-            let (id, members) = references(entry, session, pair);
-            let mut value = json!({
-                "suggestion_id":id, "kind":pair.kind, "action":action, "members":members
-            });
+    }
+    for ReviewLink {
+        position,
+        action,
+        pair,
+        merged,
+        ..
+    } in selected
+    {
+        let (id, members) = references(entry, session, pair);
+        let mut value = json!({
+            "suggestion_id":id, "kind":pair.kind, "action":action, "members":members
+        });
+        if let Some(position) = position {
             if let Some(&(index, offset)) = suggestions.joint_by_pair.get(&position) {
                 let joint = &suggestions.discovery.joints[index];
                 let links = joint.payment.iter().chain([&joint.refunds[offset].pair]);
@@ -404,28 +419,31 @@ pub(super) fn describe(
                     .map(|link| references(entry, session, link).1)
                     .collect::<Vec<_>>());
             }
-            if let Some(saved) = &pair.saved_refund {
-                value["merged_refund"] = json!({
-                    "relation_id": saved.relation.to_string(),
-                    "expense_transaction_id": saved.expense.to_string(),
-                    "refund_transaction_id": saved.returned.transaction.to_string(),
-                    "amount": saved.returned.amount,
-                    "currency": saved.returned.currency,
-                });
-            }
             if let Some(fields) = suggestions.conflicts.get(&position) {
                 value["conflict_fields"] = json!(fields);
             }
-            if action == Action::Accept {
-                let group = pair.projection()?;
-                value["projection"] = json!({
-                    "economic_type":group.economic,
-                    "amount":suggestions.refund_nets.get(&pair.event).cloned().or_else(|| group.amount.as_ref().map(ToString::to_string)),
-                    "currency":pair.primary.currency,
-                });
-            }
-            relations.push(value);
+        } else {
+            value["review_together"] = json!(true);
         }
+        if let Some((relation, expense, refund)) = merged.filter(|_| pair.kind == "payment_mirror")
+        {
+            value["merged_refund"] = json!({
+                "relation_id":relation.to_string(),
+                "expense_transaction_id":expense.transaction.to_string(),
+                "refund_transaction_id":refund.transaction.to_string(),
+                "amount":refund.amount,
+                "currency":refund.currency,
+            });
+        }
+        if action == Action::Accept {
+            let group = pair.projection()?;
+            value["projection"] = json!({
+                "economic_type":group.economic,
+                "amount":suggestions.refund_nets.get(&pair.event).cloned().or_else(|| group.amount.as_ref().map(ToString::to_string)),
+                "currency":pair.primary.currency,
+            });
+        }
+        relations.push(value);
     }
     item["relations"] = Value::Array(relations);
     Ok(())
@@ -435,7 +453,8 @@ type SavedOffset<'a> = (i64, &'a Endpoint, &'a Endpoint);
 
 struct ReviewLink<'a> {
     action: Action,
-    review_together: bool,
+    // 只有可单独决定的关联才指向计划中的决定位置。
+    position: Option<usize>,
     pair: &'a Proposal,
     peer_index: Option<usize>,
     merged: Option<SavedOffset<'a>>,
@@ -482,7 +501,7 @@ impl Suggestions {
             };
             links.push(ReviewLink {
                 action: self.action(pos),
-                review_together: false,
+                position: Some(pos),
                 pair,
                 peer_index,
                 merged,
@@ -501,7 +520,7 @@ impl Suggestions {
             };
             links.push(ReviewLink {
                 action: Action::Defer,
-                review_together: true,
+                position: None,
                 pair,
                 peer_index,
                 merged,
@@ -521,10 +540,7 @@ pub(super) async fn detail(
     let suggestions = &entry.plan.relations;
     let mut links = Vec::new();
     let mut ids = std::collections::BTreeSet::new();
-    let transaction = planned.update.as_ref().map_or_else(
-        || relation::planned_id(planned.index),
-        |update| update.transaction,
-    );
+    let transaction = transaction_of(planned);
     let changed = || FtError::conflict("plan_changed");
     let selected = suggestions.review_links(planned.index, transaction)?;
     for link in &selected {
@@ -541,7 +557,7 @@ pub(super) async fn detail(
     };
     for ReviewLink {
         action,
-        review_together,
+        position,
         pair,
         peer_index,
         merged,
@@ -597,7 +613,7 @@ pub(super) async fn detail(
         links.push(OnlinePlanRelation {
             suggestion_id: references(entry, session, pair).0,
             kind: pair.kind.clone(),
-            review_together: review_together.then_some(true),
+            review_together: position.is_none().then_some(true),
             action: match action {
                 Action::Accept => "accept",
                 Action::Defer => "defer",

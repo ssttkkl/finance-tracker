@@ -383,13 +383,15 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 `review` 只翻看预计保存的流水。同一订单出现在多份文件中，财务信息和原文字段集合一致时只导入一笔。文件修改时间齐全且互不相同时采用最后修改的文件，否则按 `prepare` 的文件参数顺序采用最后一份。账单中有异常行时，只跳过该行，其余正常导入。`processing` 在 `issue` 中说明原因，包括交易号、时间、金额、币种、收支方向或行结构异常。缺少必需列或文件无法读取时，需重新提供文件。要看跳过、重复或冲突的原因，用 `ft-cli import processing "$BATCH_ID" --limit 50 --after 0` 查看每一行的处理结果。两个列表各自用上一页的 `next` 作为下一页的 `--after`。
 
-同一订单再次导入，若金额、币种、账户、时间、类型及支付组成一致，预览会列出实际变化。更新行带原流水的 `transaction_id`，`changes` 按字段给出 `before` 和 `after`，账单原文的独有变化按列名放在 `changes.source_payload`。确认后 `updated` 统计更新笔数，`inserted` 只统计新增。收支保留手填内容，金额不重复计算。
+同一订单再次导入，若金额、币种、账户、时间、类型及支付组成一致，预览会列出实际变化。更新行带原流水的 `transaction_id`。`changes` 按字段给出 `before` 和 `after`，原文的独有变化按列名放在 `changes.source_payload`。账号、付款方式等敏感内容只标明 `changed=true`，可在有权限的详情中核对。确认后 `updated` 统计更新笔数，`inserted` 只统计新增。收支保留手填内容，金额不重复计算。
 
-`import preview` 和 `import review` 在有建议的行返回 `row_ref` 和 `relation`。同一建议共用 `suggestion_id`，`kind` 为 `refund_offset` 或 `transfer_pair`。`members` 用 `row_ref` 指向本次新增行，用字符串 `transaction_id` 指向已有流水。`action` 为 `defer` 时，确认导入只保存建议，不抵扣退款或合并转账。建议变化后需要重新预览。
+`import preview` 和 `import review` 在有建议的行返回 `row_ref` 和 `relations` 数组。同一建议共用 `suggestion_id`。`kind` 区分退款抵扣 `refund_offset`、转账 `transfer_pair` 和同笔支付 `payment_mirror`。`members` 用 `row_ref` 指向本次新增行，用字符串 `transaction_id` 指向已有流水。`action=accept` 表示随导入确认。`action=defer` 只保存这条建议，已确定的其他关联仍生效。建议变化后需要重新预览。
 
-使用 `ft-cli import preview --batch-id "$BATCH_ID" --decide "$SUGGESTION_ID=accept"` 查看预计合并结果。`defer` 保留待确认建议，`ignore` 关闭建议。可以重复传入 `--decide` 处理不同建议。
+若 `relations[].review_together` 为 `true`，这条同笔消费或退款合并只供核对。按 `suggestion_id` 去重，导入后从收支详情整组处理。不要把这类标识传给 `--decide`。
 
-两笔已有收支的手填值不同时，`relation.conflict_fields` 列出冲突字段名。此时接受建议会返回 `common_field_conflict`。仍可确认原批次，导入后在流水详情选择保留的值。
+处理独立建议时，使用 `ft-cli import preview --batch-id "$BATCH_ID" --decide "$SUGGESTION_ID=accept"` 查看预计合并结果。`defer` 保留待确认建议，`ignore` 关闭建议。可以重复传入 `--decide` 处理不同建议。
+
+两笔已有收支的手填值不同时，`relations[].conflict_fields` 列出冲突字段名。此时接受建议会返回 `common_field_conflict`。仍可确认原批次，导入后在流水详情选择保留的值。
 
 返回改账户时用 `ft-cli import preview --batch-id "$BATCH_ID" --map s2=56`。只改指定来源，其余选择不变，无需重新上传。改选成功后使用新的 `batch_id`。服务端拒绝改选时原预览仍保留。预览结果与 `--account-id` 或任一 `--map` 不一致时，CLI 返回 `import_preview_invalid`，请重新准备文件。准备 ID 和预览 ID 不能混用。
 

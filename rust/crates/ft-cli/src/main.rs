@@ -258,7 +258,7 @@ enum ImportCommand {
         /// 返回已生成的预览，改选账户后重新预览
         #[arg(long, conflicts_with_all = ["path", "preparation_id"], value_parser = parse_import_id)]
         batch_id: Option<String>,
-        /// 接受、延后或忽略当前预览中的关联建议，可重复指定
+        /// 接受、延后或忽略独立建议，可重复指定。跳过只供整组核对的 review_together=true 项
         #[arg(long = "decide", requires = "batch_id", conflicts_with_all = ["account_id", "mappings"],
               value_name = "ID=accept|defer|ignore", value_parser = parse_relation_choice)]
         relation_choices: Vec<ft_contracts::ImportRelationChoice>,

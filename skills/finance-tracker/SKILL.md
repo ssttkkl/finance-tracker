@@ -93,7 +93,8 @@ ft import preview --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34
 
 - 两边的退款全部接受且逐笔通过同笔支付校验后，每笔退款只减一次。只靠工行信用卡渠道前缀核对退款时，消费和退款要在导入后整组确认，不单独接受任何一条跨渠道合并。消费和多笔退款一起跨渠道合并时，`relations[].payment_mirrors` 前两项分别列出消费和当前退款的两对流水。双方早已确认抵扣、随本次合并的其他退款在组内首项一起列出。按引用去重。若消费本来就是同笔支付，`payment_mirrors` 只列本次新增的那对退款。两端都接受才合并。若消费及退款能逐笔唯一对应且没有拒绝项，未决定的抵扣和同笔支付留到详情整组处理。分批导入时，`--decide` 只处理本批预览中的建议。即使本批全部接受，前一批仍待确认的独立建议也要到详情处理。拒绝或解除整组不撤销已单独接受的抵扣。每对先列平台再列银行，本批新增流水用 `row_ref`，已入账流水用 `transaction_id`。`action=defer` 的建议在导入后仍待确认。
 - 用 `ft import processing "$BATCH_ID" --limit 50 --after 0` 查看来源行的处理结果。`duplicate` 表示账本已有，`batch_duplicate` 表示批内重复，`skipped` 表示冲突跳过，原因见 `issue`。两个命令独立分页，`next` 非空时用它作为下一页的 `--after`。
-- 需要处理关联建议时，用 `ft import preview --batch-id "$BATCH_ID" --decide "$SUGGESTION_ID=accept"` 查看预计合并结果。`defer` 保留待确认建议，`ignore` 关闭建议。可重复传 `--decide` 处理不同建议。若 `relations[].conflict_fields` 列出手填值冲突，保留该建议待确认，导入后在流水详情选择公共值。改账户须单独预览。确认时使用最后返回的批次 ID。
+- 如果 `relations[].review_together=true`，用 `members` 核对同笔消费或同笔退款两端。本批新增流水用 `row_ref`，已入账的流水用 `transaction_id`。这类合并显示为 `action=defer`，只能在导入后整组处理。批量决定前排除这些标识，否则返回 `plan_input_invalid`，原预览仍可用。
+- 需要处理独立关联建议时，用 `ft import preview --batch-id "$BATCH_ID" --decide "$SUGGESTION_ID=accept"` 查看预计合并结果。`defer` 保留待确认建议，`ignore` 关闭建议。可重复传 `--decide` 处理不同建议。若 `relations[].conflict_fields` 列出手填值冲突，保留该建议待确认，导入后在流水详情选择公共值。改账户须单独预览。确认时使用最后返回的批次 ID。
 - 用 `ft import preview --batch-id "$BATCH_ID" --map s2=56` 返回改选账户，其他组保留原选择。改选成功后检查新预览，改用新 ID。不要把预览 ID 传给 `--preparation-id`。
 
 用户确认内容后执行以下命令，保留本次操作的幂等键。
