@@ -121,33 +121,48 @@ fn invalid() -> FtError {
     FtError::bad_request("import_parse_failed")
 }
 
-type Row = (usize, Vec<String>);
+// Excel 数值日期没有文字精度。只有能无损回到整秒且秒数非零时，才可证明提供了秒。
+// 仅传递判定结果，保留原有的单元格文本和去重身份。
+fn imprecise(cell: &impl calamine::DataType, text: &str) -> bool {
+    let Some(value) = cell.get_datetime() else {
+        return (cell.is_int() || cell.is_float()) && text.len() == 14 && text.ends_with("00");
+    };
+    let days = value.as_f64();
+    let seconds = (days * 86_400.0).round();
+    seconds % 60.0 == 0.0 || seconds / 86_400.0 != days
+}
+
+type Row = (usize, Vec<String>, Vec<usize>);
 
 /// 逐行读取，不能按工作表声明的最大坐标分配整张矩形表。
 fn rows<'a>(
-    cells: impl Iterator<Item = FtResult<(usize, usize, String)>> + 'a,
+    cells: impl Iterator<Item = FtResult<(usize, usize, String, bool)>> + 'a,
 ) -> impl Iterator<Item = FtResult<Row>> + 'a {
     let mut cells = cells.peekable();
     std::iter::from_fn(move || {
-        let (line, col, value) = match cells.next()? {
+        let (line, col, value, coarse) = match cells.next()? {
             Ok(cell) => cell,
             Err(error) => return Some(Err(error)),
         };
         let mut row = Vec::new();
-        let mut cell = (col, value);
+        let mut coarse_columns = Vec::new();
+        let mut cell = (col, value, coarse);
         loop {
-            let (col, value) = cell;
+            let (col, value, coarse) = cell;
+            if coarse {
+                coarse_columns.push(col);
+            }
             if col >= 16_384 || col < row.len() {
                 return Some(Err(invalid()));
             }
             row.resize(col, String::new());
             row.push(value);
             match cells.next_if(|next| matches!(next, Ok((n, ..)) if *n == line)) {
-                Some(Ok((_, col, value))) => cell = (col, value),
+                Some(Ok((_, col, value, coarse))) => cell = (col, value, coarse),
                 _ => break,
             }
         }
-        Some(Ok((line, row)))
+        Some(Ok((line, row, coarse_columns)))
     })
 }
 
@@ -176,14 +191,15 @@ fn xml_sheet<'a, 'b>(
                 return Some(Err(FtError::new(413, "import_file_too_large")));
             };
             remaining = next;
-            Some(Ok((line as usize, col as usize, value.to_owned())))
+            let coarse = imprecise(cell.get_value(), value);
+            Some(Ok((line as usize, col as usize, value.to_owned(), coarse)))
         });
     Ok(rows(cells))
 }
 
 fn probe(rows: impl Iterator<Item = FtResult<Row>>) -> FtResult<Option<(usize, SourceType)>> {
     for record in rows.take(HEADER_ROWS) {
-        let (line, row) = record?;
+        let (line, row, _) = record?;
         if line >= HEADER_ROWS {
             break;
         }
@@ -202,10 +218,15 @@ pub fn parse_xls(bytes: &[u8]) -> FtResult<ParsedDocument> {
         .ok_or_else(invalid)?
         .map_err(|_| invalid())?;
     let start = range.start().ok_or_else(invalid)?.0 as usize;
-    let sheet = range
-        .rows()
-        .enumerate()
-        .map(|(i, row)| Ok((start + i, row.iter().map(cell_text).collect())));
+    let sheet = range.rows().enumerate().map(|(i, row)| {
+        let text: Vec<_> = row.iter().map(cell_text).collect();
+        let coarse = row
+            .iter()
+            .enumerate()
+            .filter_map(|(col, cell)| imprecise(cell, &text[col]).then_some(col))
+            .collect();
+        Ok((start + i, text, coarse))
+    });
     parse_sheet(sheet, line, source)
 }
 
@@ -242,7 +263,7 @@ fn parse_sheet(
     source: SourceType,
 ) -> FtResult<ParsedDocument> {
     let mut prefix = Vec::new();
-    let (start, mut row) = sheet.next().ok_or_else(invalid)??;
+    let (start, mut row, _) = sheet.next().ok_or_else(invalid)??;
     let mut index = start;
     let (first_column, header) = loop {
         if index > line {
@@ -269,7 +290,7 @@ fn parse_sheet(
             );
         }
         prefix.push(row);
-        (index, row) = sheet.next().ok_or_else(invalid)??;
+        (index, row, _) = sheet.next().ok_or_else(invalid)??;
     };
     let columns = Columns::locate(&header, source).ok_or_else(invalid)?;
     let mut table = SourceTable::new(&header, source, columns)?;
@@ -281,12 +302,18 @@ fn parse_sheet(
     };
     let mut last = line;
     for record in sheet {
-        let (index, row) = record?;
+        let (index, row, coarse) = record?;
         if index <= last {
             return Err(invalid());
         }
         last = index;
-        table.push(&mut document, index - start + 1, &row, first_column)?;
+        table.push(
+            &mut document,
+            index - start + 1,
+            &row,
+            first_column,
+            &coarse,
+        )?;
     }
     crate::classify_rows(source, &mut document);
     crate::split_ccb_counterparty(source, &mut document);

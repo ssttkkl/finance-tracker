@@ -232,7 +232,7 @@ pub(super) async fn previous_expenses(
     anchors: &super::Anchors,
     batch: &super::Batch<'_>,
 ) -> ft_core::FtResult<Prior> {
-    use super::{orders, WorkspaceTx, FIELDS, POSTED, SOURCE};
+    use super::{orders, WorkspaceTx, FIELDS, MISSING_REFERENCE, POSTED, SOURCE};
     use std::collections::BTreeSet;
     let mut numbers = BTreeSet::new();
     let mut accounts = BTreeSet::new();
@@ -266,7 +266,7 @@ pub(super) async fn previous_expenses(
     let changed = super::changed_ids(tx, 5);
     let retained = super::RETAINED;
     // 两端都要计入出现次数。分组抵扣只读取能对应同笔退款的完整成员。
-    let sql = format!("WITH changed AS ({changed}) SELECT {FIELDS}, r.state AS link_state,
+    let sql = format!("WITH changed AS ({changed}) SELECT {FIELDS}, {MISSING_REFERENCE}, r.state AS link_state,
         CASE WHEN r.primary_transaction_id=t.id AND r.kind='refund_offset'
             AND (r.decision_group_id IS NULL OR EXISTS (
                 SELECT 1 FROM transaction_relations paired WHERE paired.workspace_id=r.workspace_id
@@ -301,6 +301,7 @@ pub(super) async fn previous_expenses(
                     use sqlx::{FromRow, Row as _};
                     Ok((
                         super::Row::from_row(&row)?,
+                        row.try_get::<Option<String>, _>("original_payment")?,
                         row.try_get::<String, _>("link_state")?,
                         row.try_get::<Option<String>, _>("applied")?,
                         row.try_get::<Option<i64>, _>("mirror_id")?,
@@ -318,7 +319,7 @@ pub(super) async fn previous_expenses(
     };
     let mut usage = BTreeMap::<i64, Usage>::new();
     let mut sides = Vec::new();
-    for (row, state, amount, mirror, refund) in rows {
+    for (row, original, state, amount, mirror, refund) in rows {
         let id = row.0;
         if batch.selected.contains(&id) {
             continue;
@@ -331,7 +332,7 @@ pub(super) async fn previous_expenses(
         if !first {
             continue;
         }
-        let Some(side) = super::decode(row, batch.updates.get(&id))? else {
+        let Some(side) = batch.historical(row, original)? else {
             continue;
         };
         sides.push(side);

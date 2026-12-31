@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 pub(super) fn proof(platform: &Side, bank: &Side) -> Option<Proof> {
     if platform.order.conflicting
         || bank.order.conflicting
+        || matches!((&platform.order.merchant_alias, &bank.order.merchant),
+            (Some(alias), Some(id)) if alias != id)
         || !ft_import::funding::matches_payment_card(
             platform.order.method.as_deref()?,
             &bank.source,
@@ -31,9 +33,26 @@ pub(super) fn proof(platform: &Side, bank: &Side) -> Option<Proof> {
         return Some(Proof::PaymentReference);
     }
     let merchant = valid_provider_id(&platform.counterparty)?;
-    merchant
-        .eq_ignore_ascii_case(bank.counterparty.trim())
-        .then_some(Proof::Merchant)
+    let name = bank.counterparty.trim();
+    if merchant.eq_ignore_ascii_case(name) {
+        return Some(Proof::Merchant);
+    }
+    // 限工行信用卡消费。渠道前缀只剥一次，不清洗商户名或分店信息。
+    if bank.source != "icbc_credit"
+        || platform.part.record_type != "consumption"
+        || bank.part.record_type != "consumption"
+        || !platform.order.timed
+        || !bank.order.timed
+        || platform.occurred.micros().abs_diff(bank.occurred.micros()) > 5_000_000
+    {
+        return None;
+    }
+    let prefix = match platform.source.as_str() {
+        "wechat" => "财付通-",
+        "alipay" => "支付宝-",
+        _ => return None,
+    };
+    (name.strip_prefix(prefix) == Some(merchant)).then_some(Proof::Merchant)
 }
 
 #[derive(Default)]
@@ -181,4 +200,121 @@ fn alternatives(fixed: &Side, others: &[&Side]) -> Vec<super::Endpoint> {
         .filter(|other| graph::propose(Kind::PaymentMirror, &fixed.part, &other.part).is_ok())
         .map(Into::into)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn side(source: &str, party: &str, time: &str, metadata: serde_json::Value) -> Side {
+        crate::relation::decode(
+            (
+                1,
+                1,
+                "consumption".into(),
+                "not_applicable".into(),
+                "-28".into(),
+                party.into(),
+                format!("2026-01-01T{time}"),
+                1,
+                1,
+                "CNY".into(),
+                "-28".into(),
+                Some(source.into()),
+                Some(metadata.to_string()),
+                String::new(),
+                "[]".into(),
+                "t".into(),
+            ),
+            None,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn credit_merchant_prefix_requires_the_corresponding_platform_and_seconds() {
+        let bank = |party: &str, time: &str| {
+            side(
+                "icbc_credit",
+                party,
+                time,
+                json!({"_source_account_identifier":"6222020012345678", "payment_time_to_second":true}),
+            )
+        };
+        let platform = |source| {
+            side(
+                source,
+                "茶馆",
+                "12:00:00",
+                json!({"payment_method":"工商银行信用卡(5678)", "payment_time_to_second":true}),
+            )
+        };
+        for (source, prefix, other) in [
+            ("alipay", "支付宝-", "财付通-"),
+            ("wechat", "财付通-", "支付宝-"),
+        ] {
+            let name = format!("{prefix}茶馆");
+            let p = platform(source);
+            assert!(matches!(
+                proof(&p, &bank(&name, "12:00:05")),
+                Some(Proof::Merchant)
+            ));
+            assert!(proof(&p, &bank(&name, "11:59:55")).is_some());
+            assert!(proof(&p, &bank(&name, "12:00:05.000001")).is_none());
+            for wrong in [
+                format!("{other}茶馆"),
+                format!("{prefix}{name}"),
+                format!("{name}分店"),
+            ] {
+                assert!(proof(&p, &bank(&wrong, "12:00:00")).is_none());
+            }
+            let mut b = bank(&name, "12:00:00");
+            let imprecise = side(
+                source,
+                "茶馆",
+                "12:00:00",
+                json!({"payment_method":"工商银行(5678)"}),
+            );
+            assert!(proof(&imprecise, &b).is_none());
+            b.source = "icbc_debit".into();
+            let debit = side(
+                source,
+                "茶馆",
+                "12:00:00",
+                json!({"payment_method":"工商银行(5678)", "payment_time_to_second":true}),
+            );
+            assert!(proof(&debit, &b).is_none());
+            b.source = "icbc_credit".into();
+            b.part.record_type = "refund".into();
+            let mut refund = platform(source);
+            refund.part.record_type = "refund".into();
+            assert!(proof(&refund, &b).is_none());
+        }
+    }
+
+    #[test]
+    fn a_merchant_alias_only_vetoes_a_conflict() {
+        let p = side(
+            "wechat",
+            "茶馆",
+            "01:00:00",
+            json!({"payment_method":"建设银行(5678)", "payment_merchant_alias":"one"}),
+        );
+        let bank = |party, number| {
+            side(
+                "ccb_debit",
+                party,
+                "00:00:00",
+                json!({"_source_account_identifier":"6222020012345678", "merchant_order_id":number}),
+            )
+        };
+        assert!(proof(&p, &bank("茶馆", "two")).is_none());
+        assert!(proof(&p, &bank("茶楼", "one")).is_none());
+        assert!(matches!(
+            proof(&p, &bank("茶馆", "one")),
+            Some(Proof::Merchant)
+        ));
+    }
 }

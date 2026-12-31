@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 mod alipay;
+pub(crate) use alipay::single_alipay_card;
 
 pub struct Group {
     pub source: SourceType,

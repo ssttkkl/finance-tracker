@@ -58,17 +58,21 @@ impl<'a> SourceTable<'a> {
         line: usize,
         row: &[String],
         first_column: usize,
+        imprecise_columns: &[usize],
     ) -> FtResult<()> {
         if row.iter().all(|cell| ft_core::cash::trim(cell).is_empty()) {
             return Ok(());
         }
         let (leading, cells) = row.split_at(first_column.min(row.len()));
-        let row = if leading.iter().any(|cell| !cell.is_empty()) {
+        let mut row = if leading.iter().any(|cell| !cell.is_empty()) {
             ParsedRow::rejected(line, RowIssue::Structure)
         } else {
             self.parse_row(line, cells)
                 .unwrap_or_else(|issue| ParsedRow::rejected(line, issue))
         };
+        if imprecise_columns.contains(&(first_column + self.columns.time)) {
+            row.exact_second = false;
+        }
         document.rows.push(self.capture(row, cells)?);
         Ok(())
     }
@@ -319,8 +323,8 @@ impl Columns {
             }
         };
         let amount = parse_amount(&get(Some(self.amount))).ok_or(RowIssue::Amount)?;
-        let occurred_at =
-            crate::normalize_wall_clock(&get(Some(self.time))).ok_or(RowIssue::Time)?;
+        let (occurred_at, exact_second) =
+            crate::wall_clock(raw(Some(self.time))).ok_or(RowIssue::Time)?;
         Ok(ParsedRow {
             issue: None,
             counterparty_account: String::new(),
@@ -328,6 +332,7 @@ impl Columns {
             original: Default::default(),
             line,
             occurred_at,
+            exact_second,
             amount,
             currency: "CNY".to_string(),
             counterparty: display(self.counterparty),

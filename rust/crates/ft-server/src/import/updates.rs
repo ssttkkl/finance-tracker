@@ -198,13 +198,11 @@ pub(super) async fn prepare(
         adopt(&mut effective, &manual, row)?;
     }
     let diffs = changes(source, &current, &effective, &before, &after);
-    let explanation = ft_import::effects::explain(
+    planned.metadata = Some(ft_import::effects::reimport(
         source,
-        &serde_json::from_str(raw).map_err(|_| invalid())?,
-        Some(&ft_core::cash::Amount::from_fact(&row.amount)?),
+        row,
         &serde_json::from_str(&metadata).map_err(|_| invalid())?,
-    );
-    planned.metadata = Some(serde_json::value::to_raw_value(&explanation).map_err(|_| invalid())?);
+    )?);
     planned.update = Some(Box::new(Update {
         transaction: id,
         revision,

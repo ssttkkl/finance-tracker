@@ -85,7 +85,7 @@ fn wealth<'a>(desc: &str, method: &'a str) -> &'a str {
     }
 }
 
-pub(super) fn explain(m: &mut Metadata, c: &Cells, wechat: bool, has_amount: bool) {
+pub(super) fn explain(m: &mut Metadata, c: &Cells, wechat: bool, amount: Option<&Amount>) {
     // 一段手填原文可能混有另一渠道的列。完整账单才使用该渠道支持的别名。
     let statement = c.contains_key(if wechat {
         "交易单号"
@@ -137,7 +137,7 @@ pub(super) fn explain(m: &mut Metadata, c: &Cells, wechat: bool, has_amount: boo
     let hint = text(c, "商品说明");
     let (_, description) = merchant::merchant(party, if hint.is_empty() { party } else { hint });
     let method = field(crate::tabular::ALIPAY_METHOD);
-    let method = if has_amount {
+    let method = if amount.is_some() {
         wealth(&description, method)
     } else {
         method
@@ -156,6 +156,12 @@ pub(super) fn explain(m: &mut Metadata, c: &Cells, wechat: bool, has_amount: boo
     put(m, "merchant_order_id", text(c, "商家订单号"));
     put(m, "platform_status", status);
     put(m, "_alipay_direction", direction);
+    let card = amount
+        .filter(|a| statement && a.negative() && method.contains(['&', '¥', '￥', '元']))
+        .and_then(|total| crate::funding::single_alipay_card(method, total));
+    if let Some(card) = card {
+        put(m, "payment_card", &card);
+    }
     put(
         m,
         "payment_method",

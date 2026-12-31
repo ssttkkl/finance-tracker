@@ -118,28 +118,31 @@ fn split_share(text: &str) -> (&str, Share) {
     (label, Share::parse(suffix))
 }
 
+const PROMOTION_SUFFIXES: &[&str] = &[
+    "红包",
+    "立减",
+    "立减金",
+    "优惠",
+    "抵扣",
+    "福利金",
+    "政府补贴",
+    "优惠券",
+    "代金券",
+    "抵扣券",
+    "骑行卡",
+    "天天减",
+    "每日必减",
+];
+
 fn promotion(value: &str) -> bool {
-    [
-        "红包",
-        "立减",
-        "优惠",
-        "抵扣",
-        "福利金",
-        "政府补贴",
-        "券",
-        "骑行卡",
-        "天天减",
-        "每日必减",
-    ]
-    .iter()
-    .any(|v| value.contains(v))
+    value.contains('券') || PROMOTION_SUFFIXES.iter().any(|v| value.contains(v))
 }
 
 pub(super) type Method = (Option<String>, Option<String>);
 
-pub(super) fn methods(row: &ParsedRow) -> Result<Vec<Method>, RowIssue> {
+fn funding_parts(method: &str, total: &Amount) -> Result<Vec<Method>, RowIssue> {
     let mut parts: Vec<(Option<String>, Share)> = Vec::new();
-    for value in row.payment_method.split('&').map(str::trim) {
+    for value in method.split('&').map(str::trim) {
         if matches!(value, "" | "/" | "-") || promotion(value) {
             continue;
         }
@@ -160,14 +163,21 @@ pub(super) fn methods(row: &ParsedRow) -> Result<Vec<Method>, RowIssue> {
             return Err(RowIssue::PaymentAmount);
         }
         if !share.missing || !share.known.is_zero() {
-            let total = Amount::from_fact(&row.amount)
-                .map_err(|_| RowIssue::Amount)?
-                .magnitude();
+            let total = total.magnitude();
             if share.known > total || !share.missing && share.known != total {
                 return Err(RowIssue::PaymentTotal);
             }
         }
     }
+    Ok(parts
+        .into_iter()
+        .map(|(name, share)| (name, share.value()))
+        .collect())
+}
+
+pub(super) fn methods(row: &ParsedRow) -> Result<Vec<Method>, RowIssue> {
+    let total = Amount::from_fact(&row.amount).map_err(|_| RowIssue::Amount)?;
+    let parts = funding_parts(&row.payment_method, &total)?;
     if parts.iter().all(|(name, _)| name.is_none()) {
         let name = if row.note.contains("余额宝") {
             "余额宝"
@@ -176,8 +186,25 @@ pub(super) fn methods(row: &ParsedRow) -> Result<Vec<Method>, RowIssue> {
         };
         return Ok(vec![(Some(name.into()), None)]);
     }
-    Ok(parts
-        .into_iter()
-        .map(|(name, share)| (name, share.value()))
-        .collect())
+    Ok(parts)
+}
+
+// 仅实际资金项可以证明付款卡。未知项不能被当成优惠，也不能按备注补猜。
+pub(crate) fn single_alipay_card(method: &str, total: &Amount) -> Option<String> {
+    if method.split('&').nth(MAX_PARTS).is_some() {
+        return None;
+    }
+    // 账户分组兼容账单里的优惠描述。证明同卡时必须能识别整项，不能把证券账户误当成券。
+    for term in method.split('&').map(str::trim).filter(|t| promotion(t)) {
+        let (label, share) = split_share(term);
+        let label = label.trim_end();
+        if share.invalid
+            || (label != "券" && !PROMOTION_SUFFIXES.iter().any(|name| label.ends_with(name)))
+        {
+            return None;
+        }
+    }
+    let mut parts = funding_parts(method, total).ok()?;
+    let (name, _) = parts.pop()?;
+    name.filter(|n| parts.is_empty() && n.ends_with(')'))
 }

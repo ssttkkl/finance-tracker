@@ -399,6 +399,7 @@ mod tests {
             status: String::new(),
             card: None,
             payment_method: String::new(),
+            exact_second: false,
             balance: String::new(),
         }
     }

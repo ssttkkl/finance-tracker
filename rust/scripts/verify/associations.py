@@ -1461,6 +1461,77 @@ with tempfile.TemporaryDirectory() as temp:
     mirror("01", True, "茶馆01", "confirmed")
     mirror("02", False, "茶馆02", "confirmed")
     mirror("03", True, "平台收单", "draft")
+    def preview_files(*files):
+        prepared = cli("import","prepare",*map(str, files))
+        args = [arg for s in prepared["sources"] for arg in ("--map",s["ref"]+"="+str(account))]
+        return cli("import","preview","--preparation-id",prepared["preparation_id"],*args)
+
+    # 秒级时间、明确的支付渠道、卡和唯一的商户名必须同时成立。
+    def channel_purchase(day, channel, party, expected, *, seconds="08:00:05", method="工商银行信用卡(5678)",
+                         order_column="商户单号", bank_order="", duplicate=False, first="both", legacy=False, old_number=None):
+        date = "2027-01-" + day
+        bank = Path(temp) / f"credit-{day}.csv"
+        bank.write_text("入账日期,交易卡号,收支,入账币种,入账金额,账户余额,对方户名,摘要,商户单号\n"
+                        f"{date} {seconds},6222020012345678,借,人民币,28,100,{party},消费,{bank_order}\n")
+        platform = Path(temp) / f"platform-{day}.csv"
+        if channel == "alipay":
+            header = "交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注\n"
+            kind, status = "购物", "交易成功"
+        else:
+            header = f"微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,{order_column},备注\n"
+            kind, status = "商户消费", "已支付"
+        platform.write_text(header + "".join(
+            f"{date} 08:00:00,{kind},茶馆,点单,支出,28,{method},{status},channel-{day}-{i},ref-{day}-{i},\n"
+            for i in range(2 if duplicate else 1)))
+        def upload(*files):
+            return cli("import","confirm",preview_files(*files)["batch_id"])["inserted"]
+        if first == "both":
+            assert upload(platform, bank) == 2 + int(duplicate)
+        else:
+            for doc in ([bank, platform] if first == "bank" else [platform, bank]):
+                assert upload(doc) == 1
+                if legacy and doc == platform:
+                    # 旧版保留了账单原文，来源解释中没有别名列。
+                    expr = ("(relation_metadata::jsonb-'payment_merchant_alias')::json" if pg
+                            else "json_remove(relation_metadata,'$.payment_merchant_alias')")
+                    if old_number:
+                        expr = (f"jsonb_set(({expr})::jsonb,'{{merchant_order_id}}',to_jsonb('{old_number}'::text))::json" if pg
+                                else f"json_set({expr},'$.merchant_order_id','{old_number}')")
+                    saved = f"workspace_id='{workspace}' AND CAST(relation_metadata AS TEXT) LIKE '%channel-{day}-%'"
+                    sql(f"UPDATE cash_transactions SET relation_metadata={expr} WHERE {saved}")
+                    before = sql(f"SELECT CAST(relation_metadata AS TEXT) FROM cash_transactions WHERE {saved}")
+                    assert "payment_merchant_alias" not in before
+        assert upload(bank,platform) == 0
+        if legacy:
+            assert before == sql(f"SELECT CAST(relation_metadata AS TEXT) FROM cash_transactions WHERE {saved}")
+        actual = sql(f"""SELECT coalesce(max(r.state),'') FROM transaction_relations r JOIN cash_transactions t
+            ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id
+            WHERE t.workspace_id='{workspace}' AND CAST(t.relation_metadata AS TEXT) LIKE '%channel-{day}-%'
+                AND r.kind='payment_mirror' AND r.active""")
+        assert actual == expected, (day,actual)
+        summary = cli("cash","summary","--timezone","Asia/Shanghai","--date-from",date,"--date-to",date,"--json")
+        assert summary["months"][0]["currencies"][0]["expense"] == str(-28 * (1 + (expected=="draft") + duplicate))
+
+    channel_purchase("02","wechat","财付通-茶馆","confirmed")
+    channel_purchase("03","alipay","支付宝-茶馆","confirmed",method="工商银行信用卡(5678)(28元)&优惠券",first="bank")
+    channel_purchase("04","alipay","支付宝-茶馆","confirmed",method="工商银行信用卡(5678)&银行立减",first="platform")
+    channel_purchase("05","wechat","支付宝-茶馆","draft")
+    channel_purchase("06","alipay","支付宝-茶馆","draft",seconds="08:00:06")
+    channel_purchase("07","wechat","财付通-茶馆","draft",method="工商银行信用卡(9876)")
+    channel_purchase("08","wechat","财付通-茶馆","draft",duplicate=True)
+    channel_purchase("09","wechat","茶馆","draft",order_column="商 户 单 号",bank_order="other-9")
+    channel_purchase("10","wechat","财付通-茶馆","draft",order_column="商家订单号",bank_order="other-10")
+    channel_purchase("11","wechat","财付通-茶馆","draft",method="工商银行储蓄卡(5678)")
+    channel_purchase("12","wechat","财付通-茶馆","draft",seconds="08:00")
+    channel_purchase("13","wechat","财付通-茶馆","draft",seconds="08:00:05.000001")
+    channel_purchase("14","alipay","支付宝-茶馆","draft",method="工商银行信用卡(5678)&证券账户(1元)")
+
+    channel_purchase("15","wechat","茶馆","draft",order_column="商 户 单 号",bank_order="other-15",
+                     first="platform", legacy=True)
+
+    channel_purchase("16","wechat","茶馆","draft",order_column="商家订单号",bank_order="other-16",
+                     first="platform", legacy=True, old_number="x"*513)
+
     def mirror_endpoints(party):
         row = sql(f"""SELECT CAST(r.primary_transaction_id AS TEXT) || ',' || CAST(r.secondary_transaction_id AS TEXT)
             FROM transaction_relations r JOIN cash_transactions t ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id

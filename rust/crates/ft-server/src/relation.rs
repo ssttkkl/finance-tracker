@@ -46,6 +46,13 @@ const FIELDS: &str = "CAST(t.id AS BIGINT), t.row_revision, t.record_type, t.rec
       CASE WHEN t.record_type IN ('refund','consumption','transfer_reversal')
           OR (t.record_type='transfer_out' AND t.source_type='wechat') THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
       t.counterparty_account, CAST(t.counterparty_account_attrs AS TEXT), t.record_id";
+// 旧版只保存标准商户单号。仅为缺号的平台消费和退款核对原文，不从原文补造订单或时间。
+const MISSING_REFERENCE: &str = "CASE WHEN t.source_type IN ('alipay','wechat')
+    AND t.record_type IN ('consumption','refund')
+    AND (COALESCE(TRIM(t.relation_metadata ->> 'merchant_order_id'),'') IN ('','/','-','--')
+         OR LENGTH(t.relation_metadata ->> 'merchant_order_id') > 512)
+    AND (t.relation_metadata ->> 'payment_merchant_alias') IS NULL
+    THEN COALESCE(CAST(t.source_payload AS TEXT),'null') END AS original_payment";
 const SOURCE: &str = "FROM cash_transactions t JOIN cash_transaction_components c
       ON c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.ordinal=0
     JOIN accounts a ON a.workspace_id=t.workspace_id AND a.id=t.account_id AND a.active";
@@ -417,7 +424,7 @@ fn history_query(tx: &WorkspaceTx, refunds: bool) -> String {
     // 已有关联只限制本次可选范围，不能排除用于判断唯一性的账单证据。
     let available = available(refunds);
     format!(
-        "WITH changed AS ({changed}) SELECT {FIELDS}{extra}, ({available}) AS available {SOURCE} {} {} {POSTED}",
+        "WITH changed AS ({changed}) SELECT {FIELDS}, {MISSING_REFERENCE}{extra}, ({available}) AS available {SOURCE} {} {} {POSTED}",
         joined("p", "primary_transaction_id", ""),
         joined("s", "secondary_transaction_id", PENDING_REFUND)
     )
@@ -444,12 +451,18 @@ impl Batch<'_> {
         json!(self.updates.keys().collect::<Vec<_>>()).to_string()
     }
 
-    fn historical(&self, row: Row) -> FtResult<Option<Side>> {
+    fn historical(&self, row: Row, original: Option<String>) -> FtResult<Option<Side>> {
         if self.selected.contains(&row.0) {
             return Ok(None);
         }
         let change = self.updates.get(&row.0);
-        decode(row, change)
+        let Some(mut side) = decode(row, change)? else {
+            return Ok(None);
+        };
+        if let (None, Some(raw)) = (change, original) {
+            side.order.check_merchant_alias(&side.source, &raw);
+        }
+        Ok(Some(side))
     }
 }
 
@@ -528,6 +541,7 @@ async fn scan(
                         };
                         Ok((
                             Row::from_row(&row)?,
+                            row.try_get::<Option<String>, _>("original_payment")?,
                             related,
                             row.try_get::<bool, _>("available")?,
                         ))
@@ -542,9 +556,9 @@ async fn scan(
         }
         .map_err(storage)?;
         let done = rows.len() < 512;
-        for (row, related, available) in rows {
+        for (row, original, related, available) in rows {
             last = row.0;
-            let Some(side) = batch.historical(row)? else {
+            let Some(side) = batch.historical(row, original)? else {
                 continue;
             };
             let Some(key) = side.key() else { continue };

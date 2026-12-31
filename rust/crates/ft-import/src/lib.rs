@@ -84,6 +84,9 @@ pub struct ParsedRow {
     pub issue: Option<RowIssue>,
     pub line: usize,
     pub occurred_at: String,
+    /// 原文明确给出整秒。日期、分钟和截断的小数秒不能用于秒级配对。
+    #[serde(default)]
+    pub exact_second: bool,
     pub amount: String,
     /// 未识别的银行币种留空，校验时标记为异常行。
     pub currency: String,
@@ -248,6 +251,10 @@ pub(crate) fn bank_currency(raw: &str) -> Option<&'static str> {
 ///
 /// 输出统一为 `YYYY-MM-DD HH:MM:SS`（本地墙钟，不含时区；转 UTC 由写入侧负责）。
 pub fn normalize_wall_clock(text: &str) -> Option<String> {
+    wall_clock(text).map(|(time, _)| time)
+}
+
+fn wall_clock(text: &str) -> Option<(String, bool)> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
@@ -255,7 +262,7 @@ pub fn normalize_wall_clock(text: &str) -> Option<String> {
     // 先展开格式，再统一校验日期和时间。
     if matches!(trimmed.len(), 8 | 14) && trimmed.bytes().all(|b| b.is_ascii_digit()) {
         let date = format!("{}-{}-{}", &trimmed[..4], &trimmed[4..6], &trimmed[6..8]);
-        return Some(if trimmed.len() == 14 {
+        let time = if trimmed.len() == 14 {
             format!(
                 "{date} {}:{}:{}",
                 &trimmed[8..10],
@@ -264,14 +271,19 @@ pub fn normalize_wall_clock(text: &str) -> Option<String> {
             )
         } else {
             format!("{date} 00:00:00")
-        });
+        };
+        return Some((time, trimmed.len() == 14));
     }
     static DATE: std::sync::OnceLock<regex_lite::Regex> = std::sync::OnceLock::new();
     let fields = DATE.get_or_init(|| regex_lite::Regex::new(
-        r"^([0-9]{4})[-/]([0-9]{1,2})[-/]([0-9]{1,2})(?:(?:T|\s+)([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?:\.[0-9]+)?)?)?$",
+        r"^([0-9]{4})[-/]([0-9]{1,2})[-/]([0-9]{1,2})(?:(?:T|\s+)([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?:\.([0-9]+))?)?)?$",
     ).expect("statement date")).captures(trimmed)?;
     let part = |i| fields.get(i).map(|v| v.as_str()).unwrap_or("0");
-    Some(format!(
+    let exact_second = fields.get(6).is_some()
+        && fields
+            .get(7)
+            .is_none_or(|v| v.as_str().bytes().all(|b| b == b'0'));
+    let time = format!(
         "{}-{:0>2}-{:0>2} {:0>2}:{:0>2}:{:0>2}",
         &fields[1],
         &fields[2],
@@ -279,7 +291,8 @@ pub fn normalize_wall_clock(text: &str) -> Option<String> {
         part(4),
         part(5),
         part(6)
-    ))
+    );
+    Some((time, exact_second))
 }
 
 /// 账单金额：`¥1,234.56` / `-12.30` / `12.30元` 统一成 `Money` 的规范文本。
@@ -390,6 +403,7 @@ mod counterparty_tests {
             status: String::new(),
             card: None,
             payment_method: String::new(),
+            exact_second: false,
             balance: String::new(),
         }
     }
