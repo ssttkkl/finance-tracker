@@ -2521,6 +2521,102 @@ with tempfile.TemporaryDirectory() as temp:
             ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id
             WHERE t.counterparty='{party}' AND r.active AND r.state='draft'""")
 
+    # 同一对的拒绝记录需保留。新来的转入、转出都能单独交给用户核对。
+    def transfer_after_ignore(amount, fresh, *, blocked=None):
+        bill = Path(temp) / f"ignored-transfer-{amount}.csv"
+        party = f"转账复核{amount}"
+        def plan(*items, note="网银", suffix=""):
+            rows = [f"{i},转账,人民币,钞,2027-11-{i:02},{value},200,{note},{party},pair-{amount}-{i}{suffix}"
+                    for i,value in items]
+            bill.write_text("卡号：6222020012345678\n" + bank_header.rstrip() + ",交易流水号\n" +
+                            "\n".join(rows) + "\n")
+            return preview_files(bill)
+        def commit(current, action=None):
+            if action:
+                pair, = current["items"][0]["relations"]
+                current = cli("import","preview","--batch-id",current["batch_id"],
+                              "--decide",pair["suggestion_id"]+"="+action)
+            return cli("import","confirm",current["batch_id"])
+
+        original = [(2,-amount), (3,amount)]
+        competing = fresh == "in" and not blocked
+        if fresh == "out":
+            commit(plan(*original))
+            origin = sql(f"SELECT id FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='{party}' AND CAST(amount AS NUMERIC)<0")
+            option, = suggestions(origin)
+            save(preview(decide(origin,option["suggestion_id"],"ignore")),f"reject-transfer-{amount}")
+        else:
+            rows = [*original, (4,amount)] if competing else original
+            commit(plan(*rows), blocked if blocked in ("accept","defer") else "ignore")
+        scope = f"""FROM transaction_relations r JOIN cash_transactions t
+            ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id
+            WHERE r.workspace_id='{workspace}' AND t.counterparty='{party}' AND r.active"""
+        first = sql(f"SELECT r.id {scope}")
+        if blocked == "manual":
+            sql(f"UPDATE transaction_relations SET decision_source='manual' WHERE id={first}")
+        if blocked == "group":
+            sql(f"UPDATE transaction_relations SET decision_group_id='kept-{amount}' WHERE id={first}")
+        if blocked == "options":
+            sql(f"""INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,
+                    candidate_component_id,expected_row_revision,evidence,validity)
+                    SELECT workspace_id,{first},cash_transaction_id,id,1,'{{}}','stale' FROM cash_transaction_components
+                    WHERE workspace_id='{workspace}' AND cash_transaction_id NOT IN (
+                        SELECT id FROM cash_transactions WHERE counterparty='{party}') ORDER BY id LIMIT 1""")
+        def proof():
+            return sql(f"SELECT state||'-'||row_revision||'-'||decision_reason FROM transaction_relations WHERE id={first} AND active")
+        before = proof()
+        assert before.startswith({"accept":"confirmed","defer":"draft"}.get(blocked,"ignored")+"-")
+        if not blocked:
+            revision = plan(*original, note="更正")
+            assert not any(row["relations"] for row in revision["items"])
+            commit(revision)
+            assert sql(f"SELECT count(*) FROM cash_transactions WHERE counterparty='{party}' AND row_revision>1")=="2"
+        if competing:
+            changed = plan((4,amount), note="改附言")
+            assert not changed["items"][0]["relations"]
+            later = plan((4,amount), (5,amount), note="改附言")
+            assert not later["items"][0]["relations"]
+        else:
+            later = plan((4,amount) if fresh == "in" else (1,-amount))
+        links = later["items"][-1]["relations"]
+        assert [(p["kind"],p["action"]) for p in links] == (
+            [] if blocked else [("transfer_pair","defer")]), (fresh, blocked, links)
+        commit(later)
+        assert proof() == before
+        assert sql(f"SELECT count(*) {scope}") == ("1" if blocked else "2")
+        if not blocked:
+            new = sql(f"SELECT r.id {scope} AND r.state='draft'")
+            fixed = "primary_transaction_id" if fresh == "in" else "secondary_transaction_id"
+            assert sql(f"SELECT count(distinct {fixed}) FROM transaction_relations WHERE id IN ({first},{new})")=="1"
+            if fresh == "out":
+                added = sql(f"SELECT primary_transaction_id FROM transaction_relations WHERE id={new}")
+                option, = suggestions(added)
+                save(preview(decide(added,option["suggestion_id"])),"accept-after-ignore")
+                assert sql(f"SELECT count(*) FROM transaction_relations WHERE id={new} AND state='confirmed' AND CAST(applied_amount AS NUMERIC)=0")=="1"
+            other = plan((5,amount) if fresh == "in" else (1,-amount), suffix="-other")
+            assert not other["items"][0]["relations"]
+            assert proof() == before
+
+    transfer_after_ignore(171,"in")
+    transfer_after_ignore(172,"out")
+    for value, protected in enumerate(("accept","defer","group","options","manual"), 173):
+        transfer_after_ignore(value,"in",blocked=protected)
+
+    # 忽略过的微信转账在重导时显示已退回。普通转账的例外不放宽原路退回。
+    returned = Path(temp) / "ignored-then-returned.csv"
+    header = "微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+    sent = "2027-11-07 08:00:00,转账,被拒原转账,转出,支出,179,零钱,已支付,return-A,return-R,\n"
+    returned.write_text(header + sent + "2027-11-07 08:00:01,转账,曾建议转入,转入,收入,179,零钱,已收款,return-B,BM,\n")
+    initial = preview_files(returned)
+    candidate, = initial["items"][0]["relations"]
+    ignored = cli("import","preview","--batch-id",initial["batch_id"],"--decide",candidate["suggestion_id"]+"=ignore")
+    cli("import","confirm",ignored["batch_id"])
+    returned.write_text(header + sent.replace("已支付","已退回") +
+                        "2027-11-07 08:05:00,转账退回,被拒原转账,退回,收入,179,零钱,已退回,return-R,RM,\n")
+    plan = preview_files(returned)
+    assert not any(row["relations"] for row in plan["items"])
+    cli("import","confirm",plan["batch_id"])
+
     import_rows("different-names",[
         "2026-08-01 08:00:00,转账,异名转出,转账,支出,117,零钱,已支付,AX11,M11,",
         "2026-08-04 08:00:00,转账,异名入账,转账,收入,117,零钱,已收款,AX12,M12,",

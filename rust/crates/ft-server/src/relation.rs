@@ -320,7 +320,7 @@ async fn stored(
         }
     };
     let changed = changed_ids(tx, 3);
-    let available = available(false);
+    let available = available("");
     let sql = format!(
         "WITH changed AS ({changed}) SELECT {FIELDS} {SOURCE} {POSTED}
         AND {available} AND {filter} ORDER BY t.id"
@@ -365,15 +365,10 @@ fn changed_ids(tx: &WorkspaceTx, parameter: usize) -> String {
     }
 }
 
-fn available(refunds: bool) -> String {
+fn available(except: &str) -> String {
     // 两个端点分别使用工作区与流水编号索引，避免按每笔消费遍历工作区的所有关系。
     let available = |column: &str| {
         let retained = retained("r");
-        let except = if refunds {
-            "AND (COALESCE(p.id,s.id) IS NULL OR r.id <> COALESCE(p.id,s.id))"
-        } else {
-            ""
-        };
         format!(
             "NOT EXISTS (SELECT 1 FROM transaction_relations r
             WHERE r.workspace_id=t.workspace_id AND r.{column}=t.id AND r.active {except}
@@ -432,9 +427,26 @@ fn history_query(tx: &WorkspaceTx, refunds: bool) -> String {
         ""
     };
     // 已有关联只限制本次可选范围，不能排除用于判断唯一性的账单证据。
-    let available = available(refunds);
+    let free = available(if refunds {
+        "AND (COALESCE(p.id,s.id) IS NULL OR r.id <> COALESCE(p.id,s.id))"
+    } else {
+        ""
+    });
+    // 已拒绝的独立转账只能作为历史端。stored 仍排除原来的两端，因此不会把旧组合重新交给排序。
+    let transfer_only = available(
+        "AND NOT (r.kind='transfer_pair' AND r.state='ignored' AND r.created_by='matcher'
+            AND r.decision_source='rule' AND r.decision_group_id IS NULL
+            AND r.secondary_transaction_id IS NOT NULL AND r.anchor_component_id IS NOT NULL
+            AND r.primary_component_id IS NOT NULL AND r.secondary_component_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM cash_relation_candidates x
+                WHERE x.workspace_id=r.workspace_id AND x.relation_id=r.id
+                  AND (x.candidate_component_id IS NULL
+                       OR x.candidate_component_id NOT IN (r.primary_component_id,r.secondary_component_id))))",
+    );
     format!(
-        "WITH changed AS ({changed}) SELECT {FIELDS}, {MISSING_REFERENCE}{extra}, ({available}) AS available {SOURCE} {} {} {POSTED}",
+        "WITH changed AS ({changed}) SELECT {FIELDS}, {MISSING_REFERENCE}{extra},
+            CASE WHEN {free} THEN 'available' WHEN {transfer_only} THEN 'transfer_pair' END AS eligible
+            {SOURCE} {} {} {POSTED}",
         joined("p", "primary_transaction_id", ""),
         joined("s", "secondary_transaction_id", PENDING_REFUND)
     )
@@ -493,7 +505,7 @@ async fn scan(
         low = low.min(time);
         high = high.max(time);
         if key.kind == Kind::TransferPair {
-            transfers.track(side, true);
+            transfers.batch(side);
             continue;
         }
         anchors.insert(side.part.parent, (key.clone(), time));
@@ -549,11 +561,13 @@ async fn scan(
                         } else {
                             None
                         };
+                        let eligible = row.try_get::<Option<&str>, _>("eligible")?;
                         Ok((
                             Row::from_row(&row)?,
                             row.try_get::<Option<String>, _>("original_payment")?,
                             related,
-                            row.try_get::<bool, _>("available")?,
+                            eligible == Some("available"),
+                            eligible == Some("transfer_pair"),
                         ))
                     })
                     .fetch_all(&mut **$db)
@@ -566,15 +580,15 @@ async fn scan(
         }
         .map_err(storage)?;
         let done = rows.len() < 512;
-        for (row, original, related, available) in rows {
+        for (row, original, related, available, transfer_only) in rows {
             last = row.0;
             let Some(mut side) = batch.historical(row, original)? else {
                 continue;
             };
             let Some(key) = side.key() else { continue };
             if key.kind == Kind::TransferPair {
-                if available {
-                    transfers.track(side, false);
+                if available || transfer_only {
+                    transfers.history(side, transfer_only);
                 }
                 continue;
             }
