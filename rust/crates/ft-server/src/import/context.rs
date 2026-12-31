@@ -261,7 +261,9 @@ pub(super) async fn render(
         let mut currencies = vec![BTreeSet::new(); data.scan.groups.len()];
         for line in &data.scan.lines {
             for part in &line.parts {
-                currencies[part.group].insert(entry.row(line).1.currency.as_str());
+                if let Some(group) = part.group {
+                    currencies[group].insert(entry.row(line).1.currency.as_str());
+                }
             }
         }
         for (index, (group, codes)) in data.scan.groups.iter().zip(currencies).enumerate() {

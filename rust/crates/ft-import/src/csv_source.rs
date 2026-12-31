@@ -80,7 +80,7 @@ pub fn parse_bytes(bytes: &[u8]) -> FtResult<ParsedDocument> {
     for (index, record) in records.enumerate() {
         let record = record.map_err(|_| invalid())?;
         let cells: Vec<_> = record.iter().map(str::to_string).collect();
-        table.push(&mut document, index + 2, &cells, 0)?;
+        table.push(&mut document, index + 2, &cells, 0, &Default::default())?;
     }
     crate::classify_rows(source_type, &mut document);
     crate::split_ccb_counterparty(source_type, &mut document);

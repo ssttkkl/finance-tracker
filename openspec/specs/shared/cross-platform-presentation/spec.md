@@ -438,7 +438,7 @@ Compose 导入 MUST 沿用 FinanceTheme、Material 3、现有配色字体及输�
 
 - **WHEN** 用户从账本打开导入或直接访问兼容导入地址
 - **THEN** 三端均呈现全屏模态任务，应用导航和后台账本不能被直接操作
-- **AND** 关闭后恢复账本，已完成导入触发账本刷新；存在账户改动或未知提交时遵守原退出合同
+- **AND** 关闭后恢复账本，已完成导入触发账本刷新；独立账户改动继续生效，未知提交保留原恢复信息
 
 #### Scenario: 预览列表使用主页同款分页与滚动条
 
@@ -459,7 +459,7 @@ Compose 导入 MUST 沿用 FinanceTheme、Material 3、现有配色字体及输�
 #### Scenario: 关闭任务
 
 - **WHEN** 尚未提交且存在独立账户改动
-- **THEN** 同一退出询问提供撤销并退出、保留并退出或继续导入
+- **THEN** 三端 MUST 保留已生效的账户改动，结束导入时不提供撤销选项。未决操作仍保留恢复证据
 
 ### Requirement: Persistent Compose navigation focus indication follows input modality
 

@@ -93,7 +93,8 @@ async fn list(
         JOIN cash_entries x ON x.workspace_id=m.workspace_id AND x.id=m.entry_id
         LEFT JOIN cash_entries y ON y.workspace_id=n.workspace_id AND y.id=n.entry_id
         WHERE r.workspace_id=$1 AND r.state='draft' AND r.active
-        AND ((CAST($3 AS TEXT) IS NULL AND r.decision_group_id IS NULL AND (a.id=$2 OR b.id=$2))
+        AND ((CAST($3 AS TEXT) IS NULL AND r.decision_group_id IS NULL
+              AND (r.primary_transaction_id=$2 OR r.secondary_transaction_id=$2))
           OR r.decision_group_id=$3) AND a.deleted_at IS NULL
         AND a.record_origin='import' AND a.state='posted'
         AND (r.secondary_transaction_id IS NULL OR (a.id<>b.id AND b.deleted_at IS NULL
@@ -190,6 +191,62 @@ async fn list(
         });
     }
     Ok(choices)
+}
+
+#[derive(serde::Serialize)]
+pub(in crate::cash_page::draft) struct TransferReview {
+    pub relation: i64,
+    pub peer: i64,
+    proof: String,
+    pub remove: bool,
+}
+
+/// 详情只重验原来的两端。复用接受建议时绑定的候选实例、凭证和双方修订。
+pub(in crate::cash_page::draft) async fn review_transfer(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    tid: i64,
+    entry: &facts::Common,
+    update: Option<&facts::SourceUpdate>,
+) -> FtResult<Option<TransferReview>> {
+    let matches = rows!(tx, w, (i64,),
+        "SELECT CAST(r.id AS BIGINT) FROM transaction_relations r
+         WHERE r.workspace_id=$1 AND (r.primary_transaction_id=$2 OR r.secondary_transaction_id=$2)
+            AND r.kind='transfer_pair' AND r.active AND r.state='draft' AND r.decision_group_id IS NULL
+            AND r.decision_source='rule' AND r.created_by='matcher'
+            AND r.primary_role='outgoing' AND r.secondary_role='incoming'
+            AND 2=(SELECT count(*) FROM cash_relation_candidates c WHERE c.workspace_id=r.workspace_id AND c.relation_id=r.id)",tid);
+    let &[(relation,)] = matches.as_slice() else {
+        return Ok(None);
+    };
+    let Some(suggestion) = list(tx, w, tid, None)
+        .await?
+        .into_iter()
+        .find(|s| s.relation == relation && s.endpoints.is_some() && !s.bound_choices)
+    else {
+        return Ok(None);
+    };
+    let outgoing = suggestion.primary;
+    let incoming = suggestion.secondary.ok_or_else(incomplete)?;
+    let metadata = update.map(|u| match u {
+        facts::SourceUpdate::Replace { metadata, .. } | facts::SourceUpdate::Metadata(metadata) => {
+            metadata.as_str()
+        }
+    });
+    let remove = !crate::relation::transfer_still_matches(
+        tx,
+        w,
+        outgoing,
+        incoming,
+        (tid == outgoing).then_some((entry.account.as_str(), entry.attrs.as_str(), metadata)),
+    )
+    .await?;
+    Ok(Some(TransferReview {
+        relation,
+        proof: suggestion.key,
+        remove,
+        peer: if tid == outgoing { incoming } else { outgoing },
+    }))
 }
 
 pub(super) async fn replacement(

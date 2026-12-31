@@ -5,6 +5,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+mod alipay;
+pub(crate) use alipay::single_alipay_card;
+
 pub struct Group {
     pub source: SourceType,
     pub key: String,
@@ -15,7 +18,7 @@ pub struct Group {
 }
 
 pub struct Part {
-    pub group: usize,
+    pub group: Option<usize>,
     pub amount: Option<String>,
 }
 
@@ -32,7 +35,7 @@ pub struct Scan {
     pub lines: Vec<Line>,
 }
 
-fn unique(values: impl Iterator<Item = String>) -> Option<String> {
+pub(crate) fn unique(values: impl Iterator<Item = String>) -> Option<String> {
     let mut items = values.filter(|v| !v.is_empty()).collect::<HashSet<_>>();
     if items.len() == 1 {
         items.drain().next()
@@ -72,16 +75,14 @@ pub(crate) fn card_number(raw: &str) -> Option<String> {
     (value.len() <= 19 && valid.is_match(&value)).then_some(value)
 }
 
-pub fn pdf_owner(source: SourceType, text: &str) -> Option<String> {
-    if source != SourceType::IcbcDebit {
-        return None;
-    }
-    let (header, _) = text.split_once("交易日期")?;
-    let card = regex_lite::Regex::new(r"(?m)(?:^|[\s，,；;])卡号[：: ]*([0-9*＊ -]+)").unwrap();
-    unique(
-        card.captures_iter(header)
-            .filter_map(|m| card_number(&m[1])),
-    )
+pub(crate) fn debit_header_cards(page: &str) -> impl Iterator<Item = String> + '_ {
+    static CARD: OnceLock<regex_lite::Regex> = OnceLock::new();
+    let header = page.split_once("交易日期").map_or("", |(header, _)| header);
+    CARD.get_or_init(|| {
+        regex_lite::Regex::new(r"(?m)(?:^|[\s，,；;])卡号[：:\s]*([0-9*＊\s-]+)").unwrap()
+    })
+    .captures_iter(header)
+    .filter_map(|m| card_number(&m[1].replace(['\n', '\r', '\t'], "")))
 }
 
 fn normalize_method(text: &str) -> Option<String> {
@@ -116,23 +117,8 @@ fn normalize_method(text: &str) -> Option<String> {
     }
 }
 
-/// 平台支付方式必须明确银行和卡尾号。用户选中的内部账户不能替代银行账单的本方身份。
-pub fn matches_payment_card(method: &str, source: &str, owner: &str) -> bool {
-    let Some(label) = normalize_method(method) else {
-        return false;
-    };
-    let Some((bank, tail)) = label
-        .strip_suffix(')')
-        .and_then(|label| label.rsplit_once('('))
-    else {
-        return false;
-    };
-    let Some(number) = card_number(owner) else {
-        return false;
-    };
-    if !number.ends_with(tail) {
-        return false;
-    }
+fn card_parts(label: &str) -> Option<(&str, &str, Option<bool>)> {
+    let (bank, tail) = label.strip_suffix(')')?.rsplit_once('(')?;
     let (name, credit) = if let Some(name) = bank.strip_suffix("信用卡") {
         (name, Some(true))
     } else if let Some(name) = bank
@@ -143,6 +129,35 @@ pub fn matches_payment_card(method: &str, source: &str, owner: &str) -> bool {
     } else {
         (bank, None)
     };
+    (!name.ends_with('卡')).then_some((name, tail, credit))
+}
+
+/// 提现的到账卡只作为对方证据。账户名称归一化可以去空格，不能借此拼出尾号。
+pub(crate) fn withdrawal_tail(method: &str) -> Option<String> {
+    let label = normalize_method(method)?;
+    let (bank, tail, _) = card_parts(&label)?;
+    // 账户标签接受较宽的中文名称。提现取证还须排除连写的银行名或卡种。
+    let stem = bank.strip_suffix('行')?;
+    if stem.contains(['行', '卡']) || method.matches("云闪付-").count() > 1 {
+        return None;
+    }
+    method.contains(tail).then(|| tail.to_owned())
+}
+
+/// 平台支付方式必须明确银行和卡尾号。用户选中的内部账户不能替代银行账单的本方身份。
+pub fn matches_payment_card(method: &str, source: &str, owner: &str) -> bool {
+    let Some(label) = normalize_method(method) else {
+        return false;
+    };
+    let Some((name, tail, credit)) = card_parts(&label) else {
+        return false;
+    };
+    let Some(number) = card_number(owner) else {
+        return false;
+    };
+    if !number.ends_with(tail) {
+        return false;
+    }
     match source {
         "ccb_debit" => matches!(name, "建设银行" | "建行") && credit != Some(true),
         "icbc_debit" => matches!(name, "工商银行" | "工行") && credit != Some(true),
@@ -151,67 +166,12 @@ pub fn matches_payment_card(method: &str, source: &str, owner: &str) -> bool {
     }
 }
 
-fn method_parts(row: &ParsedRow) -> FtResult<Vec<(String, Option<String>)>> {
-    static MONEY: OnceLock<regex_lite::Regex> = OnceLock::new();
-    let money = MONEY.get_or_init(|| {
-        regex_lite::Regex::new(r"[¥￥]([0-9,]+(?:\.[0-9]+)?)|([0-9,]+(?:\.[0-9]+)?)元").unwrap()
-    });
-    let mut parts = Vec::new();
-    for (i, raw) in row.payment_method.split('&').enumerate() {
-        if i >= 64 {
-            return Err(FtError::bad_request("import_funding_parts_too_large"));
-        }
-        let value = raw.trim();
-        if [
-            "红包",
-            "立减",
-            "优惠",
-            "抵扣",
-            "福利金",
-            "政府补贴",
-            "券",
-            "骑行卡",
-            "天天减",
-            "每日必减",
-        ]
-        .iter()
-        .any(|v| value.contains(v))
-        {
-            continue;
-        }
-        let amount = money.captures(value).and_then(|m| {
-            m.get(1)
-                .or_else(|| m.get(2))
-                .map(|v| v.as_str().replace(',', ""))
-        });
-        let cleaned = money
-            .replace_all(value, "")
-            .replace('（', "(")
-            .replace('）', ")")
-            .replace("()", "");
-        static INSTALMENT: OnceLock<regex_lite::Regex> = OnceLock::new();
-        let suffix = INSTALMENT
-            .get_or_init(|| regex_lite::Regex::new(r"(?:分期)?[(]?[0-9]+期[)]?$|分期$").unwrap());
-        let base = suffix.replace(cleaned.trim(), "");
-        let name = base.trim();
-        let name = match name {
-            "" | "/" | "-" => continue,
-            "余额" | "账户余额" => "支付宝余额",
-            other => other,
-        };
-        if let Some(normal) = normalize_method(name) {
-            parts.push((normal, amount));
-        }
+/// 在产生来源分组前将单账户金额错误定位到来源行。没有金额标记时只需在扫描期读一次付款方式。
+pub(crate) fn validate_alipay_amount(row: &ParsedRow) -> Result<(), crate::RowIssue> {
+    if row.payment_method.contains(['¥', '￥', '元']) && !alipay::too_many(row) {
+        alipay::methods(row)?;
     }
-    if parts.is_empty() {
-        let name = if row.note.contains("余额宝") {
-            "余额宝"
-        } else {
-            "支付宝余额"
-        };
-        parts.push((name.into(), None));
-    }
-    Ok(parts)
+    Ok(())
 }
 
 pub fn bank_owner(doc: &ParsedDocument) -> FtResult<Option<String>> {
@@ -264,21 +224,36 @@ pub fn scan_files<'a>(
             .filter(|s| !s.is_empty());
             let methods = match source {
                 SourceType::Wechat => {
-                    let name = match item.payment_method.trim() {
-                        "/" | "零钱" | "微信零钱" => "微信零钱",
-                        name => name,
+                    // 零钱提现的支付方式列写的是到账卡，付款侧始终是零钱。
+                    let name = match (item.record_type.as_str(), item.payment_method.trim()) {
+                        ("withdrawal_out", _) | (_, "/" | "零钱" | "微信零钱") => "微信零钱",
+                        (_, name) => name,
                     };
                     normalize_method(name)
                         .into_iter()
-                        .map(|n| (n, None))
+                        .map(|n| (Some(n), None))
                         .collect()
                 }
-                SourceType::Alipay => method_parts(item)?,
-                _ => owner.into_iter().map(|id| (id.to_owned(), None)).collect(),
+                SourceType::Alipay => {
+                    if alipay::too_many(item) {
+                        return Err(FtError::bad_request("import_funding_parts_too_large"));
+                    }
+                    alipay::methods(item).map_err(|_| FtError::internal("import_source_invalid"))?
+                }
+                _ => owner
+                    .into_iter()
+                    .map(|id| (Some(id.to_owned()), None))
+                    .collect(),
             };
             let mut parts = Vec::new();
-            let mut counted = HashSet::new();
             for (method, amount) in methods {
+                let Some(method) = method else {
+                    parts.push(Part {
+                        group: None,
+                        amount,
+                    });
+                    continue;
+                };
                 let bank = source.is_bank();
                 let scope = match owner {
                     Some(value) => format!("owner:{value}"),
@@ -306,10 +281,11 @@ pub fn scan_files<'a>(
                     });
                     index
                 });
-                if counted.insert(group) {
-                    scan.groups[group].count += 1;
-                }
-                parts.push(Part { group, amount });
+                scan.groups[group].count += 1;
+                parts.push(Part {
+                    group: Some(group),
+                    amount,
+                });
             }
             let issue = parts.is_empty().then_some("funding_unrecognized");
             scan.lines.push(Line {
@@ -362,15 +338,111 @@ mod tests {
             "卡号：**************** 交易日期",
             "卡号：123456789012345678901 交易日期",
         ] {
-            assert_eq!(pdf_owner(SourceType::IcbcDebit, text), None);
+            assert_eq!(unique(debit_header_cards(text)), None);
         }
         assert_eq!(
-            pdf_owner(SourceType::IcbcDebit, "卡号：622202******5678 交易日期").as_deref(),
+            unique(debit_header_cards("卡号：622202******5678 交易日期")).as_deref(),
             Some("622202******5678")
         );
         let mut doc = bill(&[""]);
         doc.source_type = Some(SourceType::IcbcDebit);
         assert!(scan(&[doc]).is_err());
+    }
+
+    fn alipay_methods<'a>(methods: impl Iterator<Item = &'a str>) -> ParsedDocument {
+        let mut csv =
+            String::from("交易时间,交易分类,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号\n");
+        for (index, raw) in methods.enumerate() {
+            csv.push_str(&format!(
+                "2026-05-01 12:00:00,购物,商品,支出,20,{raw},交易成功,card{index}\n"
+            ));
+        }
+        crate::csv_source::parse(&csv).unwrap()
+    }
+
+    #[test]
+    fn alipay_installments_use_the_card_described_in_the_statement() {
+        let cases = [
+            ("工商银行信用卡(1234)", "工商银行信用卡(1234)"),
+            ("工商银行信用卡分期(1234) 3期", "工商银行信用卡(1234)"),
+            ("工商银行信用卡分期(1234)", "工商银行信用卡(1234)"),
+            (
+                "工商银行信用卡分期(1234) 6期&银行立减",
+                "工商银行信用卡(1234)",
+            ),
+            (
+                "云闪付-中国工商银行信用卡分期（3期）（尾号 1234）",
+                "工商银行信用卡(1234)",
+            ),
+            ("工商银行信用卡1234分期3期", "工商银行信用卡(1234)"),
+            ("工商银行信用卡尾号1234分期3期", "工商银行信用卡(1234)"),
+            ("工商银行信用卡分期(2345) 6期", "工商银行信用卡(2345)"),
+            ("工商银行信用卡分期", "工商银行信用卡"),
+            ("工商银行储蓄卡(1234)", "工商银行储蓄卡(1234)"),
+            ("花呗分期(3期)", "花呗"),
+        ];
+        let doc = alipay_methods(cases.iter().map(|(raw, _)| *raw));
+        let scan = scan(std::slice::from_ref(&doc)).unwrap();
+        assert_eq!(scan.lines.len(), cases.len());
+        for (line, (raw, expected)) in scan.lines.iter().zip(cases) {
+            let row = &doc.rows[line.row];
+            assert_eq!(row.payment_method, raw);
+            let original: serde_json::Value =
+                serde_json::from_str(row.original.json().unwrap()).unwrap();
+            assert_eq!(original["收/付款方式"], raw);
+            let metadata = crate::effects::initial(SourceType::Alipay, row, None).unwrap();
+            let metadata: serde_json::Value = serde_json::from_str(metadata.get()).unwrap();
+            assert_eq!(
+                metadata["payment_method"]
+                    .as_str()
+                    .unwrap()
+                    .split('&')
+                    .next(),
+                Some(expected)
+            );
+            assert_eq!(line.parts.len(), 1);
+            assert_eq!(
+                scan.groups[line.parts[0].group.unwrap()].name,
+                expected,
+                "{raw}"
+            );
+        }
+        assert_eq!(scan.groups.len(), 5);
+        assert_eq!(scan.groups[0].count, 7);
+    }
+
+    #[test]
+    fn wechat_does_not_use_alipay_installment_rules() {
+        let doc = bill(&["工商银行信用卡分期(1234) 3期"]);
+        assert!(scan(&[doc]).unwrap().groups.is_empty());
+    }
+
+    #[test]
+    fn installment_text_cannot_create_a_card_number() {
+        let doc = alipay_methods(
+            [
+                "工行信用卡分期(12(3期)34)",
+                "工商银行信用卡分期(12(3期)34)",
+                "工商银行信用卡(12(3期)34)",
+                "工商银行信用卡(12分期34)",
+                "工商银行信用卡(12分期(3期)34)",
+            ]
+            .into_iter(),
+        );
+        let scan = scan(std::slice::from_ref(&doc)).unwrap();
+        assert_eq!(scan.groups.len(), 1);
+        assert_eq!(scan.groups[0].name, "支付宝余额");
+        assert_eq!(scan.groups[0].count, doc.rows.len());
+        for row in &doc.rows {
+            let metadata = crate::effects::initial(SourceType::Alipay, row, None).unwrap();
+            let value: serde_json::Value = serde_json::from_str(metadata.get()).unwrap();
+            let method = value["payment_method"].as_str().unwrap();
+            assert!(!matches_payment_card(
+                method,
+                "icbc_credit",
+                "6222000011111234"
+            ));
+        }
     }
 
     #[test]
@@ -416,8 +488,8 @@ mod tests {
         assert_eq!(scan.groups.len(), 3);
         assert_eq!(scan.groups[0].name, "微信零钱");
         assert_eq!(scan.groups[0].count, 2);
-        assert_eq!(scan.lines[2].parts[0].group, 1);
-        assert_eq!(scan.lines[3].parts[0].group, 2);
+        assert_eq!(scan.lines[2].parts[0].group, Some(1));
+        assert_eq!(scan.lines[3].parts[0].group, Some(2));
         assert!(scan.groups.iter().all(|g| !g.reusable));
     }
 

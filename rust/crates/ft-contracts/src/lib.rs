@@ -98,7 +98,7 @@ impl<'de> serde::Deserialize<'de> for ImportRelationChoice {
     }
 }
 
-/// 生成预览前先选择账户。没有可靠匹配时须显式指定。
+/// 生成预览时可按来源选择账户。未选且没有可靠建议时保留草稿。
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportPreview {
@@ -162,7 +162,28 @@ impl ImportReceipt {
         (receipt.batch_id == batch
             && (0..=receipt.inserted).contains(&receipt.drafts)
             && receipt.updated >= 0
-            && receipt.ledger_seq > 0)
+            && (receipt.ledger_seq > 0
+                || (receipt.ledger_seq == 0 && receipt.inserted == 0 && receipt.updated == 0)))
             .then_some(receipt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ImportReceipt;
+    use serde_json::json;
+
+    #[test]
+    fn version_zero_is_only_valid_for_receipts_without_writes() {
+        let mut value = json!({"receipt_id":"r", "batch_id":"b", "ledger_seq":0,
+            "inserted":0, "updated":0, "drafts":0});
+        assert!(ImportReceipt::decode(&value, "b").is_some());
+        for field in ["inserted", "updated", "drafts"] {
+            value[field] = json!(1);
+            assert!(ImportReceipt::decode(&value, "b").is_none());
+            value[field] = json!(0);
+        }
+        value["ledger_seq"] = json!(-1);
+        assert!(ImportReceipt::decode(&value, "b").is_none());
     }
 }

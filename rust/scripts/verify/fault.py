@@ -24,7 +24,7 @@ CHECKS = 0
 WECHAT = (
     "微信支付账单明细\n"
     "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
-    "2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,28.00,零钱,已支付,F1,M1,故障演练\n"
+    "2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,128.37,零钱,已支付,F1,M1,故障演练\n"
     "2023-06-13 09:00:00,转账,张三,转账,收入,100.00,零钱,已收钱,F2,M2,\n"
 )
 
@@ -187,7 +187,7 @@ def main():
         assert status == 200
         path = "/api/v1/cash-import/batches/" + plan["batch_id"]
         status, error = call("POST", path + "/files?" + params,
-                             WECHAT.replace("28.00", "55.00").encode(), auth)
+                             WECHAT.replace("128.37", "55.00").encode(), auth)
         check("拒绝错误的上传参数 " + params, (status, code(error)), (400, "import_files_invalid"))
         status, kept = call("GET", path + "/review", None, auth)
         check("参数错误保留原预览 " + params, (status, kept.get("items") == plan["items"]), (200, True))
@@ -198,9 +198,9 @@ def main():
     check("不可用账户", (status, code(payload)), (422, "import_account_unavailable"))
     status, old = preview(fresh)
     assert status == 200, old
-    check("原金额", old["items"][0]["amount"], "-28")
+    check("原金额", old["items"][0]["amount"], "-128.37")
     status, updated = call("POST", "/api/v1/cash-import/batches/%s/files?filename=other.csv" % old["batch_id"],
-                           WECHAT.replace("28.00", "55.00").encode(),
+                           WECHAT.replace("128.37", "55.00").encode(),
                            dict(auth, **{"content-type": "application/octet-stream"}))
     assert status == 200, updated
     status, current = preview(updated["batch_id"])

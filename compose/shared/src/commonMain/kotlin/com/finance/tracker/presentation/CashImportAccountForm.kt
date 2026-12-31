@@ -17,36 +17,40 @@ import com.finance.tracker.core.PlatformControlAccessibility
 import com.finance.tracker.domain.*
 
 @Composable
-internal fun CashImportAccountForm(account: ImportAccount?, loading: Boolean, busy: Boolean, sizeClass: WindowSizeClass, canWrite: Boolean,
+internal fun CashImportAccountForm(loading: Boolean, busy: Boolean, sizeClass: WindowSizeClass, canWrite: Boolean,
     errorCode: String?, snackbar: SnackbarHostState, retrySave: Boolean = false, initialName: String = "", initialType: String = "cash", initialCurrencies: List<String> = emptyList(),
     onDirty: (Boolean) -> Unit, onClose: () -> Unit,
-    onSave: (String, String, List<String>, Boolean) -> Unit,
+    onSave: (String, String, List<String>) -> Unit,
     readOriginalResult: (() -> Unit)? = null,
-    webPopup: Boolean = false) {
+) {
     val connection = LocalSessionConnection.current
     val editEnabled = canWrite && !busy && !loading && !connection.checking && !retrySave
-    val originalName = account?.name ?: initialName
-    val originalType = account?.type ?: initialType
-    val originalCurrencies = account?.currencies?.joinToString(", ") ?: initialCurrencies.joinToString(", ").ifEmpty { "CNY" }
-    val originalActive = account?.active ?: true
-    var name by remember(account, initialName) { mutableStateOf(originalName) }
-    var type by remember(account, initialType, initialName) { mutableStateOf(originalType) }
-    var currencies by remember(account, initialCurrencies) { mutableStateOf(originalCurrencies) }
-    var active by remember(account) { mutableStateOf(originalActive) }
-    val dirty = name != originalName || type != originalType || currencies != originalCurrencies || active != originalActive
+    // 提交期间未决操作会变化，本次打开表单时的输入基准保持不变。
+    val originalName = remember { initialName }
+    val originalType = remember { initialType }
+    val originalCurrencies = remember { initialCurrencies.joinToString(", ").ifEmpty { "CNY" } }
+    var name by remember { mutableStateOf(originalName) }
+    var type by remember { mutableStateOf(originalType) }
+    var currencies by remember { mutableStateOf(originalCurrencies) }
+    val dirty = name != originalName || type != originalType || currencies != originalCurrencies
     LaunchedEffect(dirty) { onDirty(dirty) }
     val codes = currencies.split(',', '，').map(String::trim).filter(String::isNotEmpty).distinct()
     val nameValid = name.isNotBlank() && name.trim().length <= 128
     val currenciesValid = codes.isNotEmpty() && codes.all { it.matches(Regex("[A-Z]{3}")) }
     val valid = nameValid && currenciesValid
-    val canSave = connection.canSubmit && canWrite && !loading && !busy && (retrySave || account == null || dirty || !valid)
-    var submitted by remember { mutableStateOf(false) }
+    val canSave = connection.canSubmit && canWrite && !loading && !busy
+    var attemptedName by remember { mutableStateOf<String?>(null) }
+    val submitted = attemptedName != null
+    val nameError = when {
+        !nameValid && (submitted || name.isNotEmpty()) -> "cash_import_account_name_invalid"
+        !busy && errorCode == "account_name_unavailable" && attemptedName == name.trim() -> "cash_import_account_name_unavailable"
+        else -> null
+    }
     val nameFocus = remember { FocusRequester() }
     val currenciesFocus = remember { FocusRequester() }
-    CashRecordModalPanel(sizeClass, localizedText(if (account == null) "cash_import_create_account" else "cash_import_edit_account"), true,
-        semanticStateKey = "import-account-${account?.accountId ?: "new"}", onDismiss = onClose, onBack = onClose,
+    CashRecordModalPanel(sizeClass, localizedText("cash_import_create_account"), true,
+        semanticStateKey = "import-account-new", onDismiss = onClose, onBack = onClose,
         canAnimateDismiss = !busy && !dirty && !retrySave,
-        webPopup = webPopup,
         footer = {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp,
                 if (sizeClass == WindowSizeClass.COMPACT) Alignment.End else Alignment.Start)) {
@@ -62,10 +66,10 @@ internal fun CashImportAccountForm(account: ImportAccount?, loading: Boolean, bu
                         readOriginalResult()
                         return@Button
                     }
-                    submitted = true
+                    attemptedName = name.trim()
                     if (!nameValid) nameFocus.requestFocus()
                     else if (!currenciesValid) currenciesFocus.requestFocus()
-                    else onSave(name.trim(), type, codes, active)
+                    else onSave(name.trim(), type, codes)
                 }, enabled = canSave,
                     colors = if (valid || readOriginalResult != null) ButtonDefaults.buttonColors() else ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHighest, contentColor = MaterialTheme.colorScheme.onSurface),
@@ -90,23 +94,26 @@ internal fun CashImportAccountForm(account: ImportAccount?, loading: Boolean, bu
                             InlineError(cashImportTaskErrorText(errorCode))
                         }
                         InlineError(localizedText("cash_continue_pending_save"))
-                    } else errorCode?.let { Text(cashImportTaskErrorText(it), color = MaterialTheme.colorScheme.error) }
+                    } else errorCode?.takeUnless { it == "account_name_unavailable" }?.let { InlineError(cashImportTaskErrorText(it)) }
                     if (readOriginalResult == null) {
-                        OutlinedTextField(name, { name = it }, label = { Text(localizedText("cash_import_account_name")) }, singleLine = true,
-                            isError = (submitted || name.isNotEmpty()) && !nameValid,
-                            supportingText = { if ((submitted || name.isNotEmpty()) && !nameValid) Text(localizedText("cash_import_account_name_invalid")) },
-                            enabled = editEnabled, modifier = Modifier.fillMaxWidth().focusRequester(nameFocus).testTag("cash.import.account-form.name"))
+                        val nameLabel = localizedText("cash_import_account_name")
+                        val nameMessage = nameError?.let { localizedText(it) }
+                        OutlinedTextField(name, { name = it }, label = { Text(nameLabel) }, singleLine = true,
+                            isError = nameMessage != null,
+                            supportingText = { if (nameMessage != null) Text(nameMessage) },
+                            enabled = editEnabled, modifier = Modifier.fillMaxWidth().focusRequester(nameFocus)
+                                .webFormLabel(nameLabel, nameMessage).testTag("cash.import.account-form.name"))
                         ChoicePicker(localizedText("cash_import_account_type"), type,
                             listOf("cash", "loan", "lend").map { it to localizedText(when (it) { "cash" -> "copy_ca5bd21330"; "loan" -> "copy_099f8b5c68"; else -> "copy_4a2637c23f" }) }, { type = it },
-                            enabled = account == null && editEnabled, semanticId = "cash.import.account-form.type")
-                        OutlinedTextField(currencies, { currencies = it.uppercase() }, label = { Text(localizedText("cash_import_currencies")) },
-                            isError = (submitted || currencies.isNotEmpty()) && !currenciesValid,
-                            supportingText = { if ((submitted || currencies.isNotEmpty()) && !currenciesValid) Text(localizedText("cash_invalid_currency")) },
-                            singleLine = true, enabled = editEnabled, modifier = Modifier.fillMaxWidth().focusRequester(currenciesFocus).testTag("cash.import.account-form.currencies"))
-                        if (account != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                            Switch(active, { active = it }, enabled = editEnabled)
-                            Text(localizedText("cash_import_active"))
-                        }
+                            enabled = editEnabled, semanticId = "cash.import.account-form.type")
+                        val currencyLabel = localizedText("cash_import_currencies")
+                        val currencyMessage = if ((submitted || currencies.isNotEmpty()) && !currenciesValid)
+                            localizedText("cash_invalid_currency") else null
+                        OutlinedTextField(currencies, { currencies = it.uppercase() }, label = { Text(currencyLabel) },
+                            isError = currencyMessage != null,
+                            supportingText = { if (currencyMessage != null) Text(currencyMessage) },
+                            singleLine = true, enabled = editEnabled, modifier = Modifier.fillMaxWidth().focusRequester(currenciesFocus)
+                                .webFormLabel(currencyLabel, currencyMessage).testTag("cash.import.account-form.currencies"))
                     }
                 }
             }

@@ -22,11 +22,88 @@ fn of(record_type: &'static str) -> Classification {
     }
 }
 
+pub(crate) const WECHAT_WITHDRAWAL: &str = "零钱提现";
+
 pub fn neutral_credit_repayment(category: &str, direction: &str) -> bool {
     direction.trim() == "不计收支" && category.trim() == "信用借还"
 }
 
-/// 使用来源交易类型、交易分类或银行摘要判断类型。商品和自由备注不能证明发生了转账或退款。
+fn mybank_transfer(row: &ParsedRow) -> bool {
+    row.category == "其他"
+        && row.counterparty == "网商银行"
+        && row.status == "交易成功"
+        && row.amount != "0"
+        && row.note == "转出到网商银行"
+}
+
+pub(crate) fn income_direction(direction: &str) -> bool {
+    matches!(direction.trim(), "贷" | "收" | "收入" | "收款" | "转入")
+}
+
+fn outgoing_direction(direction: &str) -> bool {
+    matches!(direction.trim(), "借" | "支" | "支出" | "付款" | "转出")
+}
+
+fn wechat_personal(kind: &str) -> bool {
+    ["转账", "微信红包", "群收款", "二维码收款"]
+        .iter()
+        .any(|word| kind.contains(word))
+}
+
+fn wechat_charge(kind: &str) -> bool {
+    matches!(kind.trim(), "充值" | "零钱充值" | "充值缴费")
+}
+
+fn consumption(kind: &str) -> bool {
+    kind.contains("消费") || kind.contains("购物") || kind.contains("支出")
+}
+
+fn return_kind(kind: &str) -> bool {
+    ["退款", "退回", "退还"]
+        .iter()
+        .any(|word| kind.contains(word))
+}
+
+/// 原交易状态会随退款进度更新，独立回款在交易类型中另有标记。
+pub(crate) fn wechat_original_payment(kind: &str, direction: &str) -> bool {
+    outgoing_direction(direction)
+        && !return_kind(kind)
+        && !kind.contains("退货")
+        && (consumption(kind)
+            || wechat_charge(kind)
+            || wechat_personal(kind)
+            || kind.contains("红包"))
+}
+
+/// 历史负向退款和新原支出共用微信的退款状态证据。
+pub fn wechat_refunded_status(status: &str) -> bool {
+    if matches!(status, "已全额退款" | "对方已退还") {
+        return true;
+    }
+    // 微信状态可在金额前后带说明。这里仅识别金额起始，实际抵扣金额取现金组成项。
+    let spaces = |c: char| c.is_ascii_whitespace() || c == '\u{b}';
+    status.split("已退款").skip(1).any(|suffix| {
+        let after_bracket = suffix
+            .strip_prefix(['(', '（'])
+            .unwrap_or(suffix)
+            .trim_start_matches(spaces);
+        let amount = after_bracket
+            .strip_prefix('¥')
+            .unwrap_or(after_bracket)
+            .trim_start_matches(spaces);
+        amount.as_bytes().first().is_some_and(u8::is_ascii_digit)
+    })
+}
+
+/// 仅决定是否进入微信退回的原订单查找，不能替代原交易号和金额核对。
+pub fn wechat_returned_transfer(kind: &str, direction: &str, status: &str) -> bool {
+    let status = status.trim();
+    wechat_original_payment(kind, direction)
+        && (wechat_personal(kind) || kind.contains("红包"))
+        && (matches!(status, "已退回" | "已退还") || wechat_refunded_status(status))
+}
+
+/// 使用来源交易类型、交易分类或银行摘要判断类型。自由备注不能证明发生了转账或退款。
 fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Option<Classification> {
     if source == SourceType::Alipay && neutral_credit_repayment(&row.category, &row.direction) {
         return Some(of("repayment"));
@@ -37,23 +114,19 @@ fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Option<Class
         return Some(of("reversal"));
     }
     let personal = match source {
-        SourceType::Wechat => ["转账", "微信红包", "群收款", "二维码收款"]
-            .iter()
-            .any(|word| kind.contains(word)),
+        SourceType::Wechat => {
+            wechat_personal(&kind)
+                || (has("红包") && (return_kind(&kind) || return_kind(&row.status)))
+        }
         SourceType::Alipay => kind.contains("转账红包"),
         _ => false,
     };
-    let personal_return =
-        personal || (source == SourceType::Wechat && row.record_type.contains("红包"));
-    if personal_return
-        && ["退款", "退回", "退还"]
-            .iter()
-            .any(|word| kind.contains(word) || row.status.contains(word))
-    {
+    let original = source == SourceType::Wechat && wechat_original_payment(&kind, &row.direction);
+    if personal && (return_kind(&kind) || !original && return_kind(&row.status)) {
         return Some(of("transfer_reversal"));
     }
     let refunded = match source {
-        SourceType::Wechat => row.status.contains("退款"),
+        SourceType::Wechat => !original && row.status.contains("退款"),
         SourceType::Alipay => row.status == "退款成功",
         _ => false,
     };
@@ -64,13 +137,13 @@ fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Option<Class
     match source {
         SourceType::Wechat => {
             // 微信导出把类型写在「交易类型」列里，`收/支` 对中性行是 `/`，只能按类型定向。
-            if has("零钱提现") {
-                return Some(of("withdrawal_in"));
+            if row.record_type.trim() == WECHAT_WITHDRAWAL {
+                return Some(of("withdrawal_out"));
             }
             if has("零钱通取出") || has("零钱通转出") {
                 return Some(of("withdrawal_in"));
             }
-            if matches!(row.record_type.trim(), "充值" | "零钱充值" | "充值缴费") {
+            if wechat_charge(&row.record_type) {
                 return Some(of("consumption"));
             }
             if has("购买理财通") {
@@ -79,11 +152,8 @@ fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Option<Class
             if has("信用卡还款") {
                 return Some(of("repayment"));
             }
-            let income_side = row.direction.contains("收入")
-                || row.direction.contains("收款")
-                || row.direction.trim() == "转入";
             if personal {
-                return Some(of(if income_side {
+                return Some(of(if income_direction(&row.direction) {
                     "transfer_in"
                 } else {
                     "transfer_out"
@@ -125,6 +195,30 @@ fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Option<Class
             }
         }
         SourceType::CcbDebit | SourceType::IcbcCredit | SourceType::IcbcDebit => {
+            use SourceType::{CcbDebit, IcbcCredit, IcbcDebit};
+            match (source, row.record_type.trim(), negative) {
+                (CcbDebit, "无卡自助交易" | "充值" | "缴费", true)
+                | (IcbcDebit, "无卡支付" | "缴费", true) => return Some(of("consumption")),
+                (CcbDebit, "小额账户管理费" | "补扣小额账户管理费", true) => {
+                    return Some(of("fee"))
+                }
+                (CcbDebit, "ATM取款", true) | (IcbcDebit, "预约取现", true) => {
+                    return Some(of("withdrawal_out"))
+                }
+                (CcbDebit, "ATM存款", false) | (IcbcCredit, "转帐收入", false) => {
+                    return Some(of("transfer_in"))
+                }
+                (IcbcCredit, "转帐收入", true) => return None,
+                (IcbcDebit, "网转" | "ATM存款", _) => {
+                    return Some(of(if negative {
+                        "transfer_out"
+                    } else {
+                        "transfer_in"
+                    }))
+                }
+                (IcbcDebit, "撤销交易", _) => return Some(of("reversal")),
+                _ => {}
+            }
             if has("利息") || has("结息") {
                 return Some(of("interest"));
             }
@@ -172,11 +266,22 @@ fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Option<Class
         }
     }
 
-    if has("消费") || has("购物") || has("支出") {
+    if consumption(&kind) {
         return Some(of("consumption"));
     }
     if has("收入") || has("入金") || has("工资") {
         return Some(of("income"));
+    }
+    if source == SourceType::Alipay && row.direction == "不计收支" {
+        if row.amount == "0" && row.status == "芝麻免押下单成功" {
+            return Some(of("other"));
+        }
+        if mybank_transfer(row) {
+            return Some(Classification {
+                record_type: "transfer_out",
+                record_subtype: "internal_account_transfer",
+            });
+        }
     }
     // 支付平台单列收支，银行借贷和借记卡的推导方向不能替代业务摘要。
     if matches!(source, SourceType::Alipay | SourceType::Wechat) {
@@ -201,13 +306,15 @@ fn normalize_row(source: SourceType, row: &mut ParsedRow) -> Result<(), crate::R
     let direction = row.direction.trim();
     let negative = row.amount.starts_with('-');
     match direction {
-        "借" | "支" | "支出" | "付款" | "转出" => {
+        _ if outgoing_direction(direction) => {
             if !negative && row.amount != "0" {
                 row.amount.insert(0, '-');
             }
         }
-        "贷" | "收" | "收入" | "收款" | "转入" => {
-            if negative {
+        _ if income_direction(direction) => {
+            if negative
+                || (source == SourceType::Wechat && row.record_type.trim() == WECHAT_WITHDRAWAL)
+            {
                 return Err(RowIssue::DirectionConflict);
             }
         }
@@ -218,6 +325,7 @@ fn normalize_row(source: SourceType, row: &mut ParsedRow) -> Result<(), crate::R
         _ => return Err(RowIssue::Direction),
     }
     if source == SourceType::Alipay {
+        crate::funding::validate_alipay_amount(row)?;
         row.amount = crate::tabular::apply_account_transfer(
             std::mem::take(&mut row.amount),
             &row.category,
@@ -237,24 +345,35 @@ pub fn classify_document(source: SourceType, document: &mut crate::ParsedDocumen
             continue;
         }
         let negative = row.amount.starts_with('-');
-        let Some(classification) = classify(source, row, negative) else {
+        // 零金额没有负号，信用卡仍然有借贷方向。
+        let debit = source == SourceType::IcbcCredit && row.direction.trim() == "借";
+        let Some(classification) = classify(source, row, negative || debit) else {
             row.record_type.clear();
             row.record_subtype.clear();
             continue;
         };
         let outflow = match source {
-            SourceType::Alipay => neutral_credit_repayment(&row.category, &row.direction),
+            SourceType::Alipay => {
+                neutral_credit_repayment(&row.category, &row.direction)
+                    || (classification.record_type == "transfer_out"
+                        && classification.record_subtype == "internal_account_transfer")
+            }
             SourceType::Wechat if matches!(row.record_type.trim(), "充值" | "零钱充值") => {
-                !matches!(row.direction.trim(), "收入" | "收款" | "转入")
+                !income_direction(&row.direction)
             }
             SourceType::Wechat => matches!(
                 classification.record_type,
-                "withdrawal_in" | "transfer_out" | "repayment"
+                "withdrawal_out" | "withdrawal_in" | "transfer_out" | "repayment"
             ),
             _ => false,
         };
         if outflow && !negative && row.amount != "0" {
             row.amount.insert(0, '-');
+        }
+        if source == SourceType::Wechat && classification.record_type == "withdrawal_out" {
+            if let Some(tail) = crate::funding::withdrawal_tail(&row.payment_method) {
+                row.read_counterparty_account(&tail);
+            }
         }
         row.record_type = classification.record_type.to_string();
         row.record_subtype = classification.record_subtype.to_string();
@@ -285,6 +404,7 @@ mod tests {
             status: String::new(),
             card: None,
             payment_method: String::new(),
+            exact_second: false,
             balance: String::new(),
         }
     }
@@ -305,12 +425,61 @@ mod tests {
         };
         classify_document(SourceType::Wechat, &mut document);
         assert_eq!(document.rows[0].amount, "-1000");
-        assert_eq!(document.rows[0].record_type, "withdrawal_in");
+        assert_eq!(document.rows[0].record_type, "withdrawal_out");
         assert_eq!(document.rows[1].amount, "500");
         assert_eq!(document.rows[1].issue, Some(crate::RowIssue::Direction));
         assert!(document.rows[1].record_type.is_empty());
         assert_eq!(document.rows[2].record_type, "repayment");
         assert_eq!(document.rows[2].record_subtype, "credit_repayment");
+    }
+
+    #[test]
+    fn bank_summary_rules_are_channel_and_direction_specific() {
+        use SourceType::{CcbDebit, IcbcCredit, IcbcDebit};
+        for (source, summary, amount, expected) in [
+            (CcbDebit, "无卡自助交易", "-9", "consumption"),
+            (CcbDebit, "充值", "-9", "consumption"),
+            (CcbDebit, "缴费", "-9", "consumption"),
+            (CcbDebit, "补扣小额账户管理费", "-1", "fee"),
+            (CcbDebit, "小额账户管理费", "-1", "fee"),
+            (CcbDebit, "ATM取款", "-9", "withdrawal_out"),
+            (CcbDebit, "ATM存款", "9", "transfer_in"),
+            (IcbcDebit, "无卡支付", "-9", "consumption"),
+            (IcbcDebit, "缴费", "-9", "consumption"),
+            (IcbcDebit, "网转", "-9", "transfer_out"),
+            (IcbcDebit, "网转", "9", "transfer_in"),
+            (IcbcDebit, "转帐", "9", "transfer_in"),
+            (IcbcDebit, "ATM存款", "9", "transfer_in"),
+            (IcbcDebit, "预约取现", "-9", "withdrawal_out"),
+            (IcbcDebit, "撤销交易", "9", "reversal"),
+            (IcbcCredit, "转帐收入", "9", "transfer_in"),
+        ] {
+            let parsed = row(summary, "", amount);
+            let kind = classify(source, &parsed, amount.starts_with('-'))
+                .unwrap_or_else(|| panic!("{source:?} {summary}"));
+            assert_eq!(kind.record_type, expected, "{summary}");
+            assert_eq!(kind.record_subtype, of(expected).record_subtype);
+        }
+        for (source, summary, amount) in [
+            (CcbDebit, "代理收款", "-1"),
+            (CcbDebit, "充值", "1"),
+            (CcbDebit, "小额账户管理费", "1"),
+            (CcbDebit, "ATM取款", "1"),
+            (CcbDebit, "ATM存款", "-1"),
+            (CcbDebit, "无卡自助交易备注", "-1"),
+            (IcbcDebit, "无卡支付", "1"),
+            (IcbcDebit, "预约取现", "1"),
+            (IcbcDebit, "金融付款", "-1"),
+            (IcbcDebit, "充值", "-1"),
+            (IcbcCredit, "缴费", "-1"),
+            (IcbcCredit, "转帐收入", "-1"),
+        ] {
+            let parsed = row(summary, "无卡支付缴费转帐提现", amount);
+            assert!(
+                classify(source, &parsed, amount.starts_with('-')).is_none(),
+                "{summary}"
+            );
+        }
     }
 
     #[test]

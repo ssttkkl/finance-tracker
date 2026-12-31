@@ -27,6 +27,17 @@ class CashLedgerDisplayTest {
         assertTrue(isExactDecimalString("9".repeat(40)))
     }
 
+    @Test fun draftTagDoesNotClaimThatFieldsAreMissing() {
+        for (preview in listOf(false, true)) {
+            for (codes in listOf(emptyList(), listOf("incomplete_record"), listOf("allocation_amount_missing"))) {
+                val tag = cashAttentionTags("draft", "pending", codes, importPreview = preview).single()
+                assertEquals("cash_import_draft_tag", tag.labelId)
+            }
+            val tags = cashAttentionTags("draft", "pending", listOf("source_identity_ambiguous"), importPreview = preview)
+            assertEquals(listOf(CashLedgerRowStatusTag.DRAFT, CashLedgerRowStatusTag.SOURCE_IDENTITY), tags)
+        }
+    }
+
     @Test fun pendingRelationHasItsOwnLabelWithoutDraftStatus() {
         val tag = cashAttentionTags("posted", "pending", listOf("relation_pending")).single()
         assertEquals("cash_pair_suggestion", tag.labelId)

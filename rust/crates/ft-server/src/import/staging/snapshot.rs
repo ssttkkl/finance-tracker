@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u8 = 24;
+const VERSION: u8 = 27;
 
 pub(super) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -39,7 +39,12 @@ type StoredFile = (
     Document,
 );
 type StoredGroup = (SourceType, String, String, usize, bool, Option<String>);
-type StoredLine = (usize, usize, Option<String>, Vec<(usize, Option<String>)>);
+type StoredLine = (
+    usize,
+    usize,
+    Option<String>,
+    Vec<(Option<usize>, Option<String>)>,
+);
 type StoredEntry = (
     i64,
     Vec<StoredFile>,
@@ -107,11 +112,14 @@ pub(super) fn decode(key: &str, bytes: &[u8], max_rows: usize) -> FtResult<Entry
     let lines = lines
         .into_iter()
         .map(|(file, row, issue, parts)| {
-            if files
-                .get(file)
-                .and_then(|f| f.document.rows.get(row))
-                .is_none()
-                || parts.iter().any(|(i, _)| *i >= groups.len())
+            let doc = &files.get(file).ok_or_else(expired)?.document;
+            let partial = doc.source_type == Some(SourceType::Alipay)
+                && parts.iter().any(|(i, _)| i.is_some());
+            if row >= doc.rows.len()
+                || parts.iter().any(|(i, _)| match i {
+                    Some(pos) => groups.get(*pos).map(|g| g.source) != doc.source_type,
+                    None => !partial,
+                })
             {
                 return Err(expired());
             }
@@ -139,7 +147,8 @@ pub(super) fn decode(key: &str, bytes: &[u8], max_rows: usize) -> FtResult<Entry
                 || r.assigned
                     .parts
                     .iter()
-                    .any(|part| part.group >= groups.len())
+                    .map(|part| part.group)
+                    .ne(lines[r.index].parts.iter().map(|part| part.group))
         })
     {
         return Err(expired());

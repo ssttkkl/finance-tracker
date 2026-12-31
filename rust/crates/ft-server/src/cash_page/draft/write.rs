@@ -138,6 +138,19 @@ pub(super) async fn apply(
         standalone,standalone_flags,w,&p.entry_id,tid);
         }
     }
+    let mut relations = Vec::new();
+    if let Some(check) = p.transfer.as_ref() {
+        if check.remove {
+            crate::relation::retire_suggestion(tx, w, check.relation).await?;
+            relations.push((check.relation, "removed"));
+        } else {
+            one!(tx,"UPDATE cash_relation_candidates SET expected_row_revision=expected_row_revision+1
+                WHERE workspace_id=?1 AND relation_id=?2 AND candidate_transaction_id=?3 AND expected_row_revision=?4 AND validity='valid'",
+                "UPDATE cash_relation_candidates SET expected_row_revision=expected_row_revision+1
+                WHERE workspace_id=$1 AND relation_id=$2 AND candidate_transaction_id=$3 AND expected_row_revision=$4 AND validity='valid'",
+                w,check.relation,tid,command.expected_revision);
+        }
+    }
     let no_changes = p.duplicate && command.issue_resolutions.is_empty();
     let attention = outcomes
         .iter()
@@ -155,7 +168,7 @@ pub(super) async fn apply(
             pending,
             no_changes,
             attention,
-            relations: vec![],
+            relations,
         },
     )
     .await

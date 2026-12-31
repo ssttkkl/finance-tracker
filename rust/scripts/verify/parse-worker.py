@@ -67,6 +67,51 @@ settled = parse(statement(foreign, "synthetic-only"), "synthetic-only")["rows"]
 assert [(item[0]["amount"],item[0]["currency"]) for item in settled] == [("-10.01","USD"),("17.51","CNY")]
 assert json.loads(settled[0][1])["交易金额"] == "70.07"
 assert parse(statement(DEBIT))["rows"][0][0]["amount"] == "12345.67"
+for angle in (90, 270):
+    rotated = parse(statement(CREDIT, rotation=angle, x=420))
+    assert rotated == doc, (angle, rotated.get("code"))
+    rotated = parse(statement(DEBIT, rotation=angle, x=370))
+    assert rotated["source_type"] == "icbc_debit" and rotated["rows"][0][0]["amount"] == "12345.67"
+spaced = [*CREDIT[:2],
+          "2025-01-01\t10:00:01\t0000000000000101\t借\t人民币\t70.07\t人民币\t70.07\t-70.07\t消费\t小 店"]
+raw = parse(statement(spaced))["rows"][0]
+assert raw[0]["amount"] == "-70.07" and json.loads(raw[1])["交易场所"] == "小 店"
+# 单个数额只能靠列位置区分是入账金额还是余额。
+columns = [125, 380, 535, 630, 750, 875, 1000, 1125, 1250, 1420, 1600, 1730]
+table = [CREDIT[0], "入账日期\t交易卡号\t收支\t交易币种\t交易金额\t入账币种\t入账金额\t账户余额\t对方户名\t对方账号\t摘要\t交易场所"]
+prefix = "2025-01-0110:00:01\t0000000000000101\t借\t人民币\t70.07\t美元\t"
+for angle in (0, 90, 270):
+    sheet = table + [
+        prefix + "10.01\t\t\t\t消费\t小 店",
+        prefix + "\t999.00\t\t\t消费\t小店",
+        prefix + "10.01\t-9.99\t\t123456****2222\t转帐\t手机银行",
+        prefix + "10.01\t-9.99\t甲方\t1111****2222\t转帐\t手机银行",
+        prefix + "10.01\t-9.99\t\t\t冲正\t测试店",
+    ]
+    result = parse(statement(sheet, columns=columns, rotation=angle))["rows"]
+    assert all(r[2] == "0000000000000101" for r in result if not r[3])
+    assert result[0][0]["amount"] == "-10.01" and json.loads(result[0][1])["账户余额"] == ""
+    assert result[1][3] and not result[1][0]["amount"]
+    assert json.loads(result[2][1])["对方户名"] == "" and result[2][0]["counterparty_account"] == "123456****2222"
+    assert result[3][0]["counterparty"] == "甲方" and result[3][0]["counterparty_account"] == "1111****2222"
+    assert result[4][0]["record_type"] == "reversal"
+ambiguous = parse(statement([*CREDIT[:2],prefix+"\t999.00\t\t\t消费\t小店"]))["rows"]
+assert ambiguous[0][3] and not ambiguous[0][0]["amount"]
+def debit_header(text):
+    return [DEBIT[0], text, *DEBIT[1:]]
+contradiction = parse(pages(debit_header("卡号：622202******1111"), debit_header("户名：甲\t卡号：622202******2222")))
+assert contradiction["owner"] is None
+assert parse(statement(debit_header("卡号：\t622202******1111")))["owner"] == "622202******1111"
+assert parse(pages(debit_header("卡号：622202000000\t1111"), debit_header("卡号：622202000000\t2222")))["owner"] is None
+assert parse(statement(debit_header("卡号：6222\t0200\t0000\t1111")))["owner"] == "6222020000001111"
+debit_columns = [120,395,560,645,728,808,903,1010,1150,1310,1490,1700,1870]
+lead = "2025-02-0111:00:01\t0000000000000000201\t活期\t00000\t人民币\t钞\t银联入账\t0001\t+12,345.67\t13,345.67\t"
+debit_sheet = [DEBIT[0], "卡号：6222020000001111",
+               "交易日期\t账号\t储种\t序号\t币种\t钞汇\t摘要\t地区\t收入/支出金额\t余额\t对方户名\t对方账号\t渠道",
+               lead + "测试店1\t1234****2222\t手机银行", lead + "商户1111****2222\t\t手机银行"]
+first, second = parse(statement(debit_sheet, columns=debit_columns, rotation=90))["rows"]
+assert first[0]["counterparty"] == "测试店1" and first[0]["counterparty_account"] == "1234****2222"
+assert second[0]["counterparty"] == "商户1111****2222" and not second[0]["counterparty_account"]
 assert parse(b"%PDF-1.4 stub")["code"] == "import_pdf_unreadable"
 assert parse(b"bad", kind="xls")["code"] == "import_parse_failed"
 limit = invoke("pdf", statement(CREDIT + CREDIT[-1:]), limit=1)
@@ -197,6 +242,16 @@ with tempfile.TemporaryDirectory() as directory:
             link.symlink_to(library)
             prepared = cli("import","prepare",str(bill))
             assert len(prepared["sources"]) == 1 and prepared["sources"][0]["count"] == 1
+            # 同一无编号交易的旧导出没有对方栏。补全对方后不能再正式入账一次。
+            account = str(cli("account", "create", "--name", "合成信用卡", "--currency", "USD")["id"])
+            path = root / "statement.pdf"
+            path.write_bytes(statement([*CREDIT[:2], prefix.replace("\t", "") + "10.01-9.99转帐手机银行"]))
+            saved = cli("import", "run", str(path), "--account-id", account)["confirm"]
+            assert saved["inserted"] == 1 and saved["drafts"] == 0
+            path.write_bytes(statement([*table, sheet[5]], columns=columns, rotation=90))
+            pending = cli("import", "preview", str(path), "--account-id", account)["items"]
+            assert len(pending) == 1 and pending[0]["state"] == "draft"
+            assert pending[0]["issue"] == "source_identity_ambiguous"
         finally:
             process.terminate()
             process.wait(timeout=10)

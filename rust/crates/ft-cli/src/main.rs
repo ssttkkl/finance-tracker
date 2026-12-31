@@ -198,7 +198,7 @@ struct ImportInput {
     /// 只有一个来源时指定入账账户
     #[arg(long, conflicts_with = "mappings")]
     account_id: Option<i64>,
-    /// 指定来源引用和账户 ID，可重复传入
+    /// 指定来源引用和账户 ID，可重复传入。没有选择或可靠建议的流水保存为草稿
     #[arg(long = "map", value_name = "s1=12", value_parser = parse_account_mapping)]
     mappings: Vec<(String, i64)>,
 }
@@ -258,12 +258,12 @@ enum ImportCommand {
         /// 返回已生成的预览，改选账户后重新预览
         #[arg(long, conflicts_with_all = ["path", "preparation_id"], value_parser = parse_import_id)]
         batch_id: Option<String>,
-        /// 接受、延后或忽略当前预览中的关联建议，可重复指定
+        /// 接受、延后或忽略独立建议，可重复指定。跳过只供整组核对的 review_together=true 项
         #[arg(long = "decide", requires = "batch_id", conflicts_with_all = ["account_id", "mappings"],
               value_name = "ID=accept|defer|ignore", value_parser = parse_relation_choice)]
         relation_choices: Vec<ft_contracts::ImportRelationChoice>,
     },
-    /// 生成预览并直接入账
+    /// 生成预览并直接入账，未映射的流水保存为草稿
     Run {
         #[command(flatten)]
         input: ImportInput,

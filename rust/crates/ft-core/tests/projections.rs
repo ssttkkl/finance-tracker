@@ -29,6 +29,7 @@ fn fact(v: &Value) -> ft_core::FtResult<Fact> {
         amount: v["amount"].as_str().map(Amount::from_fact).transpose()?,
         currency: v["currency"].as_str().map(String::from),
         source: text(v, "source_type").into(),
+        imported: v["record_origin"] == "import",
         source_key: vec![
             text(v, "source_type").into(),
             "provider-v1".into(),
@@ -371,6 +372,106 @@ fn mirror(id: i128, from: i64, to: i64) -> Edge {
     }
 }
 
+fn repayment(id: i64, parent: i64, account: i64, amount: &str) -> Part {
+    Part {
+        record_type: "repayment".into(),
+        subtype: "credit_repayment".into(),
+        ..debit(id, parent, account, amount)
+    }
+}
+
+#[test]
+fn repayment_mirror_requires_one_complete_matching_debit() {
+    use ft_core::cash::projection::Kind::*;
+    let paid = repayment(11, 1, 1, "-30");
+    let charge = debit(21, 2, 1, "-30.00");
+    for (a, b) in [(&paid, &charge), (&charge, &paid)] {
+        let edge = graph::propose(PaymentMirror, a, b).unwrap();
+        assert_eq!((edge.from, edge.to), (a.id, b.id));
+        assert_eq!(edge.roles, ("expense".into(), "expense".into()));
+    }
+    for other in [
+        debit(21, 2, 1, "-30.000000000000000001"),
+        debit(21, 2, 2, "-30"),
+        Part {
+            currency: "USD".into(),
+            ..debit(21, 2, 1, "-30")
+        },
+        Part {
+            record_type: "refund".into(),
+            ..debit(21, 2, 1, "-30")
+        },
+        repayment(21, 2, 1, "-30"),
+        debit(21, 2, 1, "30"),
+    ] {
+        assert!(graph::propose(PaymentMirror, &paid, &other).is_err());
+        assert!(graph::propose(PaymentMirror, &other, &paid).is_err());
+    }
+    let returned = Part {
+        record_type: "refund".into(),
+        ..debit(31, 3, 1, "30")
+    };
+    assert!(graph::propose(RefundOffset, &paid, &returned).is_err());
+    assert!(graph::propose(PaymentMirror, &repayment(11, 1, 1, "30"), &charge).is_err());
+}
+
+#[test]
+fn repayment_mirrors_keep_the_whole_payment_and_reserve_each_charge_once() {
+    let mut facts = [
+        sample(1, "alipay", "-100"),
+        sample(2, "bank", "-30"),
+        sample(3, "bank", "-70"),
+        sample(4, "bank", "-30"),
+    ];
+    for (f, account) in facts.iter_mut().zip([None, Some(1), Some(2), Some(1)]) {
+        f.imported = true;
+        f.account = account;
+    }
+    facts[0].aggregate = true;
+    let parts = [
+        repayment(11, 1, 1, "-30"),
+        repayment(12, 1, 2, "-70"),
+        debit(21, 2, 1, "-30"),
+        debit(31, 3, 2, "-70"),
+        debit(41, 4, 1, "-30"),
+    ];
+    let first = mirror(1, 11, 21);
+    let second = Edge {
+        primary: 3,
+        secondary: 1,
+        ..mirror(2, 31, 12)
+    };
+    for edges in [vec![first.clone()], vec![second, first.clone()]] {
+        let rows = graph::derive(&facts, &parts, &edges, &[]).unwrap();
+        let merged = rows.iter().find(|p| p.members.contains(&1)).unwrap();
+        assert_eq!(merged.members.len(), edges.len() + 1);
+        assert_eq!(merged.amount.as_ref().unwrap().to_string(), "-100");
+        assert_eq!(merged.economic, Some("expense"));
+    }
+    for extra in [
+        Edge {
+            secondary: 4,
+            ..mirror(3, 11, 41)
+        },
+        Edge {
+            primary: 2,
+            secondary: 4,
+            ..mirror(3, 21, 41)
+        },
+    ] {
+        for edges in [[extra.clone(), first.clone()], [first.clone(), extra]] {
+            assert!(graph::derive(&facts, &parts, &edges, &[]).is_err());
+        }
+    }
+    assert!(graph::derive(&facts, &parts, std::slice::from_ref(&first), &[21]).is_err());
+    facts[1].imported = false;
+    assert!(graph::derive(&facts, &parts, std::slice::from_ref(&first), &[]).is_err());
+    facts[1].imported = true;
+    facts[1].aggregate = true;
+    facts[1].account = None;
+    assert!(graph::derive(&facts, &parts, &[first], &[]).is_err());
+}
+
 #[test]
 fn display_source_cannot_drop_the_unmirrored_part() {
     let mut facts = [sample(1, "bank", "-30"), sample(2, "other", "-100")];
@@ -490,4 +591,90 @@ fn refund_uses_the_complete_payment_and_cannot_cross_economic_roots() {
             .code,
         "relation_endpoint_occupied"
     );
+}
+
+#[test]
+fn return_roles_accept_ordinary_outgoing_transfers_and_legacy_returns_only() {
+    use ft_core::cash::{
+        graph::{propose, Part},
+        projection::Kind::RefundOffset,
+    };
+    let side = |id, kind: &str, subtype: &str, amount: &str| Part {
+        id,
+        parent: id,
+        account: 1,
+        currency: "CNY".into(),
+        amount: Amount::from_fact(amount).unwrap(),
+        record_type: kind.into(),
+        subtype: subtype.into(),
+    };
+    let back = side(2, "transfer_reversal", "not_applicable", "8");
+    for (kind, subtype, ok) in [
+        ("transfer_out", "ordinary_transfer", true),
+        ("transfer_reversal", "not_applicable", true),
+        ("transfer_out", "cross_border_remittance", false),
+        ("transfer_out", "internal_account_transfer", false),
+        ("consumption", "not_applicable", false),
+        ("withdrawal_out", "withdraw_to_bank", false),
+    ] {
+        let sent = side(1, kind, subtype, "-8");
+        for edge in [
+            propose(RefundOffset, &sent, &back),
+            propose(RefundOffset, &back, &sent),
+        ] {
+            assert_eq!(edge.is_ok(), ok, "{kind} {subtype}");
+            if let Ok(edge) = edge {
+                assert_eq!(edge.roles, ("p2p_out".into(), "p2p_in".into()));
+                assert_eq!((edge.primary, edge.secondary), (1, 2));
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_internal_transfers_keep_their_balance_amount_without_external_income() {
+    for (kind, amount) in [("transfer_in", "8"), ("transfer_out", "-8")] {
+        let mut f = sample(1, "alipay", amount);
+        f.record_type = kind.into();
+        f.subtype = "internal_account_transfer".into();
+        let row = build(std::slice::from_ref(&f), &[]).unwrap().remove(0);
+        assert!(row.visible);
+        assert_eq!(row.amount, f.amount);
+        assert_eq!(row.economic, Some("internal_transfer"));
+        assert!(row.relations.is_empty());
+        f.subtype = "ordinary_transfer".into();
+        let ordinary = build(&[f], &[]).unwrap().remove(0);
+        assert_eq!(
+            ordinary.economic,
+            Some(if kind == "transfer_in" {
+                "income"
+            } else {
+                "expense"
+            })
+        );
+    }
+}
+
+#[test]
+fn zero_business_is_visible_only_with_an_import_origin_and_source_evidence() {
+    for (origin, with_key, visible) in [
+        ("import", true, true),
+        ("import", false, false),
+        ("manual", true, false),
+        ("manual_transfer", true, false),
+    ] {
+        let mut f=fact(&json!({"id":1,"source_type":"alipay","record_id":"ref-1","amount":"0",
+            "currency":"CNY","record_origin":origin,"record_type":"other","record_subtype":"not_applicable",
+            "occurred_at":"2026-07-08T08:00:00+08:00"})).unwrap();
+        if !with_key {
+            f.source_key.clear();
+        }
+        let row = build(&[f], &[]).unwrap().remove(0);
+        assert_eq!(row.visible, visible, "{origin} {with_key}");
+        assert_eq!(row.label, (!visible).then_some("balance_adjustment"));
+        assert_eq!(row.hidden, (!visible).then_some("balance_adjustment"));
+        if visible {
+            assert_eq!(row.economic, None);
+        }
+    }
 }

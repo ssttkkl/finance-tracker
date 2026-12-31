@@ -266,3 +266,392 @@ fn columns_keep_their_positions_when_the_header_is_indented() {
     assert_eq!(doc.rows[1].provider_id, "P2");
     assert_eq!(doc.rows[2].skip_reason(), Some("row_invalid"));
 }
+
+#[test]
+fn wechat_withdrawal_uses_wallet_and_keeps_the_destination_in_the_original() {
+    let lines = [
+        "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号",
+        "2026-02-01 10:00:00,零钱提现,银行,提现,/,8,建设银行储蓄卡(1234),提现已到账,W1,M1",
+        "2026-02-01 10:00:01,零钱提现,银行,提现,支出,7,工商银行(5678),提现成功,W2,M2",
+        "2026-02-01 10:00:02,商户消费,商户,零钱提现,支出,6,零钱,支付成功,W3,M3",
+        "2026-02-01 10:00:03,零钱提现,银行,提现,收入,5,工商银行(5678),提现成功,W4,M4",
+    ];
+    for doc in [
+        csv_source::parse(&lines.join("\n")).unwrap(),
+        xlsx_source::parse_xlsx(&sheet(&lines)).unwrap(),
+    ] {
+        assert_eq!(doc.rows.len(), 4);
+        for (r, amount, bank, tail) in [
+            (&doc.rows[0], "-8", "建设银行储蓄卡(1234)", "1234"),
+            (&doc.rows[1], "-7", "工商银行(5678)", "5678"),
+        ] {
+            assert_eq!(r.counterparty_account, tail);
+            assert_eq!(r.counterparty_account_attrs, ["tail"]);
+            assert_eq!(r.amount, amount);
+            assert_eq!(r.record_type, "withdrawal_out");
+            assert_eq!(r.record_subtype, "withdraw_to_bank");
+            assert!(r.original.json().unwrap().contains(bank));
+            let value =
+                ft_import::effects::initial(ft_import::SourceType::Wechat, r, None).unwrap();
+            let info: serde_json::Value = serde_json::from_str(value.get()).unwrap();
+            assert_eq!(info["payment_method"], "零钱");
+        }
+        assert_eq!(doc.rows[2].record_type, "consumption");
+        assert!(doc.rows[2..]
+            .iter()
+            .all(|row| row.counterparty_account.is_empty()));
+        assert_eq!(
+            doc.rows[3].issue,
+            Some(ft_import::RowIssue::DirectionConflict)
+        );
+        let scan = ft_import::funding::scan(&[doc]).unwrap();
+        assert_eq!(scan.groups.len(), 1);
+        assert_eq!(scan.groups[0].name, "微信零钱");
+        assert_eq!(scan.groups[0].count, 3);
+    }
+}
+
+#[test]
+fn withdrawal_tail_requires_a_single_bank_and_four_unbroken_digits() {
+    let header = "交易时间,交易类型,交易对方,商品,收/支,金额(元),交易单号,收/付款方式";
+    for (method, expected) in [
+        ("云闪付-中国工商银行 储蓄卡（尾号 0012）", "0012"),
+        ("建行借记卡尾号 0112", "0112"),
+        ("招商银行1234", "1234"),
+        ("工行(12 34)", ""),
+        ("工行(123)", ""),
+        ("工行(1234", ""),
+        ("工行(1234)和建行(5678)", ""),
+        ("工商银行或建设银行(1234)", ""),
+        ("建行信用卡和工行储蓄卡(1234)", ""),
+        ("建设银行储蓄卡和工商银行(1234)", ""),
+        ("工行和建行(1234)", ""),
+        ("云闪付-云闪付-中行(1234)", ""),
+        ("银行卡(1234)", ""),
+        ("余额(1234)", ""),
+        ("其他账户尾号1234", ""),
+        ("工商银行(123456)", ""),
+        ("工商银行****1234", ""),
+        ("中国银行积分卡(1234)", ""),
+        ("/", ""),
+        ("", ""),
+    ] {
+        let row =
+            format!("2026-02-01 10:00:00,零钱提现,建行(3333),工行(4567),支出,6,WX-OUT,{method}");
+        let doc = csv_source::parse(&format!("{header}\n{row}")).unwrap();
+        let r = &doc.rows[0];
+        assert_eq!(r.counterparty_account, expected, "{method}");
+        assert_eq!(
+            r.counterparty_account_attrs.len(),
+            usize::from(!expected.is_empty())
+        );
+        assert_eq!(r.record_type, "withdrawal_out");
+        assert_eq!(
+            ft_import::funding::scan(&[doc]).unwrap().groups[0].name,
+            "微信零钱"
+        );
+    }
+}
+
+#[test]
+fn absent_destination_cell_is_distinct_from_explicit_blank() {
+    let raw = "交易时间,交易类型,收/支,金额(元),交易单号,支付方式\n2026-02-01 10:00:01,零钱提现,支出,7,WX1\n2026-02-01 10:00:02,零钱提现,支出,7,WX2,\n";
+    let doc = csv_source::parse(raw).unwrap();
+    assert!(!doc.rows[0].original.json().unwrap().contains("支付方式"));
+    assert!(doc.rows[1]
+        .original
+        .json()
+        .unwrap()
+        .contains(r#""支付方式":"""#));
+    let scan = ft_import::funding::scan(&[doc]).unwrap();
+    assert_eq!(scan.groups.len(), 1);
+    assert_eq!(scan.groups[0].count, 2);
+}
+
+#[test]
+fn sparse_worksheet_distinguishes_missing_destination_from_a_blank_value() {
+    let lines = [
+        "交易时间,交易类型,收/支,金额(元),支付方式,交易单号",
+        "2026-02-01 10:00:01,零钱提现,支出,7,,WX1",
+        "2026-02-01 10:00:02,零钱提现,支出,7, ,WX2",
+    ];
+    let doc = xlsx_source::parse_xlsx(&sheet(&lines)).unwrap();
+    assert!(!doc.rows[0].original.json().unwrap().contains("支付方式"));
+    assert!(doc.rows[1]
+        .original
+        .json()
+        .unwrap()
+        .contains(r#""支付方式":" ""#));
+    assert_eq!(doc.rows[0].provider_id, "WX1");
+}
+
+#[test]
+fn credit_card_place_keeps_its_numeric_prefix_in_the_cli() {
+    let text = "中国工商银行交易卡号交易场所\
+        2025-01-0110:00:010000000000000101借人民币70.07美元10.01-10.01消费3/12测试商户";
+    let doc = ft_import::pdf_source::parse_pages(std::iter::once(Ok(text.into()))).unwrap();
+    let row = &doc.rows[0];
+    assert_eq!(row.counterparty, "3/12测试商户");
+    assert_eq!(
+        ft_import::tabular::cli_counterparty("icbc_credit", &row.counterparty, &row.original)
+            .unwrap(),
+        row.counterparty
+    );
+}
+
+#[test]
+fn bank_names_with_digits_and_slashes_are_not_account_fields() {
+    let check = |column: &str, value: &str, expected: &str| {
+        let csv = format!("入账日期,交易卡号,收支,入账币种,入账金额,账户余额,摘要,交易流水号,{column}\n2026-02-01 10:00:01,6222020012345678,借,人民币,7,800,消费,B1,{value}");
+        let doc = csv_source::parse(&csv).unwrap();
+        let row = &doc.rows[0];
+        assert_eq!(
+            ft_import::tabular::cli_counterparty("icbc_credit", &row.counterparty, &row.original)
+                .unwrap(),
+            expected
+        );
+    };
+    for name in [
+        "第1门店/东店",
+        "第1门店/2",
+        "茶社/门店42",
+        "XX/东店",
+        "X1/东店",
+        "X1",
+    ] {
+        check("对方户名", name, name);
+    }
+    for value in [
+        "1234567890123456/门店",
+        "62****1290/门店",
+        "62 23 0012/门店",
+        "'1234567890123456/门店",
+        "1234567890123456／门店",
+        "６２２２０３００１２３４５６７８／门店",
+        "62XXXXXX3377/门店",
+        "xxxx0001/门店",
+    ] {
+        check("对方账号与户名", value, "门店");
+    }
+}
+
+#[test]
+fn missing_primary_account_uses_only_the_alias_present_in_the_row() {
+    for (header, prefix, fallback) in [
+        ("交易时间,交易类型,收/支,金额(元),交易单号,收/付款方式,支付方式",
+         "2026-02-01 10:00:01,零钱提现,支出,7,WX1", "建行(0123)"),
+        ("入账日期,交易卡号,收支,入账币种,入账金额,账户余额,摘要,交易流水号,对方账号与户名,对方账号",
+         "2026-02-01 10:00:01,6222020012345678,借,人民币,7,800,消费,B1", "0123/收款人"),
+    ] {
+        let missing = format!("{prefix},{fallback}");
+        let blank = format!("{missing}, ");
+        let lines = [header, &missing, &blank];
+        for document in [csv_source::parse(&lines.join("\n")).unwrap(), xlsx_source::parse_xlsx(&sheet(&lines)).unwrap()] {
+            assert_eq!(document.rows[0].counterparty_account, "0123");
+            assert!(document.rows[1].counterparty_account.is_empty());
+        }
+    }
+}
+
+#[test]
+fn only_classified_withdrawals_supply_card_evidence() {
+    let doc = csv_source::parse("交易时间,交易类型,收/支,金额(元),支付方式,当前状态,交易单号\n2026-02-01 10:00:01,零钱提现,支出,7,工行(1234),已退款,WX1").unwrap();
+    assert_eq!(doc.rows[0].record_type, "refund");
+    assert!(doc.rows[0].counterparty_account.is_empty());
+}
+
+#[test]
+fn similar_column_names_cannot_supply_business_evidence() {
+    let lines = [
+        "交易时间,交易类型备注,交易 类型,商品,收/支,退款金额,金额(元),支付方式,当前状态,交易单号",
+        "2026-02-01 10:00:00,零钱提现,商户消费,商品,支出,6,8,建设银行储蓄卡(1234),支付成功,W1",
+        "2026-02-01 10:00:01,商户消费,零钱提现,提现,/,2,7,建设银行储蓄卡(1234),提现成功,W2",
+    ];
+    for doc in [
+        csv_source::parse(&lines.join("\n")).unwrap(),
+        xlsx_source::parse_xlsx(&sheet(&lines)).unwrap(),
+    ] {
+        let rows = &doc.rows;
+        assert_eq!(rows[0].record_type, "consumption");
+        assert_eq!(rows[0].amount, "-8");
+        assert_eq!(rows[1].record_type, "withdrawal_out");
+        assert_eq!(rows[1].amount, "-7");
+        let metadata =
+            ft_import::effects::initial(ft_import::SourceType::Wechat, &rows[1], None).unwrap();
+        let info: serde_json::Value = serde_json::from_str(metadata.get()).unwrap();
+        assert_eq!(info["payment_method"], "零钱");
+        assert_eq!(ft_import::funding::scan(&[doc]).unwrap().groups.len(), 2);
+    }
+}
+
+#[test]
+fn missing_and_ambiguous_columns_do_not_pick_a_guessed_amount() {
+    for header in ["退款金额", "金额(元),金 额(元)", "金额,金额（元）"] {
+        let csv = format!(
+            "交易时间,交易类型,收/支,交易单号,{header}\n2026-02-01 10:00:00,商户消费,支出,W1,9"
+        );
+        assert!(csv_source::parse(&csv).is_err(), "{header}");
+    }
+}
+
+#[test]
+fn bank_summary_ignores_account_type_and_free_text() {
+    let lines = [
+        "序号,账户类型,摘要,币别,交易日期,交易金额,账户余额,对方账号与户名,分类,商品,备注",
+        "1,充值,代理收款,人民币,20260101,-8,20,123/茶馆,消费,缴费,网转",
+    ];
+    for doc in [
+        csv_source::parse(&lines.join("\n")).unwrap(),
+        xlsx_source::parse_xlsx(&sheet(&lines)).unwrap(),
+    ] {
+        assert_eq!(doc.rows[0].record_type, "");
+        assert_eq!(doc.rows[0].note, "缴费");
+    }
+}
+
+#[test]
+fn payment_method_alias_keeps_the_account_and_the_explanation() {
+    for name in [
+        "支付方式",
+        "收/付款方式",
+        "收/付款方式(支付渠道)",
+        "收/付款方式（支付渠道）",
+    ] {
+        let doc = csv_source::parse(&format!(
+            "交易时间,交易分类,商品说明,收/支,金额,{name},交易状态,交易订单号\n2026-02-01 10:00:00,餐饮,茶,支出,8,建设银行储蓄卡(1234),交易成功,A1"
+        )).unwrap();
+        let row = &doc.rows[0];
+        assert_eq!(row.payment_method, "建设银行储蓄卡(1234)", "{name}");
+        let metadata =
+            ft_import::effects::initial(ft_import::SourceType::Alipay, row, None).unwrap();
+        let info: serde_json::Value = serde_json::from_str(metadata.get()).unwrap();
+        assert_eq!(info["payment_method"], row.payment_method);
+        let accounts = ft_import::funding::scan(&[doc]).unwrap();
+        assert_eq!(accounts.groups[0].name, "建设银行储蓄卡(1234)");
+    }
+}
+
+#[test]
+fn bank_classification_does_not_change_legacy_identity_when_product_is_present() {
+    let doc = csv_source::parse(
+        "卡号：0000000000000101\n序号,摘要,币别,交易日期,交易金额,账户余额,对方账号与户名,商品\n1,消费,人民币,20260101,-8,20,123/茶馆,咖啡"
+    ).unwrap();
+    let current = &doc.rows[0];
+    let mut previous = current.clone();
+    previous.note = "咖啡".to_owned();
+    let key = |r| ft_import::identity::derive("ccb_debit:test-scope", r);
+    assert_eq!(key(current), key(&previous));
+    assert_eq!(current.record_type, "consumption");
+}
+
+#[test]
+fn wechat_refund_status_does_not_turn_the_original_expense_into_a_return() {
+    let lines = [
+        "交易时间,交易类型,商品,收/支,金额(元),支付方式,当前状态,交易单号",
+        "2026-02-01 10:00:00,商户消费,茶,支出,28,零钱,已全额退款,E1",
+        "2026-02-01 10:00:01,商户消费,茶,支出,28,零钱,已退款(¥8.00),E2",
+        "2026-02-01 10:00:02,商户-退款,茶,收入,8,零钱,已退款(¥8.00),R2",
+        "2026-02-01 10:00:03,微信红包（单发）,红包,支出,5,零钱,已全额退款,E3",
+        "2026-02-01 10:00:04,微信红包-退款,退回,收入,5,零钱,已全额退款,R3",
+        "2026-02-01 10:00:05,转账,朋友,支出,6,零钱,对方已退还,E4",
+        "2026-02-01 10:00:06,转账退回,退回,收入,6,零钱,已退回,R4",
+        "2026-02-01 10:00:07,退款,退货,支出,7,零钱,退款处理中,X5",
+        "2026-02-01 10:00:08,商户消费,茶,支出,0,零钱,已全额退款,E6",
+    ];
+    for doc in [
+        csv_source::parse(&lines.join("\n")).unwrap(),
+        xlsx_source::parse_xlsx(&sheet(&lines)).unwrap(),
+    ] {
+        let expected = [
+            ("consumption", "-28"),
+            ("consumption", "-28"),
+            ("refund", "8"),
+            ("transfer_out", "-5"),
+            ("transfer_reversal", "5"),
+            ("transfer_out", "-6"),
+            ("transfer_reversal", "6"),
+            ("refund", "-7"),
+            ("consumption", "0"),
+        ];
+        assert_eq!(doc.rows.len(), expected.len());
+        for (r, (kind, amount)) in doc.rows.iter().zip(expected) {
+            assert_eq!(
+                (r.record_type.as_str(), r.amount.as_str()),
+                (kind, amount),
+                "{}",
+                r.provider_id
+            );
+            let metadata =
+                ft_import::effects::initial(ft_import::SourceType::Wechat, r, None).unwrap();
+            let info: serde_json::Value = serde_json::from_str(metadata.get()).unwrap();
+            assert_eq!(info["platform_status"], r.status);
+            if matches!(kind, "consumption" | "transfer_out") {
+                assert!(info.get("_refund_signal").is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn wechat_short_income_markers_and_other_refunded_purchases_keep_their_direction() {
+    for (kind, direction, status, expected, amount) in [
+        ("红包", "收", "已收款", "income", "8"),
+        ("微信红包", "收", "已收款", "transfer_in", "8"),
+        ("转账", "贷", "已收款", "transfer_in", "8"),
+        ("微信红包", "转入", "已收款", "transfer_in", "8"),
+        ("购物", "支出", "已全额退款", "consumption", "-8"),
+        ("充值缴费", "支出", "已退款(¥8.00)", "consumption", "-8"),
+        ("充值", "支出", "已退款(¥8.00)", "consumption", "-8"),
+        ("零钱充值", "支出", "已全额退款", "consumption", "-8"),
+        (
+            "QQ红包-退款",
+            "收入",
+            "已退款(¥8.00)",
+            "transfer_reversal",
+            "8",
+        ),
+        ("QQ红包", "支出", "已全额退款", "transfer_out", "-8"),
+    ] {
+        let doc=csv_source::parse(&format!(
+            "交易时间,交易类型,商品,收/支,金额(元),支付方式,当前状态,交易单号\n2026-02-01 10:00:00,{kind},礼物,{direction},8,零钱,{status},E1"
+        )).unwrap();
+        let r = &doc.rows[0];
+        assert_eq!(
+            (r.record_type.as_str(), r.amount.as_str()),
+            (expected, amount),
+            "{kind} {direction}"
+        );
+        let metadata = ft_import::effects::initial(ft_import::SourceType::Wechat, r, None).unwrap();
+        let info: serde_json::Value = serde_json::from_str(metadata.get()).unwrap();
+        assert_eq!(
+            info.get("_refund_signal").is_some(),
+            expected == "transfer_reversal"
+        );
+    }
+}
+
+#[test]
+fn wechat_transfer_status_needs_positive_return_evidence() {
+    use ft_import::record_type::wechat_returned_transfer;
+    for (status, expected) in [
+        ("已退回", true),
+        ("对方已退还", true),
+        ("已全额退款", true),
+        ("已退款¥18", true),
+        ("已完成，已退款（¥18.00）至零钱", true),
+        ("已退款(失败)", false),
+        ("已退款()", false),
+        ("已退款", false),
+        ("退款处理中", false),
+        ("已支付", false),
+    ] {
+        assert_eq!(
+            wechat_returned_transfer("转账", "支出", status),
+            expected,
+            "{status}"
+        );
+        assert!(!wechat_returned_transfer("转账", "收入", status));
+        assert!(!wechat_returned_transfer("商户消费", "支出", status));
+        assert!(!wechat_returned_transfer("转账退回", "支出", status));
+    }
+}

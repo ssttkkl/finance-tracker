@@ -8,12 +8,32 @@ pub(super) struct Order {
     pub(super) scope: Option<String>,
     pub(super) transaction: Option<String>,
     pub(super) merchant: Option<String>,
+    pub(super) merchant_alias: Option<String>,
+    pub(super) timed: bool,
     pub(super) method: Option<String>,
     pub(super) owner: Option<String>,
     pub(super) conflicting: bool,
+    pub(super) returned_transfer: bool,
 }
 
 impl Order {
+    pub(super) fn check_merchant_alias(&mut self, source: &str, raw: &str) {
+        use ft_import::effects::{self, Fields};
+        let Ok(fields) = serde_json::from_str::<Fields>(raw) else {
+            // 原文缺失时只停用同卡证明，不影响已保存的原订单退款依据。
+            self.method = None;
+            return;
+        };
+        let evidence = effects::payment_references(source, &fields);
+        if evidence.get("payment_id_conflict") == Some(&Value::Bool(true)) {
+            self.method = None;
+        }
+        self.merchant_alias = evidence
+            .get("payment_merchant_alias")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+    }
+
     pub(super) fn read(meta: &Value) -> Self {
         let number = |name: &str| {
             meta[name]
@@ -25,8 +45,15 @@ impl Order {
             scope: number("platform_scope"),
             transaction: number("txn_id"),
             merchant: number("merchant_order_id"),
-            method: number("payment_method"),
+            merchant_alias: number("payment_merchant_alias"),
+            timed: meta["payment_time_to_second"] == true,
+            method: number("payment_card").or_else(|| number("payment_method")),
             owner: number("_source_account_identifier"),
+            returned_transfer: ft_import::record_type::wechat_returned_transfer(
+                meta["txn_type"].as_str().unwrap_or_default(),
+                meta["_wechat_direction"].as_str().unwrap_or_default(),
+                meta["platform_status"].as_str().unwrap_or_default(),
+            ),
             conflicting: meta["payment_id_conflict"].as_bool().unwrap_or(false),
         }
     }
@@ -67,7 +94,7 @@ pub(super) fn references(side: &Side) -> Vec<Reference<'_>> {
     if source == "alipay" && scope.is_none() {
         return Vec::new();
     }
-    if side.part.record_type == "transfer_reversal" {
+    if side.transfer_return() {
         // 商户单号必须引用对侧交易单号。两边只写了相同商户单号不足以证明退回。
         let (own, peer) = if side.part.amount.negative() {
             (Number::OutgoingTransaction, Number::IncomingTransaction)
@@ -152,7 +179,7 @@ type Lookup<'a> = BTreeMap<Reference<'a>, Recent>;
 
 fn unique(side: &Side, peers: &Lookup<'_>) -> Option<Position> {
     let mut matched = None;
-    let window = if side.part.record_type == "transfer_reversal" {
+    let window = if side.transfer_return() {
         RETURN_WINDOW
     } else {
         REFUND_WINDOW

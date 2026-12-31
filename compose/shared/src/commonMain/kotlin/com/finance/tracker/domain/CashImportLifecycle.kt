@@ -43,7 +43,7 @@ class ImportUpload(
     val sourceHint: String? = null,
     val selectionOrder: Long? = null,
 )
-data class ImportLocalFileFailure(val clientFileRef: String, val code: String)
+data class ImportLocalFileFailure(val clientFileRef: String, val code: String, val diagnostic: ImportDiagnostic? = null)
 data class ImportUploadInterruption(val code: String, val status: Int, val receiptId: String?, val unprocessedFileRefs: List<String>, val diagnostic: ImportDiagnostic? = null)
 data class ImportUploadBatch(val context: ImportContext?, val localFailures: List<ImportLocalFileFailure>, val interruption: ImportUploadInterruption?)
 
@@ -77,9 +77,8 @@ data class ImportItemPage(
     val startIndex: Int? = null, val totalCount: Int? = null,
 )
 data class ImportProcessingDetail(
-    val rowRef: String?, val transactionId: String?, val fileRef: String?, val plannedAction: String,
-    val operationRef: String?, val duplicateOf: String?, val code: String?, val message: String?,
-    val fieldPath: String?, val blockingScope: String?, val nextAction: String?,
+    val fileRef: String, val plannedAction: String, val message: String,
+    val positionKind: String? = null, val rowNumber: Int? = null,
 )
 data class ImportProcessingPage(val items: List<ImportProcessingDetail>, val nextCursor: String?)
 data class ImportMemberDetail(
@@ -100,7 +99,7 @@ data class ImportPairOption(
     val commonFieldConflicts: Map<String, List<StructuredValue>> = emptyMap(),
     val commonFields: StructuredObject? = null, val inheritCommonFields: Boolean? = null,
     val relationIds: List<String> = emptyList(), val splitFieldDiffs: List<ImportSplitFieldDiff> = emptyList(),
-    val relations: List<ImportPairRelation> = emptyList(),
+    val relations: List<ImportPairRelation> = emptyList(), val reviewTogether: Boolean = false,
 )
 data class ImportPairEffect(val relationId: String, val kind: String, val effect: String, val members: List<ImportMemberRef>, val code: String?)
 data class ImportEntryFields(val fields: StructuredObject, val editableFields: List<String>, val editRef: String? = null)
@@ -170,6 +169,8 @@ interface CashImportWorkflow : CashImportPreparation {
     suspend fun confirm(command: ImportFrozenCommand, onCommitted: suspend (ImportReceipt) -> Unit): ImportReceipt =
         confirm(command.planId, command.revision, command.idempotencyKey).also { onCommitted(it) }
     suspend fun receipt(receiptId: String): ImportReceipt
+    /** 本地收据已含待处理数量。在线导入先保存收据，再读取当前列表。 */
+    suspend fun withPendingCounts(receipt: ImportReceipt): ImportReceipt = receipt
     suspend fun restoreReceipt(receiptId: String, onCommitted: suspend (ImportReceipt) -> Unit) {
         onCommitted(receipt(receiptId))
     }

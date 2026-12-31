@@ -39,7 +39,8 @@ internal fun CashEntryEditor(record: CashCurrentRecord, savedRevision: Int, acco
     val serverField = serverErrorCode?.takeUnless { dismissedServerError }?.let { cashFieldErrorKeyFor(it, pair != null, split) }
     val effectiveErrors = (fieldErrors + listOfNotNull(serverField?.let { CashFormError(it.field, it.messageKey) }))
         .distinctBy { it.field }
-    val fieldErrorMessages = effectiveErrors.associate { it.field to localizedText(it.messageKey) }
+    val fieldErrorMessages = effectiveErrors.filterNot { split && it.allocationOrdinal != null }
+        .associate { it.field to localizedText(it.messageKey) }
     val transferError = effectiveErrors.filter { it.field == "transfer" }
         .map { localizedText(it.messageKey) }.distinct().joinToString("；").takeIf { it.isNotEmpty() }
     fun clearFieldError(field: String) {
@@ -108,7 +109,8 @@ internal fun CashEntryEditor(record: CashCurrentRecord, savedRevision: Int, acco
                     errorRevision = errorRevision,
                     bookingContent = if ("components" in editable) ({
                     CashDraftAllocationEditor(split, if (split) allocationInput.parts else parts ?: initialAllocations,
-                        accounts, busy, singleNeedsRepair = !allocationInput.singleChosen && !cashDraftSingleAllocationMatches(initial, initialAllocations), semanticPrefix = "cash.entry",
+                        accounts, busy, focusAmount = effectiveErrors.firstOrNull()?.allocationOrdinal, errorRevision = errorRevision,
+                        singleNeedsRepair = !allocationInput.singleChosen && !cashDraftSingleAllocationMatches(initial, initialAllocations), semanticPrefix = "cash.entry",
                         onChange = { allocationInput = allocationInput.changeParts(it); clearFieldError("components") },
                         onUseSingle = { allocationInput = allocationInput.chooseSingle(); clearFieldError("components") })
                 }) else null) { field, value ->
@@ -117,7 +119,7 @@ internal fun CashEntryEditor(record: CashCurrentRecord, savedRevision: Int, acco
                     clearFieldError(field)
                     values = values + (field to value)
                 }
-                if ((effectiveErrors.isEmpty() || effectiveErrors.any { it.field == "components" } && "components" !in editable) && effectiveError != null) effectiveError?.let { Text(when (it) {
+                if (effectiveErrors.isEmpty() || effectiveErrors.any { it.field == "components" } && "components" !in editable) effectiveError?.let { Text(when (it) {
                     "invalid_datetime" -> localizedText("cash_invalid_local_time")
                     "invalid_amount" -> localizedText(if (pair == null) "copy_d9ea7affdf" else "cash_create_invalid_amount")
                     "invalid_currency" -> localizedText("cash_invalid_currency")

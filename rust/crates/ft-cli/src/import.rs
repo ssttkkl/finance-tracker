@@ -57,7 +57,11 @@ async fn run(
             } = preview_import(client, base, token, input, None, Vec::new()).await?;
             let batch_id = &page.batch_id;
             let url = format!("{batches}/{batch_id}");
-            let mapping = send(client.get(format!("{url}/mapping")), token).await?;
+            let mapping = send(
+                client.get(format!("{url}/mapping?summary_only=true")),
+                token,
+            )
+            .await?;
             if mapping["batch_id"] != *batch_id
                 || mapping["preview_input_id"] != input_id
                 || mapping.get("account_id") != Some(&json!(page.account_id))

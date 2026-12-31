@@ -104,21 +104,13 @@ class ImportTaskStateTest {
     @Test fun defaultReviewLoadsPendingPageAndExplicitAllGetsItsOwnPage() {
         val initial = prepared().loadedPlan(plan().copy(itemCounts = mapOf("pending" to 2L)), ImportChoiceSet())
         assertEquals("pending", initial.filter)
-        assertTrue(initial.items.isEmpty())
         assertFalse(initial.itemsInitialized)
         val pending = initial.changeFilter("pending")
-        assertTrue(pending.items.isEmpty())
-        assertNull(pending.nextCursor)
         assertFalse(pending.itemsInitialized)
         val all = initial.changeFilter("all")
         assertEquals("all", all.filter)
-        assertTrue(all.items.isEmpty())
-        assertNull(all.nextCursor)
         assertFalse(all.itemsInitialized)
-        val requested = all.beginRequest()
-        val page = requested.acceptItemPage(assertNotNull(requested.activeRequest), "ip_one", "all",
-            ImportItemPage(plan().items, null, startIndex = 0, totalCount = 1), append = false).finishRequest(assertNotNull(requested.activeRequest))
-        assertEquals(plan().items, page.items)
+        val page = all.itemsLoaded("ip_one", "all")
         assertTrue(page.itemsInitialized)
     }
 
@@ -127,14 +119,11 @@ class ImportTaskStateTest {
         val initial = prepared().loadedPlan(pendingPlan, ImportChoiceSet())
         val all = initial.changeFilter("all").loadedPlan(pendingPlan.copy(planId = "ip_two", sessionRevision = 5), ImportChoiceSet())
         assertEquals("all", all.filter)
-        assertEquals(pendingPlan.items, all.items)
+        assertFalse(all.itemsInitialized)
         val cleared = initial.loadedPlan(pendingPlan.copy(itemCounts = mapOf("pending" to 0L)), ImportChoiceSet())
         assertEquals("all", cleared.filter)
         assertFalse(cleared.itemsInitialized)
-        val emptyRequest = cleared.beginRequest()
-        val loadedEmpty = emptyRequest.acceptItemPage(assertNotNull(emptyRequest.activeRequest), "ip_one", "all",
-            ImportItemPage(emptyList(), null, startIndex = 0, totalCount = 0), append = false)
-            .finishRequest(assertNotNull(emptyRequest.activeRequest))
+        val loadedEmpty = cleared.itemsLoaded("ip_one", "all")
         assertTrue(loadedEmpty.itemsInitialized)
         val pendingAgain = cleared.loadedPlan(pendingPlan, ImportChoiceSet())
         assertEquals("pending", pendingAgain.filter)
@@ -198,6 +187,22 @@ class ImportTaskStateTest {
         assertFalse(selectedWechat.mergeSameNameAcrossChannels)
     }
 
+    @Test fun restoringIndependentMappingsDoesNotDiscardAnExistingPlanChoice() {
+        val accounts = listOf(sourceAccount("ali", "alipay", "银行卡"), sourceAccount("wechat", "wechat", "银行卡"))
+        val first = ImportAccountSelection("ali", ImportAccountTarget("a", 7))
+        val second = ImportAccountSelection("wechat", ImportAccountTarget("b", 9))
+        for (picks in listOf(listOf(first, second), listOf(first))) {
+            val saved = ImportChoiceSet(accountSelections = picks)
+            val restored = ImportTaskUiState().loadedContext(context(saved, accounts).copy(lastPlanId = "ip_one"))
+            assertEquals(saved, restored.choices)
+            assertFalse(restored.mergeSameNameAcrossChannels)
+            assertFalse(restored.previewDirty)
+            assertTrue(restored.setMergeSameNameAcrossChannels(true).choices.accountSelections.isEmpty())
+        }
+        val shared = ImportChoiceSet(accountSelections = listOf(first, second.copy(target = first.target)))
+        assertTrue(ImportTaskUiState().loadedContext(context(shared, accounts).copy(lastPlanId = "ip_one")).mergeSameNameAcrossChannels)
+    }
+
     @Test fun enablingMergeClearsConflictingRestoredSelections() {
         val choices = ImportChoiceSet(accountSelections = listOf(
             ImportAccountSelection("ali", ImportAccountTarget("target-a", 9)),
@@ -208,6 +213,15 @@ class ImportTaskStateTest {
         ))).setMergeSameNameAcrossChannels(true)
         assertTrue(state.choices.accountSelections.isEmpty())
         assertTrue(state.previewDirty)
+    }
+
+    @Test fun mergedCreationIncludesAllCurrenciesWithoutModifyingTheMembers() {
+        val first = sourceAccount("a", "alipay", "银行卡")
+        val second = sourceAccount("b", "wechat", "银行卡").copy(currencies = listOf("USD", "CNY"))
+        val merged = mergedImportAccount(listOf(first, second))
+        assertEquals("a", merged.sourceAccountRef)
+        assertEquals(listOf("CNY", "USD"), merged.currencies)
+        assertEquals(listOf("CNY"), first.currencies)
     }
 
     @Test fun sameNameAccountsWithinOneChannelShareOneTarget() {
@@ -297,15 +311,13 @@ class ImportTaskStateTest {
     }
 
     @Test fun latePagesAndDetailsNeverCrossPlanOrFilter() {
-        val state = prepared().beginRequest()
+        val state = prepared().copy(itemsInitialized = false).beginRequest()
         val request = assertNotNull(state.activeRequest)
-        assertEquals(state, state.acceptItemPage(request, "other-plan", "all", ImportItemPage(emptyList(), null), true))
-        assertEquals(state, state.acceptItemPage(request, "ip_one", "pending", ImportItemPage(emptyList(), null), true))
+        assertEquals(state, state.itemsLoaded("other-plan", "all"))
+        assertEquals(state, state.itemsLoaded("ip_one", "pending"))
         assertEquals(state, state.acceptDetail(request, "other-plan", detail()))
         val filtered = state.finishRequest(request).changeFilter("pending")
         assertFalse(filtered.itemsInitialized)
-        assertNull(filtered.nextCursor)
-        assertTrue(filtered.items.isEmpty())
     }
 
     @Test fun allowedEditsBecomeDirtyUntilNewPreviewAndCannotUseMissingFields() {
@@ -345,7 +357,7 @@ class ImportTaskStateTest {
         assertEquals(sending.frozenCommand, rolledBack.retryOriginal().frozenCommand)
         val done = rolledBack.received(receipt())
         assertTrue(done.details.isEmpty())
-        assertTrue(done.items.isEmpty())
+        assertFalse(done.itemsInitialized)
     }
 
     @Test fun committedResultRejectsLatePreviewPagesDetailsAndProcessing() {
@@ -353,7 +365,7 @@ class ImportTaskStateTest {
         val request = assertNotNull(sending.activeRequest)
         val done = sending.acceptReceipt(request, receipt(), sending.frozenCommand)
         assertNull(done.plan)
-        assertEquals(done, done.acceptItemPage(request, "ip_one", "all", ImportItemPage(plan().items, null), false))
+        assertEquals(done, done.itemsLoaded("ip_one", "all"))
         assertEquals(done, done.acceptDetail(request, "ip_one", detail()))
         assertEquals(done, done.acceptProcessingPage(request, "ip_one", ImportProcessingPage(listOf(processing()), null), false))
     }
@@ -372,10 +384,7 @@ class ImportTaskStateTest {
         val oldRequest = assertNotNull(first.activeRequest)
         val absent = first.acceptResolution(oldRequest, ImportResolveResult("not_committed", null)).finishRequest(oldRequest)
         val secondPlan = absent.loadedContext(context(ImportChoiceSet())).loadedPlan(plan("ip_two", 5), ImportChoiceSet())
-        val pageRequest = secondPlan.beginRequest()
-        val pageRequestToken = assertNotNull(pageRequest.activeRequest)
-        val second = pageRequest.acceptItemPage(pageRequestToken, "ip_two", secondPlan.filter,
-            ImportItemPage(plan("ip_two", 5).items, null), append = false).finishRequest(pageRequestToken).beginConfirmation("second")
+        val second = secondPlan.itemsLoaded("ip_two", secondPlan.filter).beginConfirmation("second")
         assertEquals(second, second.acceptResolution(oldRequest, ImportResolveResult("not_committed", null)))
         assertEquals(second, second.confirmationFailed(oldRequest, DomainFailure("unknown_error", 0, FailureCategory.UNKNOWN)))
         assertEquals(second, second.acceptReceipt(oldRequest, receipt()))
@@ -486,9 +495,7 @@ class ImportTaskStateTest {
     private fun prepared(): ImportTaskUiState {
         val context = context(ImportChoiceSet())
         val ready = ImportTaskUiState().loadedContext(context).loadedPlan(plan(), ImportChoiceSet())
-        val requested = ready.beginRequest()
-        val token = assertNotNull(requested.activeRequest)
-        return requested.acceptItemPage(token, "ip_one", ready.filter, ImportItemPage(plan().items, null), append = false).finishRequest(token)
+        return ready.itemsLoaded("ip_one", ready.filter)
     }
     private fun context(choices: ImportChoiceSet?, sourceAccounts: List<ImportSourceAccount> = listOf(
         sourceAccount("src", "alipay", "零钱", ImportAccountTarget("a1", 7), "confirmed_mapping"),
@@ -501,7 +508,7 @@ class ImportTaskStateTest {
             listOf(ImportMemberRef("f:r1", null)), emptyList(), true)), emptyList(), "next", emptyList())
     private fun detail() = ImportItemDetail("item1", listOf(ImportMemberDetail("f:r1", null, "create_posted", StructuredObject(emptyMap()),
         listOf("note"), listOf("apply", "defer"), null)), emptyList(), emptyList(), emptyList(), emptyList())
-    private fun processing() = ImportProcessingDetail("f:r2", null, "f", "skip", null, null, "row_unreadable", "未能读取", null, null, null)
+    private fun processing() = ImportProcessingDetail("f", "skip", "未能读取")
     private fun receipt() = ImportReceipt("receipt1", "ip_one", "import_confirm", true, "2026-01-01", "partial", emptyMap(),
         1, 1, 9, null, null, null, null, importSessionId = "s1", importSessionRevision = 4)
 }

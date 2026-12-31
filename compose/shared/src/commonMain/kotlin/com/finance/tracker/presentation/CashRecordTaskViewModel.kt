@@ -211,7 +211,10 @@ class CashRecordTaskViewModel(
                 if (items.map { it.itemId }.distinct().size != items.size) invalid("request_failed")
                 val details = items.filter { it.detailAvailable }.map { repository.item(plan.planId, it.itemId) }
                 val memberDetails = details.flatMap { it.members }
-                val references = details.flatMap { it.relationChoices }.flatMap { group -> group.members + group.candidates.flatMap { it.members } }
+                val references = details.flatMap { detail ->
+                    detail.relationChoices.flatMap { group -> group.members + group.candidates.flatMap { it.members } } +
+                        detail.relationEffects.flatMap { it.members }
+                }
                 val ids = (memberDetails.mapNotNull { it.transactionId } + references.mapNotNull { it.transactionId }).distinct()
                 val affected = ids.associateWith { id ->
                     val before = if (id == record.transactionId) record else repository.record(id)

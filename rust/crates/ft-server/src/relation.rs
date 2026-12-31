@@ -22,6 +22,7 @@ mod transfers;
 pub(crate) use decision::{merge, set_state};
 
 struct Side {
+    pending_payment: bool,
     mirror: Option<i64>,
     remaining: Option<Amount>,
     pending_amount: Amount,
@@ -43,12 +44,26 @@ const RETURN_WINDOW: i64 = 60 * DAY;
 const FIELDS: &str = "CAST(t.id AS BIGINT), t.row_revision, t.record_type, t.record_subtype,
     CAST(t.amount AS TEXT), t.counterparty, CAST(t.occurred_at AS TEXT),
     CAST(c.id AS BIGINT), CAST(c.account_id AS BIGINT), c.currency, CAST(c.amount AS TEXT), t.source_type,
-      CASE WHEN t.record_type IN ('refund','consumption','transfer_reversal') THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
-      t.counterparty_account, CAST(t.counterparty_account_attrs AS TEXT), t.record_id";
+      CASE WHEN t.record_type IN ('refund','consumption','transfer_reversal')
+          OR (t.record_type='transfer_out' AND t.source_type='wechat') THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
+      COALESCE(own.counterparty_account,t.counterparty_account),
+      COALESCE(CAST(own.counterparty_account_attrs AS TEXT),CAST(t.counterparty_account_attrs AS TEXT)), t.record_id";
+// 旧版只保存标准商户单号。仅为缺号的平台消费和退款核对原文，不从原文补造订单或时间。
+const MISSING_REFERENCE: &str = "CASE WHEN t.source_type IN ('alipay','wechat')
+    AND t.record_type IN ('consumption','refund')
+    AND (COALESCE(TRIM(t.relation_metadata ->> 'merchant_order_id'),'') IN ('','/','-','--')
+         OR LENGTH(t.relation_metadata ->> 'merchant_order_id') > 512)
+    AND (t.relation_metadata ->> 'payment_merchant_alias') IS NULL
+    THEN COALESCE(CAST(t.source_payload AS TEXT),'null') END AS original_payment";
+// 转出侧优先用独立收支上的有效账号。详情手填或清空不会改写原始来源流水。
 const SOURCE: &str = "FROM cash_transactions t JOIN cash_transaction_components c
       ON c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.ordinal=0
-    JOIN accounts a ON a.workspace_id=t.workspace_id AND a.id=t.account_id AND a.active";
-const POSTED: &str = "WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND t.record_origin='import'
+    JOIN accounts a ON a.workspace_id=t.workspace_id AND a.id=t.account_id AND a.active
+    LEFT JOIN cash_entry_members member ON member.workspace_id=t.workspace_id AND member.transaction_id=t.id
+      AND t.record_type IN ('transfer_out','withdrawal_out','fx_out','repayment')
+    LEFT JOIN cash_entries own ON own.workspace_id=member.workspace_id AND own.id=member.entry_id AND own.root_transaction_id=t.id";
+// 单值子查询让 PostgreSQL 在执行时取得工作区编号，避免新工作区未被采样时按一行估算后反复扫描。
+const POSTED: &str = "WHERE t.workspace_id=(SELECT $1) AND t.deleted_at IS NULL AND t.record_origin='import'
       AND t.state='posted' AND t.cash_granularity='atomic' AND t.account_id=c.account_id
       AND upper(c.currency)=upper(t.currency) AND t.amount IS NOT NULL AND c.amount IS NOT NULL
       AND t.occurred_at IS NOT NULL
@@ -93,15 +108,21 @@ fn decode(row: Row, update: Option<&Incoming<'_>>) -> FtResult<Option<Side>> {
         account_attrs,
         record_id,
     ) = row;
-    let (revision, counterparty, meta) = match update {
+    let (revision, counterparty, meta, account_number, account_attrs) = match update {
         Some(change) => (
             revision
                 .checked_add(1)
                 .ok_or_else(|| FtError::conflict("plan_changed"))?,
-            change.row.counterparty.clone(),
+            if change.party_supplied {
+                change.row.counterparty.clone()
+            } else {
+                counterparty
+            },
             Some(change.metadata.to_owned()),
+            change.account_number.to_owned(),
+            json!(change.attrs).to_string(),
         ),
-        None => (revision, counterparty, meta),
+        None => (revision, counterparty, meta, account_number, account_attrs),
     };
     let amount = Amount::from_fact(&raw)?;
     if amount.is_zero()
@@ -124,6 +145,7 @@ fn decode(row: Row, update: Option<&Incoming<'_>>) -> FtResult<Option<Side>> {
         return Ok(None);
     };
     Ok(Some(Side {
+        pending_payment: false,
         mirror: None,
         remaining: None,
         pending_amount: Amount::default(),
@@ -155,22 +177,7 @@ fn original_expense(source: &str, meta: &serde_json::Value) -> bool {
     let Some(status) = meta["platform_status"].as_str().map(str::trim) else {
         return false;
     };
-    if matches!(status, "已全额退款" | "对方已退还") {
-        return true;
-    }
-    // 微信状态可在金额前后带说明。这里仅识别金额起始，实际抵扣金额取现金组成项。
-    let spaces = |c: char| c.is_ascii_whitespace() || c == '\u{b}';
-    status.split("已退款").skip(1).any(|suffix| {
-        let after_bracket = suffix
-            .strip_prefix(['(', '（'])
-            .unwrap_or(suffix)
-            .trim_start_matches(spaces);
-        let amount = after_bracket
-            .strip_prefix('¥')
-            .unwrap_or(after_bracket)
-            .trim_start_matches(spaces);
-        amount.as_bytes().first().is_some_and(u8::is_ascii_digit)
-    })
+    ft_import::record_type::wechat_refunded_status(status)
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -227,14 +234,24 @@ impl Side {
             .map_or(self.part.parent, |id| self.part.parent.min(id))
     }
 
+    fn transfer_return(&self) -> bool {
+        self.part.record_type == "transfer_reversal"
+            || (self.source == "wechat"
+                && self.part.record_type == "transfer_out"
+                && self.part.subtype == "ordinary_transfer"
+                && self.part.amount.negative()
+                && self.order.returned_transfer)
+    }
+
     fn key(&self) -> Option<Key> {
         let negative = self.part.amount.negative();
-        let reversal = self.part.record_type == "transfer_reversal";
+        let reversal = self.transfer_return();
         let kind = match (self.part.record_type.as_str(), negative) {
             ("consumption" | "investment_out", true) | ("refund", _) => Kind::RefundOffset,
-            ("transfer_reversal", _)
-                if self.source == "wechat" && self.order.transaction.is_some() =>
-            {
+            _ if reversal => {
+                if self.source != "wechat" || self.order.transaction.is_none() {
+                    return None;
+                }
                 Kind::RefundOffset
             }
             ("transfer_in" | "withdrawal_in" | "fx_in", false)
@@ -259,6 +276,7 @@ pub(crate) struct Incoming<'a> {
     pub identity: &'a str,
     pub account: i64,
     pub row: &'a ft_import::ParsedRow,
+    pub party_supplied: bool,
     pub occurred: &'a str,
     pub source: &'a str,
     pub metadata: &'a str,
@@ -299,11 +317,16 @@ impl Incoming<'_> {
     }
 }
 
+enum Selection<'a> {
+    Available { replacing: &'a [i64] },
+    ExistingTransfer,
+}
+
 async fn stored(
     tx: &mut WorkspaceTx,
     workspace: &str,
     ids: &[i64],
-    replacing: &[i64],
+    selection: Selection<'_>,
 ) -> FtResult<Vec<Row>> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -315,7 +338,10 @@ async fn stored(
         }
     };
     let changed = changed_ids(tx, 3);
-    let available = available(false);
+    let (available, replacing) = match selection {
+        Selection::Available { replacing } => (available(""), replacing),
+        Selection::ExistingTransfer => ("TRUE".to_owned(), &[] as &[i64]),
+    };
     let sql = format!(
         "WITH changed AS ({changed}) SELECT {FIELDS} {SOURCE} {POSTED}
         AND {available} AND {filter} ORDER BY t.id"
@@ -345,9 +371,11 @@ async fn stored(
 }
 
 // 来源更新会撤下相关的规则建议。读取预览时排除同一批将撤下的边，不修改账本。
-const RETAINED: &str = "NOT COALESCE((r.state='draft' AND r.created_by='matcher' AND r.decision_source='rule'
-                  AND r.decision_group_id IS NULL AND (r.primary_transaction_id IN (SELECT id FROM changed)
-                      OR r.secondary_transaction_id IN (SELECT id FROM changed))), false)";
+fn retained(alias: &str) -> String {
+    format!("NOT COALESCE(({alias}.state='draft' AND {alias}.created_by='matcher' AND {alias}.decision_source='rule'
+                  AND {alias}.decision_group_id IS NULL AND ({alias}.primary_transaction_id IN (SELECT id FROM changed)
+                      OR {alias}.secondary_transaction_id IN (SELECT id FROM changed))), false)")
+}
 
 fn changed_ids(tx: &WorkspaceTx, parameter: usize) -> String {
     match tx {
@@ -358,18 +386,14 @@ fn changed_ids(tx: &WorkspaceTx, parameter: usize) -> String {
     }
 }
 
-fn available(refunds: bool) -> String {
+fn available(except: &str) -> String {
     // 两个端点分别使用工作区与流水编号索引，避免按每笔消费遍历工作区的所有关系。
     let available = |column: &str| {
-        let except = if refunds {
-            "AND (COALESCE(p.id,s.id) IS NULL OR r.id <> COALESCE(p.id,s.id))"
-        } else {
-            ""
-        };
+        let retained = retained("r");
         format!(
             "NOT EXISTS (SELECT 1 FROM transaction_relations r
             WHERE r.workspace_id=t.workspace_id AND r.{column}=t.id AND r.active {except}
-              AND {RETAINED})"
+              AND {retained})"
         )
     };
     format!(
@@ -403,10 +427,14 @@ fn history_query(tx: &WorkspaceTx, refunds: bool) -> String {
         if !refunds {
             return String::new();
         }
+        let retained = retained(alias);
         format!(
             "LEFT JOIN transaction_relations {alias}
             ON {alias}.workspace_id=t.workspace_id AND {alias}.{column}=t.id
-            AND {alias}.active AND ({alias}.state='confirmed' {draft})
+            AND {alias}.active AND ({alias}.state='confirmed' {draft}
+                OR ({alias}.kind='payment_mirror' AND {alias}.state IN ('draft','ignored')
+                    AND {alias}.decision_group_id IS NULL AND {alias}.created_by='matcher'
+                    AND {retained}))
             AND (({alias}.kind='payment_mirror' AND t.record_type='consumption')
               OR ({alias}.kind='refund_offset' AND {alias}.primary_role='expense'
                 AND {alias}.secondary_role='refund' AND t.record_type IN ('consumption','refund')))"
@@ -414,14 +442,32 @@ fn history_query(tx: &WorkspaceTx, refunds: bool) -> String {
     };
     let extra = if refunds {
         ", CAST(COALESCE(p.id,s.id) AS BIGINT) AS related_id,
-           COALESCE(p.kind,s.kind) AS related_kind, CAST(COALESCE(p.applied_amount,s.applied_amount) AS TEXT) AS applied"
+           CASE WHEN COALESCE(p.kind,s.kind)='payment_mirror' AND COALESCE(p.state,s.state)<>'confirmed'
+                THEN 'pending_payment' ELSE COALESCE(p.kind,s.kind) END AS related_kind, CAST(COALESCE(p.applied_amount,s.applied_amount) AS TEXT) AS applied"
     } else {
         ""
     };
     // 已有关联只限制本次可选范围，不能排除用于判断唯一性的账单证据。
-    let available = available(refunds);
+    let free = available(if refunds {
+        "AND (COALESCE(p.id,s.id) IS NULL OR r.id <> COALESCE(p.id,s.id))"
+    } else {
+        ""
+    });
+    // 已拒绝的独立转账只能作为历史端。stored 仍排除原来的两端，因此不会把旧组合重新交给排序。
+    let transfer_only = available(
+        "AND NOT (r.kind='transfer_pair' AND r.state='ignored' AND r.created_by='matcher'
+            AND r.decision_source='rule' AND r.decision_group_id IS NULL
+            AND r.secondary_transaction_id IS NOT NULL AND r.anchor_component_id IS NOT NULL
+            AND r.primary_component_id IS NOT NULL AND r.secondary_component_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM cash_relation_candidates x
+                WHERE x.workspace_id=r.workspace_id AND x.relation_id=r.id
+                  AND (x.candidate_component_id IS NULL
+                       OR x.candidate_component_id NOT IN (r.primary_component_id,r.secondary_component_id))))",
+    );
     format!(
-        "WITH changed AS ({changed}) SELECT {FIELDS}{extra}, ({available}) AS available {SOURCE} {} {} {POSTED}",
+        "WITH changed AS ({changed}) SELECT {FIELDS}, {MISSING_REFERENCE}{extra},
+            CASE WHEN {free} THEN 'available' WHEN {transfer_only} THEN 'transfer_pair' END AS eligible
+            {SOURCE} {} {} {POSTED}",
         joined("p", "primary_transaction_id", ""),
         joined("s", "secondary_transaction_id", PENDING_REFUND)
     )
@@ -448,12 +494,18 @@ impl Batch<'_> {
         json!(self.updates.keys().collect::<Vec<_>>()).to_string()
     }
 
-    fn historical(&self, row: Row) -> FtResult<Option<Side>> {
+    fn historical(&self, row: Row, original: Option<String>) -> FtResult<Option<Side>> {
         if self.selected.contains(&row.0) {
             return Ok(None);
         }
         let change = self.updates.get(&row.0);
-        decode(row, change)
+        let Some(mut side) = decode(row, change)? else {
+            return Ok(None);
+        };
+        if let (None, Some(raw)) = (change, original) {
+            side.order.check_merchant_alias(&side.source, &raw);
+        }
+        Ok(Some(side))
     }
 }
 
@@ -474,7 +526,7 @@ async fn scan(
         low = low.min(time);
         high = high.max(time);
         if key.kind == Kind::TransferPair {
-            transfers.track(side, true);
+            transfers.batch(side);
             continue;
         }
         anchors.insert(side.part.parent, (key.clone(), time));
@@ -530,10 +582,13 @@ async fn scan(
                         } else {
                             None
                         };
+                        let eligible = row.try_get::<Option<&str>, _>("eligible")?;
                         Ok((
                             Row::from_row(&row)?,
+                            row.try_get::<Option<String>, _>("original_payment")?,
                             related,
-                            row.try_get::<bool, _>("available")?,
+                            eligible == Some("available"),
+                            eligible == Some("transfer_pair"),
                         ))
                     })
                     .fetch_all(&mut **$db)
@@ -546,15 +601,15 @@ async fn scan(
         }
         .map_err(storage)?;
         let done = rows.len() < 512;
-        for (row, related, available) in rows {
+        for (row, original, related, available, transfer_only) in rows {
             last = row.0;
-            let Some(side) = batch.historical(row)? else {
+            let Some(mut side) = batch.historical(row, original)? else {
                 continue;
             };
             let Some(key) = side.key() else { continue };
             if key.kind == Kind::TransferPair {
-                if available {
-                    transfers.track(side, false);
+                if available || transfer_only {
+                    transfers.history(side, transfer_only);
                 }
                 continue;
             }
@@ -563,14 +618,20 @@ async fn scan(
             }
             if !available {
                 history.observe(side);
-            } else if let Some((id, kind, applied)) = related {
-                history.collect(id, &kind, applied, side)?;
-            } else {
-                index
-                    .entry(key)
-                    .or_default()
-                    .insert((side.occurred.micros(), last), side);
+                continue;
             }
+            if let Some((id, kind, applied)) = related {
+                if kind != "pending_payment" {
+                    history.collect(id, &kind, applied, side)?;
+                    continue;
+                }
+                // 待核对或忽略的同笔支付不共用退款额度，也不再推荐新的合并。
+                side.pending_payment = true;
+            }
+            index
+                .entry(key)
+                .or_default()
+                .insert((side.occurred.micros(), last), side);
         }
         if done {
             break;
@@ -613,22 +674,66 @@ pub(crate) async fn retire_suggestions(
         WorkspaceTx::Postgres(db) => suggestions!(db),
     };
     for id in ids {
-        let id = id.to_string();
-        let changed = tx.execute(
+        retire_suggestion(tx, workspace, id).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn retire_suggestion(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    id: i64,
+) -> FtResult<()> {
+    let id = id.to_string();
+    let changed = tx.execute(
             "UPDATE transaction_relations SET active=false,row_revision=row_revision+1
-             WHERE workspace_id=$1 AND id=CAST(CAST($2 AS TEXT) AS BIGINT) AND row_revision<9223372036854775807",
+             WHERE workspace_id=$1 AND id=CAST(CAST($2 AS TEXT) AS BIGINT) AND row_revision<9223372036854775807
+             AND active AND state='draft' AND created_by='matcher' AND decision_source='rule' AND decision_group_id IS NULL",
             &[workspace, &id],
         ).await?;
-        if changed != 1 {
-            return Err(FtError::conflict("plan_changed"));
-        }
-        tx.execute(
+    if changed != 1 {
+        return Err(FtError::conflict("plan_changed"));
+    }
+    tx.execute(
             "UPDATE cash_relation_candidates SET validity='stale'
              WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",
             &[workspace, &id],
         ).await?;
-    }
     Ok(())
+}
+
+/// 详情采用来源时仅核对已有的两个端点，不能搜索新对侧或改为自动确认。
+pub(crate) async fn transfer_still_matches(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    outgoing: i64,
+    incoming: i64,
+    updated_outgoing: Option<(&str, &str, Option<&str>)>,
+) -> FtResult<bool> {
+    let mut transfers = transfers::Transfers::default();
+    for row in stored(tx, w, &[outgoing, incoming], Selection::ExistingTransfer).await? {
+        if let Some(mut side) = decode(row, None)? {
+            if let Some((account, attrs, metadata)) =
+                updated_outgoing.filter(|_| side.part.parent == outgoing)
+            {
+                account.clone_into(&mut side.account_number);
+                attrs.clone_into(&mut side.account_attrs);
+                if let Some(raw) = metadata {
+                    let metadata = serde_json::from_str(raw)
+                        .map_err(|_| FtError::internal("import_source_invalid"))?;
+                    side.order = orders::Order::read(&metadata);
+                }
+            }
+            if side.key().is_some_and(|k| k.kind == Kind::TransferPair) {
+                transfers.batch(side);
+            }
+        }
+    }
+    Ok(transfers
+        .suggest(tx, w)
+        .await?
+        .iter()
+        .any(|pair| pair.primary.transaction == outgoing && pair.secondary.transaction == incoming))
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -657,6 +762,7 @@ impl Endpoint {
             currency: Some(self.currency.clone()),
             source: self.source.clone(),
             source_key: vec![self.source.clone(), self.record_id.clone()],
+            imported: true,
             funding: None,
             aggregate: false,
             draft: false,
@@ -691,6 +797,7 @@ enum Proof {
     OriginalOrder,
     PaymentReference,
     Merchant,
+    JointRefundMerchant,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -706,7 +813,16 @@ enum Fixed {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(crate) struct SavedRefund {
+    pub relation: i64,
+    pub expense: i64,
+    pub returned: Endpoint,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(crate) struct Proposal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_refund: Option<Box<SavedRefund>>,
     pub event: i64,
     refund_event: Option<RefundEvent>,
     remaining: Option<String>,
@@ -720,6 +836,22 @@ pub(crate) struct Proposal {
 }
 
 impl Proposal {
+    pub(crate) fn opposite(&self, transaction: i64) -> FtResult<&Endpoint> {
+        if self.primary.transaction == transaction {
+            Ok(&self.secondary)
+        } else if self.secondary.transaction == transaction {
+            Ok(&self.primary)
+        } else {
+            Err(FtError::conflict("plan_changed"))
+        }
+    }
+
+    pub(crate) fn same_batch_payment(&self) -> bool {
+        self.kind == "payment_mirror"
+            && self.primary.transaction < 0
+            && self.secondary.transaction < 0
+    }
+
     pub(crate) fn verified(&self) -> bool {
         self.proof.is_some()
     }
@@ -736,7 +868,11 @@ impl Proposal {
             .first()
             .ok_or_else(|| FtError::conflict("plan_changed"))?;
         let mut primary = first.primary.fact(1)?;
-        if let Some(amount) = &first.remaining {
+        if let Some(amount) = first
+            .remaining
+            .as_ref()
+            .filter(|_| first.saved_refund.is_none())
+        {
             primary.amount = Some(Amount::from_fact(amount)?);
         }
         // 已抵扣的对侧退款已经计入剩余金额。还原本次试算涉及的已抵扣额，
@@ -765,7 +901,13 @@ impl Proposal {
             edges.push(Relation {
                 id: id.into(),
                 kind,
-                primary: 1,
+                primary: if first.kind == "payment_mirror"
+                    && link.primary.transaction == first.secondary.transaction
+                {
+                    2
+                } else {
+                    1
+                },
                 secondary: id + 1,
                 applied: (kind == Kind::RefundOffset)
                     .then(|| fact.amount.clone())
@@ -773,6 +915,22 @@ impl Proposal {
                 allocation: None,
             });
             facts.push(fact);
+        }
+        if let Some(saved) = &first.saved_refund {
+            let returned = saved.returned.fact(facts.len() as i64 + 1)?;
+            edges.push(Relation {
+                id: edges.len() as i128 + 1,
+                kind: Kind::RefundOffset,
+                primary: if saved.expense == first.primary.transaction {
+                    1
+                } else {
+                    2
+                },
+                secondary: returned.id,
+                applied: returned.amount.clone(),
+                allocation: None,
+            });
+            facts.push(returned);
         }
         let groups = projection::build(&facts, &edges)?;
         let [group] = groups
@@ -786,6 +944,7 @@ impl Proposal {
             kind: kind.into(),
             event: primary.event(),
             refund_event: None,
+            saved_refund: None,
             remaining: primary.remaining.as_ref().map(ToString::to_string),
             primary: primary.into(),
             secondary: secondary.into(),
@@ -816,7 +975,14 @@ pub(crate) async fn preview(
             sides.push(side);
         }
     }
-    for row in stored(tx, workspace, &ids, &ids).await? {
+    for row in stored(
+        tx,
+        workspace,
+        &ids,
+        Selection::Available { replacing: &ids },
+    )
+    .await?
+    {
         let change = updates
             .get(&row.0)
             .ok_or_else(|| FtError::conflict("plan_changed"))?;
@@ -852,9 +1018,6 @@ async fn discover(
     matches.take_partial(&mut index, &anchors, &peers, &mut refunds, &mut created);
     let mut preferred = matches.full;
     events::unique_refunds(&mut preferred, &peers);
-    created.extend(mirrors::suggest(
-        &mut index, &anchors, &preferred, &peers, &refunds,
-    )?);
     refunds::suggest(
         &mut index,
         &anchors,
@@ -863,6 +1026,8 @@ async fn discover(
         &mut refunds,
         &mut created,
     )?;
+    let payments = mirrors::suggest(&index, &anchors, &peers, &refunds, &created)?;
+    created.extend(payments);
     Ok(Discovery {
         pairs: created,
         joints: refunds.match_channels()?,
@@ -898,7 +1063,7 @@ pub(crate) async fn commit(
     let mut sides = Vec::new();
     let mut bindings = BTreeMap::new();
     let mut selected = std::collections::BTreeSet::new();
-    for row in stored(tx, workspace, ids, &[]).await? {
+    for row in stored(tx, workspace, ids, Selection::Available { replacing: &[] }).await? {
         let Some(mut side) = decode(row, None)? else {
             continue;
         };
@@ -970,23 +1135,21 @@ pub(crate) async fn commit(
                 .get(&p)
                 .map_or(ImportRelationAction::Defer, |d| d.action())
         };
-        if confirmed
-            && (!joint.pending.is_empty()
-                || !joint
-                    .requires()
-                    .all(|p| action(p) == ImportRelationAction::Accept))
-        {
+        let group_action = joint.action(action);
+        if confirmed && group_action != ImportRelationAction::Accept {
             return Err(FtError::conflict("plan_changed"));
         }
         // 消费还没合并时，本次已接受的抵扣独立生效。
         // 只有未决定的抵扣才和待合并的流水一起留给详情处理。
         let mut ids = Vec::new();
         if !confirmed {
-            if joint
-                .requires()
-                .any(|p| action(p) == ImportRelationAction::Ignore)
-            {
-                continue;
+            match group_action {
+                ImportRelationAction::Ignore => continue,
+                ImportRelationAction::Accept if joint.payment.is_none() => {
+                    return Err(FtError::conflict("common_field_conflict"));
+                }
+                ImportRelationAction::Accept => continue,
+                ImportRelationAction::Defer => {}
             }
             ids.extend_from_slice(&joint.pending);
             ids.extend(
@@ -995,12 +1158,6 @@ pub(crate) async fn commit(
                     .filter(|&p| action(p) == ImportRelationAction::Defer)
                     .map(|p| created[p]),
             );
-            if ids.is_empty() {
-                if joint.payment.is_none() {
-                    return Err(FtError::conflict("common_field_conflict"));
-                }
-                continue;
-            }
         } else if joint.payment.is_none() {
             // 消费之前就已合并。撤销新退款时不能拆开原消费。
             ids.extend(joint.requires().map(|p| created[p]));

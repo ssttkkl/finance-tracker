@@ -7,7 +7,7 @@ import com.finance.tracker.domain.CashOrdinaryInput
 import com.finance.tracker.domain.CashTransferInput
 import com.finance.tracker.domain.isExactDecimalString
 
-data class CashFormError(val field: String, val messageKey: String)
+data class CashFormError(val field: String, val messageKey: String, val allocationOrdinal: Int? = null)
 
 private fun amountError(value: String, positive: Boolean): String? {
     val amount = value.removePrefix("+")
@@ -95,11 +95,11 @@ internal fun validateCashScalarChanges(changes: Map<String, String>, timeZoneId:
     return errors
 }
 
+internal fun CashDraftAllocation.amountError(): String? = amount.takeIf(String::isNotEmpty)?.let(::signedAmountError)
+
 internal fun validateCashAllocation(parts: List<CashDraftAllocation>): CashFormError? {
     for (part in parts) {
-        if (part.amount.isNotEmpty() && (!isExactDecimalString(part.amount) || CashAmount.parseOrNull(part.amount) == null)) {
-            return CashFormError("components", "cash_import_invalid_allocation")
-        }
+        part.amountError()?.let { return CashFormError("components", it, allocationOrdinal = part.ordinal) }
         if (part.currency.isNotEmpty() && !Regex("[A-Z]{3}").matches(part.currency)) {
             return CashFormError("components", "cash_import_invalid_allocation")
         }

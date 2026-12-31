@@ -108,6 +108,8 @@ internal fun CashImportReviewList(
                             item.attentionReasons.map(ImportIssue::code), importPreview = true)
                         val attentionSummary = if (item.isUpdate) {
                             localizedText(if (item.attentionReasons.any { it.code == "source_update_pending" }) "cash_import_defer" else "cash_import_apply_update")
+                        } else if (item.anticipatedState == "draft") {
+                            cashDraftIncompleteMessage(item.attentionReasons)
                         } else item.attentionReasons.map { it.message }
                             .filter(String::isNotBlank).distinct().joinToString("；")
                             .takeIf(String::isNotBlank)
@@ -126,15 +128,14 @@ internal fun CashImportReviewList(
                             onHeaderHeight = onHeaderHeight,
                         ) {
                             Column(Modifier.fillMaxWidth()) {
-                                val amount = item.netAmount ?: item.display.amount
+                                val amount = item.reviewAmount
                                 CashLedgerRow(
                                     item = CashLedgerRowContent(
                                         id = "import-${item.itemId}",
                                         occurredAt = item.display.occurredAt,
                                         counterparty = item.display.counterparty.orEmpty(),
                                         note = item.display.note.orEmpty(),
-                                        accountLabel = item.display.accounts.joinToString("、")
-                                            .ifEmpty { localizedText("cash_import_no_account") },
+                                        accountLabel = item.reviewAccounts(),
                                         categoryLabel = cashCategoryDisplayPath(categories.firstOrNull { it.id == item.display.categoryId }),
                                         economicLabel = cashRecordTypeAndSubtypeLabel(item.display.recordType, item.display.recordSubtype, options),
                                         sourceLabel = null,
@@ -157,7 +158,6 @@ internal fun CashImportReviewList(
                                     onOpen = { onOpen(item) },
                                     showSelection = false,
                                     fieldLabels = true,
-                                    attentionAction = item.anticipatedState == "draft",
                                 )
                             }
                         }
@@ -176,7 +176,7 @@ internal fun CashImportReviewList(
                 if (appendError != null) {
                     item(key = "cash-import-items-append-error") {
                         StateMessage(cashImportTaskErrorText((appendError.error as? DomainFailure)?.code ?: "request_failed"), isError = true) {
-                            TextButton(onClick = rows::retry) { Text(localizedText("copy_e2d53a6d3a")) }
+                            if (!state.needsContextRefresh) TextButton(onClick = rows::retry) { Text(localizedText("copy_e2d53a6d3a")) }
                         }
                     }
                 }
@@ -189,7 +189,7 @@ internal fun CashImportReviewList(
                     isError = true,
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 ) {
-                    TextButton(onClick = rows::retry) { Text(localizedText("copy_e2d53a6d3a")) }
+                    if (!state.needsContextRefresh) TextButton(onClick = rows::retry) { Text(localizedText("copy_e2d53a6d3a")) }
                 }
                 rows.itemCount == 0 && rows.loadState.refresh is LoadState.Loading ->
                     CircularProgressIndicator(Modifier.align(Alignment.Center).semantics { contentDescription = reviewProgressLabel })

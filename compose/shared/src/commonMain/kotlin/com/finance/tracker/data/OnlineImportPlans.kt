@@ -16,7 +16,7 @@ internal suspend fun <T> FinanceApiClient.planRequest(
 private fun invalidPlan(): Nothing = throw ApiFailure("protocol_error", 200)
 
 internal suspend fun FinanceApiClient.previewOnlineImport(
-    context: OnlineImportContextDto, choices: ImportChoiceSet, timezone: String, names: Map<String, String>,
+    context: OnlineImportContextDto, choices: ImportChoiceSet, timezone: String, namesByFileRef: Map<String, String>,
     replaceEntryChoices: Boolean = false, replaceRowChoices: Boolean = false,
 ): ImportPlan {
     if (choices.rows.any { row -> row.patch.fields.keys.any { it != "components" } })
@@ -28,15 +28,15 @@ internal suspend fun FinanceApiClient.previewOnlineImport(
             .takeIf { replaceRowChoices || it.isNotEmpty() })
     val ref = planRequest { token, workspace -> createOnlinePlan(token, workspace, input) }
     return openOnlineImportPlan(context.copy(lastPlanId = ref.planId, sessionRevision = ref.sessionRevision,
-        expiresAt = ref.expiresAt), timezone, names, ref)
+        expiresAt = ref.expiresAt), timezone, namesByFileRef, ref)
 }
 
 internal suspend fun FinanceApiClient.openOnlineImportPlan(
-    context: OnlineImportContextDto, timezone: String, names: Map<String, String>,
-): ImportPlan = openOnlineImportPlan(context, timezone, names, null)
+    context: OnlineImportContextDto, timezone: String, namesByFileRef: Map<String, String>,
+): ImportPlan = openOnlineImportPlan(context, timezone, namesByFileRef, null)
 
 private suspend fun FinanceApiClient.openOnlineImportPlan(
-    context: OnlineImportContextDto, timezone: String, names: Map<String, String>, created: OnlinePlanRefDto?,
+    context: OnlineImportContextDto, timezone: String, namesByFileRef: Map<String, String>, created: OnlinePlanRefDto?,
 ): ImportPlan {
     val id = context.lastPlanId ?: throw ApiFailure("plan_changed", 409)
     val summary = planRequest { token, workspace ->
@@ -50,10 +50,10 @@ private suspend fun FinanceApiClient.openOnlineImportPlan(
         invalidPlan()
     val groups = mapOf("all" to summary.all, "confirmed" to summary.confirmed, "pending" to summary.pending)
     val files = context.files.map { file ->
-        ImportPlanFile(file.fileRef, names[file.clientFileRef], file.status,
+        ImportPlanFile(file.fileRef, namesByFileRef[file.fileRef], file.status,
             file.recognizedRowCount, emptyList(), null, false, sourceType = file.sourceType ?: invalidPlan())
     }
-    val plan = ImportPlan(id, context.sessionId, context.sessionRevision, context.expiresAt,
+    return ImportPlan(id, context.sessionId, context.sessionRevision, context.expiresAt,
         summary = mapOf("create_posted" to summary.postedCount.toLong(),
             "save_draft" to summary.draftCount.toLong(),
             "update_posted" to summary.updatedCount.toLong(), "defer_update" to summary.deferredCount.toLong(),
@@ -61,8 +61,6 @@ private suspend fun FinanceApiClient.openOnlineImportPlan(
         itemCounts = groups.mapValues { it.value.count.toLong() }, canCommit = summary.canCommit,
         items = emptyList(), files = files, nextCursor = null, invalidatedChoices = emptyList(),
         monthlySummaries = groups.mapValues { (_, group) -> group.months.map { it.toDomain() } })
-    val first = onlineImportItems(plan, null, 50, "all", null)
-    return plan.copy(items = first.items, nextCursor = first.nextCursor)
 }
 
 internal suspend fun FinanceApiClient.onlineImportItems(
@@ -90,8 +88,7 @@ internal suspend fun FinanceApiClient.onlineImportProcessing(
     val files = plan.files.map { it.fileRef }.toSet()
     return ImportProcessingPage(page.items.map { row ->
         if (row.fileRef !in files) invalidPlan()
-        ImportProcessingDetail(row.rowRef, null, row.fileRef, row.plannedAction, null, null,
-            row.code, row.message, null, null, null)
+        ImportProcessingDetail(row.fileRef, row.plannedAction, row.message, row.positionKind, row.rowNumber)
     }, page.nextCursor)
 }
 
@@ -100,7 +97,8 @@ private fun projected(row: OnlinePlanRowDto): ImportProjectedItem {
         categoryId = row.categoryId,
         recordType = row.recordType.ifEmpty { null }, recordSubtype = row.recordSubtype.ifEmpty { null })
     val reasons = row.issueCodes.map { code ->
-        try { cashImportIssue(code).toDomain() } catch (_: IllegalArgumentException) { invalidPlan() }
+        val issue = try { cashImportIssue(code).toDomain() } catch (_: IllegalArgumentException) { invalidPlan() }
+        if (code == "incomplete_record" && display.recordType == null) issue.copy(fieldPath = "record_type") else issue
     }
     return ImportProjectedItem(row.previewItemId, row.confirmationStatus, row.anticipatedState, display,
         row.statisticsEligible, listOf(ImportMemberRef(row.rowRef, null)), reasons, detailAvailable = true,
@@ -130,7 +128,7 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
         put("file_ref", row.fileRef)
         put("source_type", detail.sourceType)
         put("source_payload", detail.sourcePayload)
-        put("occurred_at", row.occurredAt)
+        put("occurred_at", detail.sourceOccurredAt ?: row.occurredAt)
         put("amount", row.amount)
         put("currency", row.currency)
         put("counterparty", detail.sourceCounterparty)
@@ -166,7 +164,7 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
         put("components", Json.encodeToJsonElement(detail.components))
         put("amount", row.amount)
         put("currency", row.currency)
-        put("occurred_at", row.occurredAt)
+        put("occurred_at", detail.sourceOccurredAt ?: row.occurredAt)
         put("counterparty", row.counterparty)
         put("note", row.note)
     }
@@ -177,13 +175,14 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
         val pair = if (relation.isPrimary) listOf(selectedMember, other) else listOf(other, selectedMember)
         ImportPairOption(relation.suggestionId, relation.kind, relation.action, candidateId = null,
             candidates = emptyList(), members = pair.map { ImportMemberRef(it.rowRef, it.transactionId) },
-            allowedActions = emptyList(), code = null)
+            allowedActions = emptyList(), code = null, reviewTogether = relation.reviewTogether == true)
     }
     val members = if (relations.first().isPrimary) listOf(selectedMember) + others else others + selectedMember
     val linked = current.copy(relationChoices = options, relationMembers = members)
-    val relation = relations.singleOrNull() ?: return linked
-    val peer = relation.peer
-    val sources = peer.foldedSource?.let { source ->
+    val folded = relations.indexOfFirst { it.peer.foldedSource != null }
+    val sources = if (folded < 0) current.members else {
+        val peer = relations[folded].peer
+        val source = checkNotNull(peer.foldedSource)
         val original = buildJsonObject {
             put("account_id", peer.accountId)
             put("amount", peer.amount)
@@ -193,17 +192,20 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
             put("note", source.sourceNote)
             put("source_payload", source.sourcePayload)
         }
-        listOf(member, others.single().copy(fields = original.toStructuredObject()))
-    } ?: current.members
+        listOf(member, others[folded].copy(fields = original.toStructuredObject()))
+    }
     val result = linked.copy(members = sources)
-    val saved = relation.mergedRefund ?: return result
-    val existing = listOf(saved.expense.summary("merge"), saved.refund.summary("merge"))
-    val effect = ImportPairEffect(saved.relationId, relation.kind, "merge",
+    val relation = relations.singleOrNull { it.mergedRefund != null } ?: return result
+    val saved = checkNotNull(relation.mergedRefund)
+    val action = if (relation.action == "defer") "existing" else "merge"
+    val existing = listOf(saved.expense.summary(action), saved.refund.summary(action))
+    val effect = ImportPairEffect(saved.relationId, "refund_offset", action,
         existing.map { ImportMemberRef(it.rowRef, it.transactionId) }, null)
-    return result.copy(relationEffects = listOf(effect), relationMembers = members + existing)
+    return result.copy(relationEffects = listOf(effect),
+        relationMembers = (members + existing).distinctBy { ImportMemberRef(it.rowRef, it.transactionId) })
 }
 
-internal fun OnlineImportContextDto.toOnlineImportContext(names: Map<String,String>): ImportContext {
+internal fun OnlineImportContextDto.toOnlineImportContext(namesByFileRef: Map<String,String>): ImportContext {
     val sources = sourceAccounts.map { source ->
         val suggestion = source.suggestedAccountId?.let { ImportAccountTarget(it, source.expectedAccountRevision) }
         val selection = if (source.selectionRecorded)
@@ -233,7 +235,7 @@ internal fun OnlineImportContextDto.toOnlineImportContext(names: Map<String,Stri
                 }
                 cashImportIssue(code, blockingScope = "file").toDomain()
             }
-            ImportContextFile(file.fileRef, file.clientFileRef, names[file.clientFileRef],
+            ImportContextFile(file.fileRef, file.clientFileRef, namesByFileRef[file.fileRef],
                 file.sourceType, file.status, file.recognizedRowCount, listOfNotNull(issue), issue != null,
                 selectionOrder = file.selectionOrder)
         },

@@ -3,6 +3,10 @@
 use ft_import::{ParsedDocument, SourceType};
 
 fn build_fixture() -> Vec<u8> {
+    fixture_with_seconds(Some(0.0))
+}
+
+fn fixture_with_seconds(seconds: Option<f64>) -> Vec<u8> {
     use rust_xlsxwriter::{ExcelDateTime, Format, Workbook};
     let mut workbook = Workbook::new();
     let sheet = workbook.add_worksheet();
@@ -26,13 +30,17 @@ fn build_fixture() -> Vec<u8> {
     }
     let stamp = ExcelDateTime::from_ymd(2023, 6, 12)
         .unwrap()
-        .and_hms(8, 0, 0)
+        .and_hms(8, 0, seconds.unwrap_or_default())
         .unwrap();
     // 必须带日期数字格式，calamine 才会认成日期单元格而不是浮点数
     let date_format = Format::new().set_num_format("yyyy-mm-dd hh:mm:ss");
-    sheet
-        .write_datetime_with_format(2, 0, &stamp, &date_format)
-        .unwrap();
+    if seconds.is_some() {
+        sheet
+            .write_datetime_with_format(2, 0, &stamp, &date_format)
+            .unwrap();
+    } else {
+        sheet.write_number(2, 0, 20230612080000.0).unwrap();
+    }
     sheet.write_string(2, 1, "商户消费").unwrap();
     sheet.write_string(2, 2, "星巴克").unwrap();
     sheet.write_string(2, 3, "咖啡").unwrap();
@@ -96,4 +104,24 @@ fn chart_pages_do_not_compete_with_the_statement() {
     book.add_chartsheet().insert_chart(0, 0, &chart).unwrap();
     let doc = ft_import::xlsx_source::parse_xlsx(&book.save_to_buffer().unwrap()).unwrap();
     assert_eq!(doc.rows[0].provider_id, "W1");
+}
+
+#[test]
+fn numeric_clock_does_not_invent_precision_for_payment_evidence() {
+    for (seconds, expected) in [
+        (Some(0.0), false),
+        (Some(4.0), true),
+        (Some(5.125), false),
+        (None, false),
+    ] {
+        let document = ft_import::xlsx_source::parse_xlsx(&fixture_with_seconds(seconds)).unwrap();
+        let row = &document.rows[0];
+        let metadata = ft_import::effects::initial(SourceType::Wechat, row, None).unwrap();
+        let info: serde_json::Value = serde_json::from_str(metadata.get()).unwrap();
+        assert_eq!(
+            info["payment_time_to_second"] == true,
+            expected,
+            "{seconds:?}"
+        );
+    }
 }

@@ -106,7 +106,7 @@ pub fn propose(kind: Kind, anchor: &Part, target: &Part) -> FtResult<Edge> {
     let (left, right) = match kind {
         PaymentMirror if a.refund() => ("refund", "refund"),
         PaymentMirror => ("expense", "expense"),
-        RefundOffset if a.record_type == "transfer_reversal" => ("p2p_out", "p2p_in"),
+        RefundOffset if b.record_type == "transfer_reversal" => ("p2p_out", "p2p_in"),
         RefundOffset => ("expense", "refund"),
         TransferPair => ("outgoing", "incoming"),
     };
@@ -127,10 +127,23 @@ pub fn propose(kind: Kind, anchor: &Part, target: &Part) -> FtResult<Edge> {
     Ok(edge)
 }
 
+// 还款只可与这次实际扣款核对，不能因此成为普通退款的消费端。
+fn repayment_charge<'a>(a: &'a Part, b: &'a Part) -> Option<&'a Part> {
+    let charge = match (a.record_type.as_str(), b.record_type.as_str()) {
+        ("repayment", "consumption") => b,
+        ("consumption", "repayment") => a,
+        _ => return None,
+    };
+    (a.amount.negative() && b.amount.negative() && a.valid_type() && b.valid_type())
+        .then_some(charge)
+}
+
 fn check_roles(e: &Edge, a: &Part, b: &Part) -> FtResult<()> {
     let roles = (e.roles.0.as_str(), e.roles.1.as_str());
     let valid = match (e.kind, roles) {
-        (PaymentMirror, ("expense", "expense")) => a.expense() && b.expense(),
+        (PaymentMirror, ("expense", "expense")) => {
+            (a.expense() && b.expense()) || repayment_charge(a, b).is_some()
+        }
         (PaymentMirror, ("refund", "refund")) => a.refund() && b.refund(),
         (RefundOffset, ("expense", "refund")) => {
             matches!(
@@ -140,7 +153,8 @@ fn check_roles(e: &Edge, a: &Part, b: &Part) -> FtResult<()> {
                 || (a.amount.is_zero() && b.amount.is_zero() && b.record_type == "refund"))
         }
         (RefundOffset, ("p2p_out", "p2p_in")) => {
-            a.record_type == "transfer_reversal"
+            (a.record_type == "transfer_reversal"
+                || (a.record_type == "transfer_out" && a.subtype == "ordinary_transfer"))
                 && b.record_type == "transfer_reversal"
                 && a.amount.negative()
                 && b.positive()
@@ -251,6 +265,7 @@ impl<'a> Inputs<'a> {
         let mut ids = BTreeSet::new();
         let mut keys = BTreeSet::new();
         let mut transfers = BTreeSet::new();
+        let mut repayment_parts = BTreeSet::new();
         let mut result = vec![];
         for e in edges {
             if e.id <= 0
@@ -302,6 +317,16 @@ impl<'a> Inputs<'a> {
                     if amount != a.amount.magnitude() {
                         return Err(amount_error());
                     }
+                    if let Some(charge) = repayment_charge(a, b) {
+                        if !self.facts[&a.parent].imported || !self.facts[&b.parent].imported {
+                            return Err(incompatible());
+                        }
+                        // 非聚合流水已在 validate 中校验只有一个分项。
+                        if self.facts[&charge.parent].aggregate {
+                            return Err(error("relation_aggregate_unsupported"));
+                        }
+                        repayment_parts.extend([a.id, b.id]);
+                    }
                 }
                 RefundOffset => {
                     if amount.is_zero()
@@ -326,11 +351,23 @@ impl<'a> Inputs<'a> {
             }
             result.push((e, amount));
         }
+        // 按分项限制占用，不限制同一次还款的其他付款分项，也不依赖边的处理顺序。
+        if !repayment_parts.is_empty() {
+            let mut seen = BTreeSet::new();
+            for (edge, _) in &result {
+                for id in [edge.from, edge.to] {
+                    if repayment_parts.contains(&id) && !seen.insert(id) {
+                        return Err(occupied());
+                    }
+                }
+            }
+        }
         Ok(result)
     }
 }
 
-fn representatives(
+/// 用同一个编号标记通过关联直接或间接相连的成员。编号只用于本次计算。
+pub fn representatives(
     ids: impl Iterator<Item = i64>,
     pairs: impl Iterator<Item = (i64, i64)>,
 ) -> BTreeMap<i64, i64> {

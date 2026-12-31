@@ -69649,6 +69649,22 @@
   ],
   "relation_pairs": [
     {
+      "counterparty": "样例商户583",
+      "amount": "48.98",
+      "gap_days": 0,
+      "expected_kind": "refund_offset",
+      "negative_at": "2025-02-03T16:00:00Z",
+      "positive_at": "2025-02-03T16:00:00Z"
+    },
+    {
+      "counterparty": "",
+      "amount": "2500",
+      "gap_days": 0,
+      "expected_kind": "transfer_pair",
+      "negative_at": "2025-01-30T16:00:00Z",
+      "positive_at": "2025-01-30T16:00:00Z"
+    },
+    {
       "counterparty": "测试对象000128",
       "amount": "5000",
       "gap_days": 0,
@@ -71027,12 +71043,28 @@
       "positive_at": "2024-10-22T04:04:24Z"
     },
     {
+      "counterparty": "",
+      "amount": "2500",
+      "gap_days": 0,
+      "expected_kind": "transfer_pair",
+      "negative_at": "2025-01-30T16:00:00Z",
+      "positive_at": "2025-01-30T16:00:00Z"
+    },
+    {
       "counterparty": "测试对象000128",
       "amount": "5000",
       "gap_days": 0,
       "expected_kind": "transfer_pair",
       "negative_at": "2025-01-31T16:00:00Z",
       "positive_at": "2025-01-31T16:00:00Z"
+    },
+    {
+      "counterparty": "样例商户583",
+      "amount": "48.98",
+      "gap_days": 0,
+      "expected_kind": "refund_offset",
+      "negative_at": "2025-02-03T16:00:00Z",
+      "positive_at": "2025-02-03T16:00:00Z"
     },
     {
       "counterparty": "测试对象000128",

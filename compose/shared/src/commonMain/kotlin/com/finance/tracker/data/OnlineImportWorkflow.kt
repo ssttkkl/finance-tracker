@@ -34,9 +34,8 @@ private class OnlineImportWorkflow(
         onStage: suspend (ImportWorkStage) -> Unit, onCommitted: suspend (ImportReceipt) -> Unit,
     ): ImportReceipt {
         onStage(ImportWorkStage.SUBMITTING)
-        val saved = request(true) { confirmOnlineImport(sessionId, command) }
+        val receipt = request(true) { confirmOnlineImport(sessionId, command).savedImportReceipt() }
         onStage(ImportWorkStage.REFRESHING)
-        val receipt = request { openOnlineImportResult(saved).receipt }
         onCommitted(receipt)
         return receipt
     }
@@ -50,17 +49,29 @@ private class OnlineImportWorkflow(
         sessionId: String, command: ImportFrozenCommand, onCommitted: suspend (ImportReceipt) -> Unit,
     ): ImportResolveResult {
         val result = request { resolveOnlineImport(sessionId, command) }
-        val receipt = result.receipt?.let { request { openOnlineImportResult(it).receipt } }
+        val receipt = result.receipt?.savedImportReceipt()
         if (receipt != null) onCommitted(receipt)
         return ImportResolveResult(if (result.status == "retryable") "retry_original" else result.status, receipt)
     }
 
     override suspend fun receipt(receiptId: String) = request {
-        openOnlineImportResult(onlineImportReceipt(receiptId)).receipt
+        onlineImportReceipt(receiptId).savedImportReceipt()
+    }
+
+    override suspend fun withPendingCounts(receipt: ImportReceipt): ImportReceipt {
+        suspend fun read() = request { openOnlineImportResult(receipt) }
+        return try {
+            read()
+        } catch (failure: DomainFailure) {
+            if (failure.code != "read_snapshot_changed") throw failure
+            // 已保存的版本还未出现在读取端，只重读当前收据下的待处理数量。
+            kotlinx.coroutines.delay(250)
+            read()
+        }
     }
 
     override suspend fun receiptByKey(key: String) = request {
-        openOnlineImportResult(onlineImportReceiptByKey(key)).receipt
+        onlineImportReceiptByKey(key).savedImportReceipt()
     }
 
     override suspend fun results(receiptId: String, kind: ImportResultKind, after: String, limit: Int) =

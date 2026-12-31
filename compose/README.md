@@ -253,7 +253,7 @@ ft-cli import preview ~/账单/微信.xlsx --account-id 1
 
 ### 账户与转账
 
-用 `ft-cli account list --json` 查看账户 ID，用 `ft-cli account show "$ACCOUNT_ID" --json` 查看账户资料和分币种余额。余额只统计已入账且尚未删除的流水。多账户支付按各自分摊额计算，未发生交易的币种不列余额。
+用 `ft-cli account list --json` 查看账户 ID，用 `ft-cli account show "$ACCOUNT_ID" --json` 查看账户资料和分币种余额。余额只统计已入账且尚未删除的流水。多账户支付按各自分摊额计算。已确认是同一笔付款或退款的金额只计一次，其他等额分项分别计算。明确的账户间转账影响余额，其他导入的转入和转出不计入。未发生交易的币种不列余额。
 
 ```sh
 ft-cli cash transfer --from-account "$FROM" --to-account "$TO" \
@@ -351,7 +351,7 @@ ft-cli category delete "$ID" --revision "$REVISION" --category-revision "$CATEGO
 
 ### 导入账单
 
-单来源可直接指定账户。多文件或多来源导入与 Compose 的三个步骤对应。CLI 要求全部来源都已选择账户。面向 Compose 的在线预览可保留缺少账户的草稿，不能用 CLI 确认。在线预览只列预计保存项，重复和跳过项单独分页。服务端按显示时区汇总整批预览的逐月收支。单笔详情按需返回原始行、资金分摊和可编辑字段。已识别组合支付的新流水可逐项填写金额和账户，金额填齐后合计必须与原流水一致。在原会话重新打开预览时可恢复账户选择、分摊和整笔修改。在线预览可将新流水留作草稿，也可撤销这项选择。仅含一条流水的条目可按整笔编辑引用重新预览，修改不会覆盖来源原文。账本版本变化后，即使只是账户改名，也需要重新预览。在线计划按操作键确认，原会话可查询实际收据。会话过期后，本人仍可在同一工作区用收据 ID 或原操作键读取已保存的收据。收据按正式流水、草稿、重复、跳过分别计数，刷新账本只更新当前待确认数量。本人可按收据分页读取逐行结果。读取本次待确认时，账本分页请求的 filters 传入 `import_receipt_id`、`confirmation_status="pending"` 和 `hide_zero_amount="false"`，不再传流水 ID 列表。三端导入入口使用在线任务，演示仍使用合成数据。已有流水修改和多成员关联尚未完成迁移。
+单来源可直接指定账户。多文件或多来源导入与 Compose 的三个步骤对应。CLI 和 Compose 均可保留缺少账户的草稿。各入口只能确认本入口生成的预览。在线预览只列预计保存项，重复和跳过项单独分页。服务端按显示时区汇总整批预览的逐月收支。单笔详情按需返回原始行、资金分摊和可编辑字段。已识别组合支付的新流水可逐项填写金额和账户，金额填齐后合计必须与原流水一致。在原会话重新打开预览时可恢复账户选择、分摊和整笔修改。在线预览可将新流水留作草稿，也可撤销这项选择。仅含一条流水的条目可按整笔编辑引用重新预览，修改不会覆盖来源原文。账本版本变化后，即使只是账户改名，也需要重新预览。在线计划按操作键确认，原会话可查询实际收据。会话过期后，本人仍可在同一工作区用收据 ID 或原操作键读取已保存的收据。收据按正式流水、草稿、重复、跳过分别计数，刷新账本只更新当前待确认数量。本人可按收据分页读取逐行结果。读取本次待确认时，账本分页请求的 filters 传入 `import_receipt_id`、`confirmation_status="pending"` 和 `hide_zero_amount="false"`，不再传流水 ID 列表。三端导入入口使用在线任务，演示仍使用合成数据。已有流水修改和多成员关联尚未完成迁移。
 
 | 页面动作 | 命令 | 结果 |
 |---|---|---|
@@ -372,9 +372,9 @@ ft-cli category delete "$ID" --revision "$REVISION" --category-revision "$CATEGO
 
 账户缺少币种时，预览和一步导入都会停止。`missing_currencies` 按账户列出 `account_id`、`name` 和缺少的 `currencies`。用 `account add-currency` 补齐后，重新传入 `--preparation-id` 及账户映射。改选账户时继续使用原来的 `--batch-id`。
 
-按实际返回的引用和账本账户 ID 填写映射。明确选择优先于可靠预选。`--account-id` 仅限一个来源。缺少映射时命令以非零状态退出，标准输出含 `preparation_id`、`missing_sources` 和无法识别来源的 `unresolved_rows`。缺少映射可用同一准备 ID 补齐后重试。`unresolved_rows` 中的建行借记卡或工行信用卡流水缺少本方账号时，需换用包含本方账号的文件重新准备。整批不会提前入账。
+按实际返回的引用和账本账户 ID 填写映射。明确选择优先于可靠预选。`--account-id` 仅限一个来源。未选择账户且没有可靠建议时，预览保留草稿。可以用 `ft-cli import preview --batch-id "$BATCH_ID" --map s1=12` 补选，也可以在入账后补齐草稿。缺少本方账号的建行借记卡或工行信用卡流水按文件保留草稿。工行借记卡仍须提供能识别唯一卡号的文件。
 
-预览返回 `batch_id`、`total`、`items`、`next` 和单来源的 `account_id` 或多来源的 `mappings`。预览和 `review` 的每一项用字符串 `amount` 和币种代码 `currency` 表示金额，例如 `{"amount":"-28","currency":"USD"}`。列表排除重复和跳过项。组合支付账户已选好但金额无法分摊时，保留一笔待分摊草稿。用返回的预览 ID 翻页或确认。
+预览返回 `batch_id`、`total`、`items`、`next` 和已选账户。单来源使用 `account_id`，多来源使用 `mappings`，都未选时省略这两个字段。预览和 `review` 的每一项用字符串 `amount` 和币种代码 `currency` 表示金额，例如 `{"amount":"-28","currency":"USD"}`。列表排除重复和跳过项。组合支付账户已选好但金额无法分摊时，保留一笔待分摊草稿。用返回的预览 ID 翻页或确认。
 
 ```bash
 ft-cli import review "$BATCH_ID" --limit 50 --after 0
@@ -383,13 +383,15 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 `review` 只翻看预计保存的流水。同一订单出现在多份文件中，财务信息和原文字段集合一致时只导入一笔。文件修改时间齐全且互不相同时采用最后修改的文件，否则按 `prepare` 的文件参数顺序采用最后一份。账单中有异常行时，只跳过该行，其余正常导入。`processing` 在 `issue` 中说明原因，包括交易号、时间、金额、币种、收支方向或行结构异常。缺少必需列或文件无法读取时，需重新提供文件。要看跳过、重复或冲突的原因，用 `ft-cli import processing "$BATCH_ID" --limit 50 --after 0` 查看每一行的处理结果。两个列表各自用上一页的 `next` 作为下一页的 `--after`。
 
-同一订单再次导入，若金额、币种、账户、时间、类型及支付组成一致，预览会列出实际变化。更新行带原流水的 `transaction_id`，`changes` 按字段给出 `before` 和 `after`，账单原文的独有变化按列名放在 `changes.source_payload`。确认后 `updated` 统计更新笔数，`inserted` 只统计新增。收支保留手填内容，金额不重复计算。
+同一订单再次导入，若金额、币种、账户、时间、类型及支付组成一致，预览会列出实际变化。更新行带原流水的 `transaction_id`。`changes` 按字段给出 `before` 和 `after`，原文的独有变化按列名放在 `changes.source_payload`。账号、付款方式等敏感内容只标明 `changed=true`，可在有权限的详情中核对。确认后 `updated` 统计更新笔数，`inserted` 只统计新增。收支保留手填内容，金额不重复计算。
 
-`import preview` 和 `import review` 在有建议的行返回 `row_ref` 和 `relation`。同一建议共用 `suggestion_id`，`kind` 为 `refund_offset` 或 `transfer_pair`。`members` 用 `row_ref` 指向本次新增行，用字符串 `transaction_id` 指向已有流水。`action` 为 `defer` 时，确认导入只保存建议，不抵扣退款或合并转账。建议变化后需要重新预览。
+`import preview` 和 `import review` 在有建议的行返回 `row_ref` 和 `relations` 数组。同一建议共用 `suggestion_id`。`kind` 区分退款抵扣 `refund_offset`、转账 `transfer_pair` 和同笔支付 `payment_mirror`。`members` 用 `row_ref` 指向本次新增行，用字符串 `transaction_id` 指向已有流水。`action=accept` 表示随导入确认。`action=defer` 只保存这条建议，已确定的其他关联仍生效。建议变化后需要重新预览。
 
-使用 `ft-cli import preview --batch-id "$BATCH_ID" --decide "$SUGGESTION_ID=accept"` 查看预计合并结果。`defer` 保留待确认建议，`ignore` 关闭建议。可以重复传入 `--decide` 处理不同建议。
+若 `relations[].review_together` 为 `true`，这条同笔消费或退款合并只供核对。按 `suggestion_id` 去重，导入后从收支详情整组处理。不要把这类标识传给 `--decide`。
 
-两笔已有收支的手填值不同时，`relation.conflict_fields` 列出冲突字段名。此时接受建议会返回 `common_field_conflict`。仍可确认原批次，导入后在流水详情选择保留的值。
+处理独立建议时，使用 `ft-cli import preview --batch-id "$BATCH_ID" --decide "$SUGGESTION_ID=accept"` 查看预计合并结果。`defer` 保留待确认建议，`ignore` 关闭建议。可以重复传入 `--decide` 处理不同建议。
+
+两笔已有收支的手填值不同时，`relations[].conflict_fields` 列出冲突字段名。此时接受建议会返回 `common_field_conflict`。仍可确认原批次，导入后在流水详情选择保留的值。
 
 返回改账户时用 `ft-cli import preview --batch-id "$BATCH_ID" --map s2=56`。只改指定来源，其余选择不变，无需重新上传。改选成功后使用新的 `batch_id`。服务端拒绝改选时原预览仍保留。预览结果与 `--account-id` 或任一 `--map` 不一致时，CLI 返回 `import_preview_invalid`，请重新准备文件。准备 ID 和预览 ID 不能混用。
 
@@ -397,9 +399,9 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 确认时不能换账户或传入账本版本。文件、账本变化或预览过期时，重新准备并预览。确认响应中断或收据不完整时，CLI 会按原操作键查询一次。仍无法确定时，错误结果中会列出 `batch_id` 和 `operation_id`。使用 `ft-cli import confirm "$BATCH_ID" --idempotency-key "$OPERATION_ID"` 继续。未指定操作键时，同一批次默认使用同一个键。若返回 `mutation_idempotency_conflict`，说明这个键已用于其他操作或批次，本次确认被拒绝。请先检查原操作和批次，不要直接换键重发。
 
-`ft-cli import run ~/账单/微信.xlsx --account-id 1` 会直接确认入账。也可以用 `ft-cli import run --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` 直接导入准备好的文件。命令会在确认前检查预览对应的准备 ID、账户选择和批次状态。检查失败时停止，不能把返回的批次直接用于确认。
+`ft-cli import run ~/账单/微信.xlsx --account-id 1` 会直接确认入账。也可以用 `ft-cli import run --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` 直接导入准备好的文件。未映射行也会直接保存为草稿。命令在确认前核对准备 ID、账户选择和批次状态，仅读取映射摘要。检查失败时停止，不能把返回的批次直接用于确认。
 
-脚本可用 `ft-cli --json import preview "$FILE"` 获取结构化结果。失败时命令以非零状态退出，标准输出只有一个 JSON 对象。`error.code` 表示原因，`error.parameter` 提示缺少的参数，`error.next_action` 给出可用的处理方法。缺映射或缺币种的详情保留在顶层。若错误码为 `result_unknown`，请按上文的方法用原批次和原操作键查询，避免再次执行一步导入。
+脚本可用 `ft-cli --json import preview "$FILE"` 获取结构化结果。失败时命令以非零状态退出，标准输出只有一个 JSON 对象。`error.code` 表示原因，`error.parameter` 提示缺少的参数，`error.next_action` 给出可用的处理方法。已选账户缺少币种时，详情保留在顶层。若错误码为 `result_unknown`，请按上文的方法用原批次和原操作键查询，避免再次执行一步导入。
 
 现金流水必须明确记录为账单导入、手工记账或手工转账。已有库的适用版本见[数据库启动与恢复](#数据库启动与恢复)。
 

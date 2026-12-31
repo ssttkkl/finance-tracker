@@ -46,9 +46,6 @@ internal fun CashRecordStatusBanner(
     title: String,
     message: String,
     modifier: Modifier = Modifier,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-    enabled: Boolean = true,
 ) {
     Surface(
         color = LocalFinanceColorRoles.current.warningSurface,
@@ -59,51 +56,52 @@ internal fun CashRecordStatusBanner(
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(message, style = MaterialTheme.typography.bodyMedium)
-            if (actionLabel != null && onAction != null) {
-                TextButton(onClick = onAction, enabled = enabled) { Text(actionLabel) }
-            }
         }
     }
 }
 
-@Composable
-internal fun cashDraftIncompleteMessage(fieldPaths: List<String?>, fallbackMessages: List<String>): String {
-    val missing = buildList {
-        for (path in fieldPaths) {
-            val field = path?.substringBefore('[')?.substringBefore('.') ?: continue
-            val label = cashFieldLabel(field) ?: continue
-            add(localizedText(label))
-        }
-    }.distinct()
-    return when {
-        missing.isNotEmpty() -> localizedText("cash_import_draft_incomplete_fields", missing.joinToString("、"))
-        fallbackMessages.any { it.isNotBlank() } -> fallbackMessages.filter { it.isNotBlank() }.distinct().joinToString("\n")
-        else -> localizedText("cash_import_draft_incomplete_fallback")
-    }
+private fun draftFieldLabel(field: String): String? = when (field) {
+    "components" -> "cash_import_split_amounts"
+    "components.account_id" -> "cash_draft_payment_account"
+    "components.amount" -> "cash_draft_payment_amount"
+    "components.currency" -> "cash_draft_payment_currency"
+    else -> cashFieldLabel(field)
 }
 
 @Composable
-internal fun CashStatementDisclosure(
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
-    testTag: String,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(modifier.fillMaxWidth()) {
-        TextButton(onClick = onToggle, modifier = Modifier.fillMaxWidth().testTag(testTag)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text(localizedText("cash_statement_content"), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                Text(localizedText(if (expanded) "cash_import_collapse" else "cash_import_process"))
-            }
+internal fun cashDraftStatusMessage(record: CashCurrentRecord, edit: CashDraftEdit?): String {
+    if (edit != null && edit.hasChanges) {
+        val labels = edit.missingFields.mapNotNull(::draftFieldLabel).map { localizedText(it) }
+        val missing = if (labels.isEmpty()) null else localizedText("cash_import_draft_incomplete_fields", labels.joinToString("、"))
+        val problem = edit.fieldErrors.firstOrNull()?.let { localizedText(it.messageKey) }
+            ?: if (edit.patch == null) localizedText("cash_draft_check_edits") else null
+        return listOfNotNull(missing, problem).joinToString("\n").ifEmpty { localizedText("cash_draft_unsaved") }
+    }
+    val problems = cashDraftEditingIssues(record)
+    val missing = record.savedDraftMissingFields()
+    if (missing.isEmpty() && problems.isEmpty()) return localizedText("cash_confirmation_pending")
+    return cashDraftIncompleteMessage(
+        problems.map { ImportIssue(it.code, it.message, it.fieldPath, it.blockingScope, it.nextAction) }, missing,
+    )
+}
+
+@Composable
+internal fun cashDraftIncompleteMessage(issues: List<ImportIssue>, missingFields: List<String> = emptyList()): String {
+    val fields = missingFields.mapNotNull(::draftFieldLabel).map { localizedText(it) }.toMutableSet()
+    val messages = mutableSetOf<String>()
+    for (issue in issues) {
+        val field = draftMissingField(issue.code, issue.fieldPath)
+        val label = when (issue.code) {
+            "incomplete_record", "posting_incomplete" -> field?.let(::cashFieldLabel)
+            else -> field?.let(::draftFieldLabel)
         }
-        if (expanded) {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                content = content,
-            )
-        }
+        if (label != null) fields += localizedText(label)
+        else if (issue.code !in setOf("incomplete_record", "posting_incomplete") && issue.message.isNotBlank()) messages += issue.message
+    }
+    val missing = if (fields.isEmpty()) null else localizedText("cash_import_draft_incomplete_fields", fields.joinToString("、"))
+    return (listOfNotNull(missing) + messages).joinToString("\n").ifEmpty {
+        if (issues.isNotEmpty() && issues.all { it.code == "posting_incomplete" }) localizedText("cash_confirmation_pending")
+        else localizedText("cash_import_draft_incomplete_fallback")
     }
 }
 

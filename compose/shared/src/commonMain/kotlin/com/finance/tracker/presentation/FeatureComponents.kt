@@ -29,6 +29,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -385,8 +386,10 @@ internal fun ChoicePicker(
     sectionOf: ((String) -> ChoiceSection?)? = null,
     errorMessage: String? = null,
 ) {
-    var internalExpanded by remember(label, semanticId) { mutableStateOf(false) }
-    val expanded = menuExpanded ?: internalExpanded
+    val webAnchor = if (LocalWebFormMenus.current) remember { WebMenuAnchor() } else null
+    val menuEnabled = webAnchor == null || enabled
+    var internalExpanded by remember(label, semanticId, menuEnabled) { mutableStateOf(false) }
+    val expanded = menuEnabled && (menuExpanded ?: internalExpanded)
     val menuBringIntoViewRequester = remember { BringIntoViewRequester() }
     LaunchedEffect(expanded, autoScrollMenuIntoView) {
         if (expanded && autoScrollMenuIntoView) menuBringIntoViewRequester.bringIntoView()
@@ -394,6 +397,7 @@ internal fun ChoicePicker(
     val selectedLabel = options.firstOrNull { it.first == value }?.second ?: value.ifEmpty { localizedText("copy_778fc8f994") }
     val fieldLabel: (@Composable () -> Unit)? = if (label.isBlank()) null else { { Text(label) } }
     val updateExpanded: (Boolean) -> Unit = { nextExpanded ->
+        if (!nextExpanded) webAnchor?.focus?.requestFocus()
         internalExpanded = nextExpanded
         onMenuExpandedChange?.invoke(nextExpanded)
     }
@@ -428,28 +432,20 @@ internal fun ChoicePicker(
             isError = errorMessage != null,
             supportingText = errorMessage?.let { { Text(it) } },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier.menuAnchor()
+            modifier = (webAnchor?.modifier ?: Modifier)
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled = menuEnabled)
                 .fillMaxWidth()
                 .then(if (semanticId == null) Modifier else Modifier.testTag(semanticId))
                 .then(when {
+                    webAnchor != null -> Modifier.webFormLabel(accessibleLabel ?: label.ifBlank { selectedLabel }, errorMessage)
                     accessibleLabel != null -> Modifier.semantics { contentDescription = accessibleLabel }
                     label.isBlank() -> Modifier.semantics { contentDescription = selectedLabel }
                     else -> Modifier
                 }),
         )
-        ExposedDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { updateExpanded(false) },
-            modifier = Modifier.testTag("choice-overlay-menu")
-                .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && expanded) {
-                        dismissMenuFromEscape()
-                        true
-                    } else false
-                },
-        ) {
+        val menuContent: @Composable ((Int) -> Modifier) -> Unit = { itemModifier ->
             var previousSection: String? = null
-            options.forEach { (optionValue, optionLabel) ->
+            options.forEachIndexed { index, (optionValue, optionLabel) ->
                 val section = sectionOf?.invoke(optionValue)
                 if (section != null && section.key != previousSection) {
                     if (previousSection != null) HorizontalDivider(Modifier.padding(vertical = 4.dp))
@@ -463,13 +459,32 @@ internal fun ChoicePicker(
                 }
                 DropdownMenuItem(
                     text = { Text(optionLabel) },
+                    enabled = menuEnabled,
                     onClick = {
                         onSelected(optionValue)
                         updateExpanded(false)
                     },
-                    modifier = Modifier.testTag("choice-option-$optionValue"),
+                    modifier = itemModifier(index).testTag("choice-option-$optionValue"),
                     contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding,
                 )
+            }
+        }
+        if (webAnchor != null) {
+            if (expanded) WebFormMenu(webAnchor, options.size, options.indexOfFirst { it.first == value },
+                onDismiss = { updateExpanded(false) }, content = menuContent)
+        } else {
+            ExposedDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { updateExpanded(false) },
+                modifier = Modifier.testTag("choice-overlay-menu")
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && expanded) {
+                            dismissMenuFromEscape()
+                            true
+                        } else false
+                    },
+            ) {
+                menuContent { Modifier }
             }
         }
     }

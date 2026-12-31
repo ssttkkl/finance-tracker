@@ -19,8 +19,8 @@ for _ in $(seq 1 40); do curl -s "$B/ledger/version" >/dev/null 2>&1 && break; s
 python3 "$ROOT/scripts/verify/fault.py" "http://127.0.0.1:$PORT"
 STATUS=$?
 
-# 隐私：服务端日志不得出现账单载荷里的金额、对方、备注
-LEAK=$(grep -c -E '故障演练|星巴克|28\.00' "$D/s.log")
+# 合成金额大于 59，避免将时间戳的秒和小数秒识别为金额。商户和备注也不得出现在日志中。
+LEAK=$(grep -c -E '故障演练|星巴克|128\.37' "$D/s.log")
 echo "日志载荷泄露: $LEAK"
 [ "$LEAK" -eq 0 ] || STATUS=1
 echo "storage errors: $(grep -c 'storage error' "$D/s.log")"

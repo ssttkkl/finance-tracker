@@ -12,6 +12,15 @@ import androidx.compose.ui.unit.dp
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
 
+internal val ImportProjectedItem.reviewAmount: String? get() = netAmount ?: display.amount
+
+@Composable
+internal fun ImportProjectedItem.reviewAccounts(): String {
+    val missing = attentionReasons.any { it.code == "account_missing" || it.code == "funding_unrecognized" }
+    val labels = if (missing) display.accounts + localizedText("cash_import_account_needed") else display.accounts
+    return labels.joinToString("、").ifEmpty { localizedText("display_not_provided") }
+}
+
 @Composable
 internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportItemDetail?, planId: String, busy: Boolean,
     sizeClass: WindowSizeClass, accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions,
@@ -24,39 +33,40 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
             .padding(top = if (sizeClass == WindowSizeClass.COMPACT) 0.dp else 24.dp, bottom = 16.dp).testTag("cash.import.detail"),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             SessionConnectionNotice()
-            val recordType = detail?.members?.firstOrNull()?.fields?.fields?.get("record_type")?.cashText()
-                ?.let { cashRecordTypeLabel(it, options) }
-            if (item.isUpdate) {
-                CashRecordSummary(cashAmountWithCurrencyLabel(item.display.amount, item.display.currency),
-                    item.display.amount?.startsWith("-") == true, null,
-                    listOfNotNull(item.display.accounts.joinToString("、"), localDateTimeDisplayLabel(item.display.occurredAt)).joinToString(" · "),
-                    emptyList(), amountTag = "cash.import.amount")
-            } else CashRecordSummary(if (item.display.amount == null) localizedText("cash_import_amount_unknown") else cashAmountWithCurrencyLabel(item.display.amount, item.display.currency), item.display.amount?.startsWith("-") == true,
-                item.display.counterparty, listOfNotNull(recordType, localDateTimeDisplayLabel(item.display.occurredAt)).joinToString(" · "),
-                buildList {
-                    add("copy_c3d92b20c8" to item.display.accounts.joinToString("、").ifEmpty { localizedText("display_not_provided") })
+            val recordType = cashRecordTypeAndSubtypeLabel(item.display.recordType, item.display.recordSubtype, options)
+            val amount = item.reviewAmount
+            val amountLabel = if (amount == null) localizedText("cash_import_amount_unknown") else cashAmountWithCurrencyLabel(amount, item.display.currency)
+            val components = detail?.members?.singleOrNull()?.fields?.fields?.get("components") as? StructuredArray
+            val showParts = components != null && components.values.size > 1 && !item.isUpdate
+            CashRecordSummary(
+                amountLabel, amount?.startsWith("-") == true, item.display.counterparty.takeUnless { item.isUpdate },
+                listOfNotNull(if (item.isUpdate) item.reviewAccounts() else recordType,
+                    localDateTimeDisplayLabel(item.display.occurredAt)).joinToString(" · "),
+                if (item.isUpdate) emptyList() else buildList {
+                    if (!showParts) add("copy_c3d92b20c8" to item.reviewAccounts())
                     add("copy_a42e73f0a7" to cashCategoryDisplayPath(categories.firstOrNull { it.id == item.display.categoryId }))
                     item.display.note?.takeIf { it.isNotBlank() }?.let { add("copy_e0361480e3" to it) }
                 }, amountTag = "cash.import.amount")
             val issues = (detail?.issues.orEmpty() + item.attentionReasons).distinctBy { it.code to it.fieldPath }
             val statusTitle = when {
                 item.isUpdate -> null
-                item.anticipatedState == "draft" -> localizedText("cash_import_draft")
+                item.anticipatedState == "draft" -> localizedText("cash_import_draft_tag")
                 issues.isNotEmpty() -> localizedText("cash_import_pending_title")
                 else -> null
             }
             val statusBody = when {
-                item.anticipatedState == "draft" -> {
-                    cashDraftIncompleteMessage(
-                        issues.filter { it.code in setOf("incomplete_record", "posting_incomplete") }.map { it.fieldPath },
-                        issues.map { it.message },
-                    )
-                }
+                item.anticipatedState == "draft" -> cashDraftIncompleteMessage(issues)
                 issues.isNotEmpty() -> issues.joinToString("\n") { it.message }.ifBlank { localizedText("cash_import_excluded_statistics") }
                 else -> null
             }
             if (statusTitle != null && statusBody != null) {
                 CashRecordStatusBanner(statusTitle, statusBody, Modifier.testTag("cash.import.status"))
+            }
+            if (showParts) {
+                Column(Modifier.fillMaxWidth().testTag("cash.import.components"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(localizedText("cash_account_allocations"), style = MaterialTheme.typography.titleSmall)
+                    CashSourcePatchValue("components", components, accounts)
+                }
             }
             if (busy) TaskProgressIndicator()
             errorCode?.let { Text(ledgerErrorText(it), color = MaterialTheme.colorScheme.error) }
@@ -88,7 +98,7 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                 if (hasAssociation) CashImportDisclosure(
                     localizedText(if (suggestionsOnly) "cash_detail_suggestion" else "copy_f46e36d281"), associationExpanded,
                     onClick = { associationExpanded = !associationExpanded },
-                    modifier = Modifier.testTag("cash.import.associations-toggle")) {
+                    testTag = "cash.import.associations-toggle") {
                     val peers = detail.relationMembers.associateBy { ImportMemberRef(it.rowRef, it.transactionId) }
                     val grouped = relationEffects.flatMap { it.members }.toSet() + relationChoices.flatMap { it.members }
                     val ungroupedMembers = detail.members.filterNot { ImportMemberRef(it.rowRef, it.transactionId) in grouped }
@@ -97,18 +107,29 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                         ungroupedMembers.forEach { CashImportMemberSummary(it, accounts) }
                     }
                     relationEffects.forEach { effect ->
-                        val title = if (effect.effect == "merge") localizedText("cash_import_merge_saved_refund")
-                            else cashRelationTypeLabel(effect.kind, options)
+                        val title = when (effect.effect) {
+                            "existing" -> localizedText("cash_import_existing_refund")
+                            "merge" -> localizedText("cash_import_merge_saved_refund")
+                            else -> cashRelationTypeLabel(effect.kind, options)
+                        }
                         Text(title, style = MaterialTheme.typography.titleSmall)
                         CashImportRelationMembers(effect.members, peers + detail.members.associateBy { ImportMemberRef(it.rowRef, it.transactionId) }, accounts)
                     }
                     relationChoices.forEach { group ->
                         Column(Modifier.fillMaxWidth().testTag("cash.import.relation-${group.suggestionId}"),
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(group.kind?.let { cashRelationTypeLabel(it, options) } ?: localizedText("cash_import_related_entries"),
-                                style = MaterialTheme.typography.titleSmall)
-                            Text(localizedText(if (group.action == "accept") "cash_import_pair_proposed" else "cash_import_pair_unmerged"),
-                                style = MaterialTheme.typography.bodyMedium)
+                            val title = when {
+                                group.reviewTogether && item.display.recordType == "refund" -> localizedText("cash_import_same_refund")
+                                group.kind != null -> cashRelationTypeLabel(group.kind, options)
+                                else -> localizedText("cash_import_related_entries")
+                            }
+                            Text(title, style = MaterialTheme.typography.titleSmall)
+                            val status = when {
+                                group.reviewTogether -> "cash_import_review_together"
+                                group.action == "accept" -> "cash_import_pair_proposed"
+                                else -> "cash_import_pair_unmerged"
+                            }
+                            Text(localizedText(status), style = MaterialTheme.typography.bodyMedium)
                             group.code?.let { code -> cashRelationErrorText(code)?.let { Text(it, color = MaterialTheme.colorScheme.error) } }
                             if (group.candidates.isEmpty()) {
                                 CashImportRelationMembers(group.members, peers, accounts)
@@ -137,8 +158,8 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                     }
                 }
                 HorizontalDivider()
-                CashStatementDisclosure(expanded == "sources",
-                    onToggle = { expanded = if (expanded == "sources") null else "sources" },
+                CashImportDisclosure(localizedText("cash_statement_content"), expanded == "sources",
+                    onClick = { expanded = if (expanded == "sources") null else "sources" },
                     testTag = "cash.import.sources") {
                     detail.members.distinctBy { ImportMemberRef(it.rowRef, it.transactionId) }.forEach { member ->
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -156,19 +177,10 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
 }
 
 @Composable
-private fun CashImportDetailSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
-        HorizontalDivider()
-        content()
-    }
-}
-
-@Composable
 private fun CashImportDisclosure(title: String, expanded: Boolean, onClick: () -> Unit,
-    modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier.fillMaxWidth()) {
-        TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+    testTag: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().testTag(testTag)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                 Text(localizedText(if (expanded) "cash_import_collapse" else "cash_import_process"))
@@ -199,7 +211,9 @@ internal fun CashImportMemberSummary(member: ImportMemberDetail, accounts: List<
             Text(fields["counterparty"].cashText().orEmpty().ifBlank { "—" }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             Text(cashAmountWithCurrencyLabel(fields["amount"].cashText(), fields["currency"].cashText()), style = MaterialTheme.typography.titleSmall)
         }
-        Text(cashImportMemberAccountLabel(fields, accounts), style = MaterialTheme.typography.bodySmall)
+        val components = fields["components"] as? StructuredArray
+        if (components != null && components.values.size > 1) CashSourcePatchValue("components", components, accounts)
+        else Text(cashImportMemberAccountLabel(fields, accounts), style = MaterialTheme.typography.bodySmall)
         Text(localDateTimeDisplayLabel(fields["occurred_at"].cashText()), style = MaterialTheme.typography.bodySmall)
         fields["note"].cashText()?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }

@@ -3,6 +3,8 @@ package com.finance.tracker.presentation
 import com.finance.tracker.domain.*
 import kotlin.random.Random
 
+internal val closedImportSessions = setOf("import_batch_expired", "import_batch_not_found", "import_batch_already_committed")
+
 enum class ImportTaskPhase { PREPARE, REVIEW, RESULT }
 enum class ImportSubmissionState { IDLE, SAVING, UNKNOWN, CHECKING, RETRY_ORIGINAL, COMPLETE }
 data class ImportTaskRequest(val taskId: Long, val sequence: Long)
@@ -18,8 +20,6 @@ data class ImportTaskUiState(
     val mergeSameNameAcrossChannels: Boolean = true,
     val plan: ImportPlan? = null,
     val choices: ImportChoiceSet = ImportChoiceSet(),
-    val items: List<ImportProjectedItem> = emptyList(),
-    val nextCursor: String? = null,
     val itemsInitialized: Boolean = false,
     val filter: String = "all",
     val requestedFilter: String? = null,
@@ -49,6 +49,7 @@ data class ImportTaskUiState(
     val activelyImporting: Boolean get() = busy && activeRequest != null && internalFailure == null &&
         (hasSubmission || workStage != null)
     val hasSubmission: Boolean get() = frozenCommand != null
+    val receiptSaveFailed: Boolean get() = receipt != null && errorCode == "import_receipt_save_failed"
     val needsNewLedgerPreview: Boolean get() = receipt == null && frozenCommand != null &&
         errorCode == "ledger_version_mismatch" && submission == ImportSubmissionState.UNKNOWN
     val showRecoveryAction: Boolean get() = receipt == null &&
@@ -58,7 +59,7 @@ data class ImportTaskUiState(
         !needsContextRefresh && !hasSubmission && receipt == null && receiptToFetch == null && (context == null || context.state == "open")
     val canEdit: Boolean get() = canEditIgnoringBusy && !busy
     val canAdjustRejectedPreviewFiles: Boolean get() = previewContentRejected && plan == null && canEditIgnoringBusy
-    val canAddFiles: Boolean get() = internalFailure == null && recoveryReady && submission == ImportSubmissionState.IDLE && !hasSubmission && receipt == null &&
+    val canAddFiles: Boolean get() = (!needsContextRefresh || busy) && internalFailure == null && recoveryReady && submission == ImportSubmissionState.IDLE && !hasSubmission && receipt == null &&
         receiptToFetch == null && phase == ImportTaskPhase.PREPARE && (context == null || context.state == "open")
     val canConfirm: Boolean get() = canEdit && phase == ImportTaskPhase.REVIEW && itemsInitialized && !previewDirty && !needsContextRefresh &&
         plan?.canCommit == true && context?.revision == plan.sessionRevision
@@ -111,11 +112,14 @@ data class ImportTaskUiState(
         val restored = if (preserveLocal) serverChoices.copy(accountSelections =
             choices.accountSelections.filter { it.sourceAccountRef in validRefs } +
                 serverChoices.accountSelections.filter { it.sourceAccountRef !in existingRefs }) else serverChoices
-        val normalizedSelections = if (mergeSameNameAcrossChannels)
-            normalizeMergedAccountSelections(value.sourceAccounts, restored.accountSelections) else restored.accountSelections
-        val normalizedChoices = restored.copy(accountSelections = normalizedSelections)
+        // 恢复时保留原计划的独立映射，显式开启合并才清空冲突。
+        val restoringPlan = value.lastPlanId != null && !preserveLocal
+        val merge = mergeSameNameAcrossChannels && (!restoringPlan || !hasIndependentSelections(value.sourceAccounts, restored.accountSelections))
+        val normalizedChoices = if (merge && !restoringPlan) restored.copy(
+            accountSelections = normalizeMergedAccountSelections(value.sourceAccounts, restored.accountSelections)) else restored
         return copy(phase = ImportTaskPhase.PREPARE, context = value, choices = normalizedChoices, plan = null,
-            items = emptyList(), nextCursor = null, itemsInitialized = false, details = emptyMap(),
+            mergeSameNameAcrossChannels = merge,
+            itemsInitialized = false, details = emptyMap(),
             processingItems = emptyList(), processingNextCursor = null, processingInitialized = false,
             receiptToFetch = value.receiptId, previewDirty = preserveLocal || normalizedChoices != restored,
             previewContentRejected = previewContentRejected && context?.sessionId == value.sessionId && value.state == "open",
@@ -128,8 +132,7 @@ data class ImportTaskUiState(
         val selected = if ((value.itemCounts["pending"] ?: 0L) == 0L) "all" else requestedFilter ?: "pending"
         return copy(phase = ImportTaskPhase.REVIEW, plan = value, choices = submitted,
             context = context.copy(revision = value.sessionRevision, lastPlanId = value.planId, lastChoices = submitted),
-            items = if (selected == "all") value.items else emptyList(),
-            nextCursor = value.nextCursor.takeIf { selected == "all" }, filter = selected,
+            filter = selected,
             itemsInitialized = selected == "all" && (value.itemCounts["all"] ?: value.items.size.toLong()) == 0L,
             details = emptyMap(), processingItems = emptyList(), processingNextCursor = null, processingInitialized = false,
             previewDirty = false, previewContentRejected = false, needsContextRefresh = false, errorCode = null, errorDiagnostic = null)
@@ -139,7 +142,7 @@ data class ImportTaskUiState(
         if (!canEdit) return this
         if (context?.sourceAccounts?.none { it.sourceAccountRef == sourceRef } != false ||
             target.accountId == null && target.revision != null || target.accountId != null && (target.revision ?: 0) <= 0) invalidTaskChoice()
-        val refs = accountSelectionCluster(context?.sourceAccounts.orEmpty(), sourceRef, mergeSameNameAcrossChannels)
+        val refs = accountSelectionCluster(context.sourceAccounts, sourceRef, mergeSameNameAcrossChannels)
         val updated = choices.accountSelections.filterNot { it.sourceAccountRef in refs } +
             if (target.accountId == null) emptyList() else refs.map { ImportAccountSelection(it, target) }
         return copy(choices = choices.copy(accountSelections = updated), previewDirty = true, errorCode = null, errorDiagnostic = null)
@@ -172,7 +175,7 @@ data class ImportTaskUiState(
 
     fun rejectPreviewContent(code: String): ImportTaskUiState = copy(
         phase = ImportTaskPhase.PREPARE, plan = null,
-        items = emptyList(), nextCursor = null, itemsInitialized = false, details = emptyMap(),
+        itemsInitialized = false, details = emptyMap(),
         processingItems = emptyList(), processingNextCursor = null, processingInitialized = false,
         previewDirty = true, previewContentRejected = true, needsContextRefresh = false,
         errorCode = code, errorDiagnostic = null)
@@ -191,13 +194,13 @@ data class ImportTaskUiState(
         if (!canEdit || plan == null) return this
         if (value !in setOf("all", "confirmed", "pending")) invalidTaskChoice()
         if (filter == value) return copy(requestedFilter = value)
-        return copy(filter = value, requestedFilter = value, items = emptyList(), nextCursor = null, itemsInitialized = false, errorCode = null, errorDiagnostic = null)
+        return copy(filter = value, requestedFilter = value, itemsInitialized = false, errorCode = null, errorDiagnostic = null)
     }
 
-    fun acceptItemPage(request: ImportTaskRequest, planId: String, requestedFilter: String, page: ImportItemPage, append: Boolean): ImportTaskUiState {
-        if (activeRequest != request || receipt != null || phase == ImportTaskPhase.RESULT || plan?.planId != planId || filter != requestedFilter || hasSubmission) return this
-        return copy(items = ((if (append) items else emptyList()) + page.items).distinctBy { it.itemId },
-            nextCursor = page.nextCursor, itemsInitialized = true, errorCode = null, errorDiagnostic = null)
+    fun itemsLoaded(planId: String, loadedFilter: String): ImportTaskUiState {
+        if (phase != ImportTaskPhase.REVIEW || hasSubmission || receipt != null || itemsInitialized ||
+            plan?.planId != planId || filter != loadedFilter) return this
+        return copy(itemsInitialized = true)
     }
 
     fun acceptDetail(request: ImportTaskRequest, planId: String, detail: ImportItemDetail): ImportTaskUiState {
@@ -255,7 +258,7 @@ data class ImportTaskUiState(
             "pending" -> copy(submission = ImportSubmissionState.UNKNOWN, busy = false, errorCode = null, errorDiagnostic = null)
             "retry_original" -> copy(submission = ImportSubmissionState.RETRY_ORIGINAL, busy = false, errorCode = null, errorDiagnostic = null)
             "not_committed" -> copy(phase = ImportTaskPhase.PREPARE, submission = ImportSubmissionState.IDLE,
-                frozenCommand = null, plan = null, items = emptyList(), nextCursor = null, itemsInitialized = false,
+                frozenCommand = null, plan = null, itemsInitialized = false,
                 details = emptyMap(), processingItems = emptyList(), processingNextCursor = null, processingInitialized = false,
                 previewDirty = true, needsContextRefresh = true, busy = false, receiptToFetch = null, errorCode = null, errorDiagnostic = null)
             else -> copy(submission = ImportSubmissionState.UNKNOWN, busy = false, errorCode = "request_failed", errorDiagnostic = null)
@@ -287,26 +290,33 @@ data class ImportTaskUiState(
         return copy(phase = ImportTaskPhase.RESULT, resultFiles = if (keepFiles) plan?.files ?: resultFiles else emptyList(),
             plan = null, receipt = value, receiptToFetch = null, frozenCommand = null,
             submission = ImportSubmissionState.COMPLETE, busy = false, errorCode = null, errorDiagnostic = null,
-            items = emptyList(), nextCursor = null, itemsInitialized = false, details = emptyMap(),
+            itemsInitialized = false, details = emptyMap(),
             processingItems = emptyList(), processingNextCursor = null, processingInitialized = false)
     }
 }
 
-/** 同名来源账户合并：名称相同即为一组（≥2 个），与来源渠道及同名候选数量无关。 */
-internal fun mergeableAccountClusters(accounts: List<ImportSourceAccount>): List<List<ImportSourceAccount>> =
-    accounts.groupBy { it.displayName }.values.filter { it.size > 1 }
+internal fun importAccountsByName(accounts: List<ImportSourceAccount>): List<List<ImportSourceAccount>> =
+    accounts.groupBy { it.displayName }.values.toList()
 
 private fun accountSelectionCluster(
     accounts: List<ImportSourceAccount>, sourceRef: String, mergeEnabled: Boolean,
-): List<String> = if (mergeEnabled) mergeableAccountClusters(accounts)
+): List<String> = if (mergeEnabled) importAccountsByName(accounts)
     .firstOrNull { cluster -> cluster.any { it.sourceAccountRef == sourceRef } }
     ?.map { it.sourceAccountRef } ?: listOf(sourceRef) else listOf(sourceRef)
+
+private fun hasIndependentSelections(accounts: List<ImportSourceAccount>, selections: List<ImportAccountSelection>): Boolean {
+    val targets = selections.associate { it.sourceAccountRef to it.target }
+    return importAccountsByName(accounts).any { cluster ->
+        cluster.map { targets[it.sourceAccountRef]?.takeIf { target -> target.accountId != null } }.distinct().size > 1
+    }
+}
 
 private fun normalizeMergedAccountSelections(
     accounts: List<ImportSourceAccount>, selections: List<ImportAccountSelection>,
 ): List<ImportAccountSelection> {
     var result = selections.distinctBy { it.sourceAccountRef }
-    for (cluster in mergeableAccountClusters(accounts)) {
+    for (cluster in importAccountsByName(accounts)) {
+        if (cluster.size == 1) continue
         val refs = cluster.map { it.sourceAccountRef }.toSet()
         val targets = cluster.map { source -> result.firstOrNull { it.sourceAccountRef == source.sourceAccountRef }?.target }
         result = result.filterNot { it.sourceAccountRef in refs }

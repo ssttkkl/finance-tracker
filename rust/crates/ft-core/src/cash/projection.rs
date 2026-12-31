@@ -15,6 +15,7 @@ pub struct Fact {
     pub currency: Option<String>,
     pub source: String,
     pub source_key: Vec<String>,
+    pub imported: bool,
     pub funding: Option<i64>,
     pub aggregate: bool,
     pub draft: bool,
@@ -119,13 +120,18 @@ impl Fact {
     }
 }
 
-pub fn signed_economic(amount: &Amount) -> &'static str {
+/// 单笔正式流水与未合并的导入预览共用同一口径。业务零元没有收支方向。
+pub fn standalone_economic(kind: &str, subtype: &str, amount: &Amount) -> Option<&'static str> {
     if amount.is_zero() {
-        "internal_transfer"
+        None
+    } else if matches!(kind, "transfer_in" | "transfer_out")
+        && subtype == "internal_account_transfer"
+    {
+        Some("internal_transfer")
     } else if amount.negative() {
-        "expense"
+        Some("expense")
     } else {
-        "income"
+        Some("income")
     }
 }
 
@@ -138,14 +144,18 @@ impl Projection {
         }
     }
     fn single(f: &Fact) -> FtResult<Self> {
-        let zero =
-            f.amount.as_ref().is_some_and(Amount::is_zero) && f.funding.is_none() && !f.draft;
+        let adjustment = !f.draft
+            && f.funding.is_none()
+            && f.amount.as_ref().is_some_and(Amount::is_zero)
+            && (!f.imported || f.source_key.is_empty());
         let economic = if f.draft {
             None
-        } else if zero || f.funding.is_some() {
+        } else if adjustment || f.funding.is_some() {
             Some("internal_transfer")
         } else {
-            Some(f.amount.as_ref().map_or("income", signed_economic))
+            f.amount
+                .as_ref()
+                .and_then(|amount| standalone_economic(&f.record_type, &f.subtype, amount))
         };
         Ok(Self {
             root: f.id,
@@ -155,12 +165,12 @@ impl Projection {
                 f.amount.clone()
             },
             economic,
-            visible: !zero,
-            hidden: zero.then_some("balance_adjustment"),
+            visible: !adjustment,
+            hidden: adjustment.then_some("balance_adjustment"),
             label: if f.funding.is_some() {
                 Some("bank_security_transfer")
             } else {
-                zero.then_some("balance_adjustment")
+                adjustment.then_some("balance_adjustment")
             },
             members: vec![f.id],
             roles: BTreeMap::from([(f.id, BTreeSet::from(["root"]))]),

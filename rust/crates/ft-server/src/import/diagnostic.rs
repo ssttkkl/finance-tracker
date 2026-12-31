@@ -1,7 +1,6 @@
 use super::{pages::refs, Entry};
 use crate::diagnostics::frames;
 use ft_core::{FtError, FtResult};
-use ft_import::SourcePosition;
 use serde_json::{json, Value};
 use std::{cell::RefCell, future::Future};
 
@@ -112,13 +111,9 @@ fn location(entry: &Entry, session: &str, index: usize) -> Value {
     let (row, file) = refs(entry, session, index);
     let mut value = json!({"row_ref":row,"file_ref":file});
     let line = &entry.data.scan.lines[index];
-    if let Some(origin) = entry.data.files[line.file].document.position {
-        let kind = match origin {
-            SourcePosition::CsvRecord(_) => "csv_record",
-            SourcePosition::WorksheetRow(_) => "worksheet_row",
-        };
+    if let Some((kind, number)) = entry.source_position(line) {
         value["position_kind"] = json!(kind);
-        value["row_number"] = json!(entry.source_line(line));
+        value["row_number"] = json!(number);
     }
     value
 }

@@ -90,7 +90,7 @@ data class OnlineDetailRequestDto(
 
 @Serializable
 data class OnlinePlanComponentDto(
-    @SerialName("source_account_ref") val sourceAccountRef: String,
+    @SerialName("source_account_ref") val sourceAccountRef: String?,
     val label: String,
     @SerialName("account_id") val accountId: String?,
     val amount: String?,
@@ -153,6 +153,7 @@ data class OnlinePlanRelationDto(
     @SerialName("is_primary") val isPrimary: Boolean,
     val peer: OnlinePlanPeerDto,
     @SerialName("merged_refund") val mergedRefund: OnlineMergedRefundDto?,
+    @SerialName("review_together") val reviewTogether: Boolean? = null,
 )
 
 @Serializable
@@ -172,6 +173,7 @@ data class OnlinePlanDetailDto(
     val components: List<OnlinePlanComponentDto>,
     val changes: List<OnlineSourceChangeDto>,
     val relations: List<OnlinePlanRelationDto>,
+    @SerialName("source_occurred_at") val sourceOccurredAt: String? = null,
 )
 
 @Serializable
@@ -272,6 +274,8 @@ data class OnlineSkippedRowDto(
     @SerialName("planned_action") val plannedAction: String,
     val code: String,
     val message: String,
+    @SerialName("position_kind") val positionKind: String? = null,
+    @SerialName("row_number") val rowNumber: Int? = null,
 )
 
 @Serializable

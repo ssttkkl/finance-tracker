@@ -65,7 +65,7 @@
       "preview_item_id": "String"
     },
     "OnlinePlanComponent": {
-      "source_account_ref": "String",
+      "source_account_ref": "String?",
       "label": "String",
       "account_id": "String?",
       "amount": "String?",
@@ -115,7 +115,8 @@
       "action": "String",
       "is_primary": "bool",
       "peer": "OnlinePlanPeer",
-      "merged_refund": "OnlineMergedRefund?"
+      "merged_refund": "OnlineMergedRefund?",
+      "review_together": "bool?"
     },
     "OnlinePlanDetail": {
       "session_id": "String",
@@ -132,7 +133,8 @@
       "account_id": "String?",
       "components": "OnlinePlanComponent[]",
       "changes": "OnlineSourceChange[]",
-      "relations": "OnlinePlanRelation[]"
+      "relations": "OnlinePlanRelation[]",
+      "source_occurred_at": "String?"
     },
     "OnlineSummaryRequest": {
       "session_id": "String",
@@ -214,7 +216,9 @@
       "file_ref": "String",
       "planned_action": "String",
       "code": "String",
-      "message": "String"
+      "message": "String",
+      "position_kind": "String?",
+      "row_number": "i32?"
     },
     "CreateOnlinePlan": {
       "session_id": "String",
@@ -671,6 +675,9 @@
     }
   },
   "kotlin_defaults": {
+    "OnlinePlanDetail": { "source_occurred_at": "null" },
+    "OnlinePlanRelation": { "review_together": "null" },
+    "OnlineSkippedRow": { "position_kind": "null", "row_number": "null" },
     "OnlineImportFile": { "selection_order": "null" },
     "CreateOnlinePlan": { "entry_choices": "null", "row_choices": "null" },
     "ManualTransferCommand": {"to_amount": "null", "note": "null"},

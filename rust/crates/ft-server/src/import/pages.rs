@@ -42,7 +42,7 @@ impl Index {
             if entry.plan.relations.folded(row.index) {
                 continue;
             }
-            let time = LedgerTime::parse_stored_text(&row.occurred_at_utc)?;
+            let time = display_time(entry, row)?;
             ordered.push((time.micros(), row.index, i));
         }
         ordered.sort_unstable_by(|a, b| b.cmp(a));
@@ -90,6 +90,8 @@ fn skip_reason(outcome: Outcome) -> Option<(&'static str, &'static str, &'static
                 RowIssue::ProviderId => "交易单号缺失或无效，已跳过",
                 RowIssue::Time => "交易时间缺失或无效，已跳过",
                 RowIssue::Amount => "金额缺失或无效，已跳过",
+                RowIssue::PaymentAmount => "付款方式中的金额无效，已跳过",
+                RowIssue::PaymentTotal => "付款金额与账单总额不符，已跳过",
                 RowIssue::Currency => "账单币种缺失或无法识别，已跳过",
                 RowIssue::Direction => "收支方向缺失或无法识别，已跳过",
                 RowIssue::DirectionConflict => "收支方向与金额符号矛盾，已跳过",
@@ -161,6 +163,16 @@ pub(super) fn preview_time(time: LedgerTime) -> String {
     format!("{}+00:00", time.sqlite_text())
 }
 
+// 待确认建议可能在银行卡一侧。排序和月度合计仍用账本选定的支付平台时间。
+fn display_time(entry: &Entry, planned: &super::PlannedRow) -> FtResult<LedgerTime> {
+    if let Some(pair) = entry.plan.relations.accepted(planned.index) {
+        if pair.same_batch_payment() {
+            return LedgerTime::from_micros(pair.primary.occurred);
+        }
+    }
+    LedgerTime::parse_stored_text(&planned.occurred_at_utc)
+}
+
 // 同批支付只累计代表项。对侧已在账本时，补充来源不增加支出。
 fn eligible(entry: &Entry, planned: &super::PlannedRow) -> bool {
     !planned.assigned.draft
@@ -169,11 +181,7 @@ fn eligible(entry: &Entry, planned: &super::PlannedRow) -> bool {
             .plan
             .relations
             .accepted(planned.index)
-            .is_none_or(|pair| {
-                pair.kind == "payment_mirror"
-                    && pair.primary.transaction < 0
-                    && pair.secondary.transaction < 0
-            })
+            .is_none_or(|pair| pair.same_batch_payment())
 }
 
 fn row(
@@ -215,7 +223,7 @@ fn row(
         .into(),
         anticipated_state: assigned.state().into(),
         statistics_eligible: eligible(entry, planned),
-        occurred_at: preview_time(LedgerTime::parse_stored_text(&planned.occurred_at_utc)?),
+        occurred_at: preview_time(display_time(entry, planned)?),
         record_type: raw.record_type.clone(),
         record_subtype: raw.record_subtype.clone(),
         amount: raw.amount.clone(),
@@ -299,8 +307,14 @@ pub(crate) async fn online_plan_processing(
     for &i in &indices[range.start..range.end] {
         let (row_ref, file_ref) = refs(&entry, &input.session_id, i);
         let (action, code, message) = skip_reason(entry.plan.outcomes[i]).ok_or_else(changed)?;
+        let (position_kind, row_number) = entry
+            .source_position(&entry.data.scan.lines[i])
+            .map(|(kind, number)| (kind.to_owned(), number as i32))
+            .unzip();
         items.push(OnlineSkippedRow {
             row_ref,
+            position_kind,
+            row_number,
             file_ref,
             planned_action: action.into(),
             code: code.into(),
@@ -357,17 +371,15 @@ fn summarize(
         let amount = eligible
             .then(|| Amount::from_fact(&raw.amount))
             .transpose()?;
-        let economic = amount
-            .as_ref()
-            .and_then(|value| match raw.record_type.as_str() {
-                "refund" => Some("expense"),
-                "transfer_in" | "transfer_out" | "transfer_reversal" | "withdrawal_in"
-                | "withdrawal_out" | "investment_in" | "investment_out" | "fx_in" | "fx_out"
-                | "repayment" => None,
-                _ => Some(ft_core::cash::projection::signed_economic(value)),
-            });
+        let economic = amount.as_ref().and_then(|value| {
+            ft_core::cash::projection::standalone_economic(
+                &raw.record_type,
+                &raw.record_subtype,
+                value,
+            )
+        });
         let row = Row {
-            occurred: Some(LedgerTime::parse_stored_text(&planned.occurred_at_utc)?),
+            occurred: Some(display_time(&entry, planned)?),
             economic,
             currency: Some(&raw.currency),
             amount: amount.as_ref(),
@@ -436,11 +448,12 @@ pub(crate) async fn online_plan_detail(
         .iter()
         .enumerate()
         .map(|(ordinal, part)| {
-            let group = &entry.data.scan.groups[part.group];
+            let group = part.source(&entry);
             OnlinePlanComponent {
                 ordinal: ordinal as i32,
-                source_account_ref: super::context::source_handle(&input.session_id, group),
-                label: group.name.clone(),
+                source_account_ref: group
+                    .map(|g| super::context::source_handle(&input.session_id, g)),
+                label: group.map(|g| g.name.clone()).unwrap_or_default(),
                 account_id: part.account.map(|id| id.to_string()),
                 amount: part.amount.map(|m| m.canonical_text()),
                 currency: raw.currency.clone(),
@@ -470,7 +483,9 @@ pub(crate) async fn online_plan_detail(
     let relations =
         super::pairing::detail(&state, &access, &entry, &input.session_id, planned).await?;
     access.recheck_editability(&state, writable).await?;
+    let source_time = preview_time(LedgerTime::parse_stored_text(&planned.occurred_at_utc)?);
     Ok(Json(OnlinePlanDetail {
+        source_occurred_at: (item.occurred_at != source_time).then_some(source_time),
         relations,
         changes: planned
             .update
@@ -535,13 +550,11 @@ pub(super) fn issues(entry: &Entry, planned: &super::PlannedRow) -> Vec<String> 
     if assigned.parts.iter().any(|part| part.amount.is_none()) {
         issues.push("allocation_amount_missing".into());
     }
-    if assigned.draft && issues.is_empty() {
-        let code = if matches!(entry.plan.outcomes[planned.index], Outcome::Deferred) {
-            "posting_incomplete"
-        } else {
-            "allocation_amount_mismatch"
-        };
-        issues.push(code.into());
+    if assigned.amount_mismatch {
+        issues.push("allocation_amount_mismatch".into());
+    }
+    if matches!(entry.plan.outcomes[planned.index], Outcome::Deferred) {
+        issues.push("posting_incomplete".into());
     }
     issues
 }

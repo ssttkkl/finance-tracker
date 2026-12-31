@@ -5,33 +5,35 @@ import com.finance.tracker.presentation.*
 import kotlin.test.*
 
 class ImportTaskExitTest {
-    private val changedAccounts = ImportAccountUiState(ready = true, changedAccountIds = setOf("account"))
+    private val accounts = ImportAccountUiState(ready = true)
 
-    @Test fun accountUndoIsOfferedOnlyBeforeImportOrForAnAuthoritativeFailedResultWithoutWrites() {
-        assertEquals(ImportTaskExitAction.ASK_ACCOUNTS, importTaskExitAction(ImportTaskUiState(), changedAccounts))
-        assertEquals(ImportTaskExitAction.ASK_ACCOUNTS, importTaskExitAction(completed("failed", false), changedAccounts))
+    @Test fun completedAccountChangesNeverRequireAnExitDecision() {
+        assertEquals(ImportTaskExitAction.CANCEL, importTaskExitAction(ImportTaskUiState(), accounts))
+        assertEquals(ImportTaskExitAction.FINISH, importTaskExitAction(completed("failed", false), accounts))
         for (status in listOf("completed", "partial", "no_changes")) {
-            assertEquals(ImportTaskExitAction.FINISH, importTaskExitAction(completed(status, false), changedAccounts))
-            assertEquals(ImportTaskExitAction.FINISH, importTaskExitAction(completed(status, true), changedAccounts))
+            assertEquals(ImportTaskExitAction.FINISH, importTaskExitAction(completed(status, false), accounts))
+            assertEquals(ImportTaskExitAction.FINISH, importTaskExitAction(completed(status, true), accounts))
         }
-        assertEquals(ImportTaskExitAction.FINISH, importTaskExitAction(completed("failed", true), changedAccounts))
-        assertEquals(ImportTaskExitAction.FINISH, importTaskExitAction(completed("failed", null), changedAccounts))
+        assertEquals(ImportTaskExitAction.FINISH, importTaskExitAction(completed("failed", true), accounts))
+        assertEquals(ImportTaskExitAction.FINISH, importTaskExitAction(completed("failed", null), accounts))
     }
 
-    @Test fun unknownFinancialResultsKeepTheirPointersAndNeverStartUndo() {
+    @Test fun unknownFinancialResultsKeepTheirPointers() {
         val frozen = ImportFrozenCommand("plan", 1, "original")
         for (submission in listOf(ImportSubmissionState.UNKNOWN, ImportSubmissionState.CHECKING, ImportSubmissionState.SAVING)) {
             val state = ImportTaskUiState(frozenCommand = frozen, submission = submission)
-            assertEquals(ImportTaskExitAction.KEEP_RECOVERY, importTaskExitAction(state, changedAccounts))
+            assertEquals(ImportTaskExitAction.KEEP_RECOVERY, importTaskExitAction(state, accounts))
         }
-        assertEquals(ImportTaskExitAction.KEEP_RECOVERY, importTaskExitAction(ImportTaskUiState(recoveryReady = false), changedAccounts))
+        assertEquals(ImportTaskExitAction.KEEP_RECOVERY, importTaskExitAction(ImportTaskUiState(recoveryReady = false), accounts))
         val safe = ImportTaskUiState(frozenCommand = frozen, submission = ImportSubmissionState.RETRY_ORIGINAL)
-        assertEquals(ImportTaskExitAction.ASK_ACCOUNTS, importTaskExitAction(safe, changedAccounts))
+        assertEquals(ImportTaskExitAction.CANCEL, importTaskExitAction(safe, accounts))
     }
 
     @Test fun unknownAccountsAreResolvedIndependentlyAndBusyWorkCannotExit() {
-        val unknown = changedAccounts.copy(pendingKeys = listOf("account-original"))
-        assertEquals(ImportTaskExitAction.ACCOUNT_UNKNOWN, importTaskExitAction(ImportTaskUiState(), unknown))
+        val unknown = accounts.copy(pendingKeys = listOf("account-original"))
+        assertEquals(ImportTaskExitAction.CANCEL, importTaskExitAction(ImportTaskUiState(), unknown))
+        assertEquals(ImportTaskExitAction.FINISH, importTaskExitAction(completed("completed", true), unknown))
+        assertEquals(ImportTaskExitAction.KEEP_RECOVERY, importTaskExitAction(ImportTaskUiState(receiptToFetch = "receipt"), unknown))
         assertEquals(ImportTaskExitAction.BLOCK, importTaskExitAction(ImportTaskUiState(busy = true), unknown))
         assertEquals(ImportTaskExitAction.BLOCK, importTaskExitAction(ImportTaskUiState(), unknown.copy(busy = true)))
         assertEquals(ImportTaskExitAction.CANCEL, importTaskExitAction(ImportTaskUiState(), ImportAccountUiState(ready = true)))

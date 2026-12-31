@@ -113,15 +113,35 @@ pub(super) struct Transfers {
     by_account: BTreeMap<i64, BTreeSet<MatchPosition>>,
     by_amount: BTreeMap<AmountKey, BTreeSet<MatchPosition>>,
     touched: BTreeSet<i64>,
+    needs_new_peer: BTreeSet<i64>,
 }
 
 impl Transfers {
-    pub(super) fn track(&mut self, side: Side, touched: bool) {
-        if touched {
-            self.touched.insert(side.part.parent);
-        } else if self.touched.is_empty() || self.touched.contains(&side.part.parent) {
+    pub(super) fn batch(&mut self, side: Side) {
+        self.touched.insert(side.part.parent);
+        self.track(side);
+    }
+
+    pub(super) fn history(&mut self, side: Side, ignored: bool) {
+        if self.touched.is_empty() || self.touched.contains(&side.part.parent) {
             return;
         }
+        if ignored {
+            self.needs_new_peer.insert(side.part.parent);
+        }
+        self.track(side);
+    }
+
+    // 新流水在预览和提交重算时都使用计划内的负编号。仅更正旧流水不能重启曾拒绝的匹配。
+    fn eligible(&self, out: i64, incoming: i64) -> bool {
+        out < 0
+            || incoming < 0
+            || ((self.touched.contains(&out) || self.touched.contains(&incoming))
+                && !self.needs_new_peer.contains(&out)
+                && !self.needs_new_peer.contains(&incoming))
+    }
+
+    fn track(&mut self, side: Side) {
         if side.part.amount.negative() {
             self.outgoing.push(side);
         } else {
@@ -217,7 +237,7 @@ impl Transfers {
             {
                 break;
             }
-            if !self.touched.contains(&out.part.parent) && !self.touched.contains(&pos.parent) {
+            if !self.eligible(out.part.parent, pos.parent) {
                 continue;
             }
             let account = incoming.part.account;

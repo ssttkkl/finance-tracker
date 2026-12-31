@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{cmp::Reverse, collections::BTreeMap};
 
 const RULES: &str = "cash-rules-v1";
-const PROJECTION_RULES: &str = "cash-projection-v3";
+const PROJECTION_RULES: &str = "cash-projection-v4";
 
 pub struct Scope {
     workspace: String,
@@ -219,11 +219,33 @@ impl Scope {
 mod tests {
     use super::*;
     #[test]
+    fn cursor_rejects_previous_projection_without_writes() {
+        let scope = Scope::new("w", 1, Tz::UTC, &BTreeMap::new());
+        let previous = Cursor {
+            workspace: scope.workspace.clone(),
+            version: scope.version,
+            rules: RULES.into(),
+            projection_rules: "cash-projection-v3".into(),
+            filters: scope.filters.clone(),
+            sort_micros: 1,
+            id: "cash:1".into(),
+        };
+        let request = PageRequest {
+            cursor: Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&previous).unwrap())),
+            ..Default::default()
+        };
+        assert_eq!(
+            scope.validate(&request).unwrap_err().code,
+            "read_snapshot_changed"
+        );
+    }
+
+    #[test]
     fn offset_rejects_rule_changes_without_writes() {
         let scope = Scope::new("w", 1, jiff::tz::TimeZone::UTC, &BTreeMap::new());
         for previous in [
             scope.snapshot("old", PROJECTION_RULES),
-            scope.snapshot(RULES, "old"),
+            scope.snapshot(RULES, "cash-projection-v3"),
         ] {
             let request = PageRequest {
                 start_index: Some(1),

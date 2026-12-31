@@ -46,13 +46,15 @@ pub(super) fn apply(
     let mut missing = false;
     let mut missing_account = false;
     for (ordinal, (next, part)) in input.into_iter().zip(&mut assigned.parts).enumerate() {
-        let source = &entry.data.scan.groups[part.group];
+        let source = part.source(entry);
         if next.ordinal != ordinal
             || next.currency != raw.currency
             || next
                 .source_account_ref
-                .is_some_and(|r| r != source_handle(session, source))
-            || next.label.is_some_and(|s| s != source.name)
+                .is_some_and(|r| Some(r) != source.map(|g| source_handle(session, g)))
+            || next
+                .label
+                .is_some_and(|s| s != source.map_or("", |g| g.name.as_str()))
         {
             return Err(invalid());
         }
@@ -92,6 +94,7 @@ pub(super) fn apply(
         return Err(invalid());
     }
     row.manual_parts = true;
+    assigned.amount_mismatch = false;
     assigned.draft = missing || missing_account || raw.record_type.is_empty();
     Ok(if missing_account {
         Outcome::MissingAccount

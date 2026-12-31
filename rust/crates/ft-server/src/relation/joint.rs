@@ -3,6 +3,7 @@ use super::{
     events::Peers, graph, mirrors, orders, Endpoint, Index, Key, Kind, Part, Proposal, Side,
 };
 use chrono::NaiveDate;
+use ft_contracts::ImportRelationAction as Action;
 use ft_core::FtResult;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,6 +16,38 @@ pub(crate) struct Joint {
 }
 
 impl Joint {
+    // 预览和落库使用同一决定。即使两边已全退，前缀证据也只能整组核对。
+    pub fn action(&self, decision: impl Fn(usize) -> Action) -> Action {
+        let mut pending = !self.pending.is_empty()
+            || self
+                .refunds
+                .iter()
+                .any(|refund| matches!(refund.pair.proof, Some(super::Proof::JointRefundMerchant)));
+        for position in self.requires() {
+            match decision(position) {
+                Action::Ignore => return Action::Ignore,
+                Action::Defer => pending = true,
+                Action::Accept => {}
+            }
+        }
+        if pending {
+            Action::Defer
+        } else {
+            Action::Accept
+        }
+    }
+
+    pub fn full_mirrors(&self) -> Option<[&Proposal; 2]> {
+        let payment = self.payment.as_ref()?;
+        let [returned] = self.refunds.as_slice() else {
+            return None;
+        };
+        (self.previous.is_empty()
+            && payment.primary.amount.strip_prefix('-')
+                == Some(returned.pair.primary.amount.as_str()))
+        .then_some([payment, &returned.pair])
+    }
+
     pub fn requires(&self) -> impl Iterator<Item = usize> + '_ {
         self.refunds.iter().flat_map(|r| r.requires.iter().copied())
     }
@@ -37,6 +70,12 @@ pub(super) enum Origin {
 type Day = (Key, NaiveDate);
 fn day(side: &Side) -> Option<Day> {
     Some((side.key()?, side.occurred.local_date()))
+}
+
+pub(super) struct SingleRefund<'a> {
+    pub expense: &'a Side,
+    pub origin: Origin,
+    pub returned: &'a Side,
 }
 
 struct Channel {
@@ -116,7 +155,7 @@ impl Refunds {
             } else {
                 (other, row)
             };
-            let Some(pair) = mirror(platform, bank) else {
+            let Some(pair) = mirror(platform, bank, false) else {
                 continue;
             };
             let requires = previous.into_iter().chain([pos]).collect();
@@ -231,6 +270,32 @@ impl Refunds {
         }
     }
 
+    // 单笔全额抵扣与同笔支付可以同时成立。部分和多笔退款仍按完整渠道核对。
+    pub(super) fn single_refunds(&self) -> impl Iterator<Item = (i64, SingleRefund<'_>)> {
+        self.channels.iter().filter_map(|(&id, channel)| {
+            let (origin, returned) = channel.returns.values().next()?;
+            let expense = &channel.expense;
+            (channel.returns.len() == 1 && expense.part.amount.magnitude() == returned.part.amount)
+                .then_some((
+                    id,
+                    SingleRefund {
+                        expense,
+                        origin: *origin,
+                        returned,
+                    },
+                ))
+        })
+    }
+
+    pub(super) fn requires_own_source(&self, side: &Side) -> bool {
+        side.pending_payment
+            || (side.mirror.is_none()
+                && day(side).is_some_and(|key| {
+                    self.occurrences
+                        .contains_key(&(key, !orders::supports_original_order(side)))
+                }))
+    }
+
     pub(super) fn retain_expenses(&mut self, keep: impl Fn(&i64) -> bool) {
         self.channels.retain(|id, _| keep(id));
     }
@@ -250,7 +315,9 @@ impl Refunds {
             } else {
                 (b, a)
             };
-            if !orders::supports_original_order(&platform.expense)
+            if platform.expense.pending_payment
+                || bank.expense.pending_payment
+                || !orders::supports_original_order(&platform.expense)
                 || orders::supports_original_order(&bank.expense)
                 || !self.unique(&platform.expense)
                 || !self.unique(&bank.expense)
@@ -258,7 +325,7 @@ impl Refunds {
             {
                 continue;
             }
-            let Some(payment) = mirror(&platform.expense, &bank.expense) else {
+            let Some(payment) = mirror(&platform.expense, &bank.expense, false) else {
                 continue;
             };
             if let Some(joint) = self.match_refunds(platform, bank, payment) {
@@ -285,7 +352,12 @@ impl Refunds {
             if !self.unique(a) || !self.unique(b) {
                 return None;
             }
-            let pair = mirror(a, b)?;
+            let paired_refund = platform.returns.len() == 1
+                && a.part.amount == platform.expense.part.amount.magnitude()
+                && platform.expense.counterparty.trim() == a.counterparty.trim()
+                && bank.expense.counterparty.trim() == b.counterparty.trim()
+                && mirrors::prefixed_merchant(&platform.expense, &bank.expense);
+            let pair = mirror(a, b, paired_refund)?;
             let mut requires = Vec::new();
             let mut saved_relation = None;
             for origin in [*left, *right] {
@@ -314,8 +386,8 @@ impl Refunds {
     }
 }
 
-fn mirror(platform: &Side, bank: &Side) -> Option<Proposal> {
-    let proof = mirrors::proof(platform, bank)?;
+fn mirror(platform: &Side, bank: &Side, paired_refund: bool) -> Option<Proposal> {
+    let proof = mirrors::payment_proof(platform, bank, paired_refund)?;
     let edge = graph::propose(Kind::PaymentMirror, &platform.part, &bank.part).ok()?;
     let mut pair = Proposal::new("payment_mirror", platform, bank, edge.roles);
     pair.proof = Some(proof);

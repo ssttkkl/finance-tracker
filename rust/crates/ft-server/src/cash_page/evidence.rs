@@ -89,7 +89,7 @@ fn account(data: &Snapshot, id: Option<i64>) -> FtResult<Option<Account>> {
     .transpose()
 }
 
-// 同一次查询取出条目和关联另一端的展示字段，避免逐行读取或加载原文。
+// 只计算一次成员和关联对侧的编号，避免 SQLite 为每笔无关流水重复查找关联。
 async fn records(tx: &mut WorkspaceTx, w: &str, data: &Snapshot, entry: &str) -> FtResult<Records> {
     type Text = Option<String>;
     type Row = (
@@ -112,7 +112,7 @@ async fn records(tx: &mut WorkspaceTx, w: &str, data: &Snapshot, entry: &str) ->
                             FROM transaction_relations
           WHERE workspace_id=$1 AND (primary_transaction_id IN (SELECT transaction_id FROM members)
                             OR secondary_transaction_id IN (SELECT transaction_id FROM members))),
-         targets AS (SELECT transaction_id FROM members UNION SELECT primary_transaction_id FROM related UNION SELECT secondary_transaction_id FROM related)
+         targets AS MATERIALIZED (SELECT transaction_id FROM members UNION SELECT primary_transaction_id FROM related UNION SELECT secondary_transaction_id FROM related)
          SELECT CAST(t.id AS BIGINT),t.counterparty,t.counterparty_account,t.note,t.category_id,t.record_type,t.record_subtype,
          CAST(c.id AS BIGINT),CAST(c.ordinal AS BIGINT),c.label
          FROM targets JOIN cash_transactions t ON t.id=targets.transaction_id

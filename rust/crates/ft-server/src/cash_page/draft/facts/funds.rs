@@ -116,16 +116,24 @@ impl Funds {
             (self.currency.is_none(), "currency"),
             (self.occurred.is_none(), "occurred_at"),
             (self.kind.is_none(), "record_type"),
-            (self.subtype.is_none(), "record_subtype"),
+            (
+                self.kind.is_some() && self.subtype.is_none(),
+                "record_subtype",
+            ),
             (
                 items.iter().any(|p| {
-                    p.currency.is_none() || (self.granularity == "atomic" && p.amount.is_none())
+                    self.currency.is_some() && p.currency.is_none()
+                        || self.granularity == "atomic"
+                            && self.amount.is_some()
+                            && p.amount.is_none()
                 }),
                 "components",
             ),
         ];
-        if let Some((_, field)) = missing.into_iter().find(|(empty, _)| *empty) {
-            problems.push(("incomplete_record", field));
+        for (empty, field) in missing {
+            if empty {
+                problems.push(("incomplete_record", field));
+            }
         }
         problems
     }
@@ -272,4 +280,32 @@ pub(super) fn components(
         return Err(invalid());
     }
     Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draft_lists_each_missing_field_once_and_waits_for_the_main_type() {
+        let funds = Funds {
+            amount: None,
+            currency: None,
+            account: None,
+            occurred: None,
+            kind: None,
+            subtype: None,
+            granularity: "atomic".into(),
+        };
+        assert_eq!(
+            funds.missing(&[]),
+            vec![
+                ("account_missing", "account_id"),
+                ("incomplete_record", "amount"),
+                ("incomplete_record", "currency"),
+                ("incomplete_record", "occurred_at"),
+                ("incomplete_record", "record_type"),
+            ]
+        );
+    }
 }

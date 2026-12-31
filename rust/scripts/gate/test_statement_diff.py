@@ -12,6 +12,19 @@ gate = runpy.run_path(str(Path(__file__).with_name("real-vs-desensitized.py")))
 
 
 class StatementDiffTest(unittest.TestCase):
+    def test_ccb_pairing_uses_exact_summary_and_direction(self):
+        generator = runpy.run_path(str(Path(__file__).with_name("make-fixtures-real.py")))
+        table = generator["Table"]("example.xls", "ccb_debit", ["摘要", "交易金额"], [], 0)
+        for summary, value, role in [
+            ("无卡自助交易", "-25", "expense"), ("充值", "-25", "expense"),
+            ("缴费", "-25", "expense"), ("ATM取款", "-25", "transfer"),
+            ("ATM存款", "25", "transfer"), ("消费退货", "25", "refund"),
+            ("无卡自助交易", "25", None), ("ATM取款", "25", None),
+            ("ATM存款", "-25", None), ("代理收款", "25", None),
+        ]:
+            with self.subTest(summary=summary, value=value):
+                self.assertEqual(generator["relation_role"](table, [summary, value]), role)
+
     def test_debit_fixture_includes_a_synthetic_card_header(self):
         from tempfile import TemporaryDirectory
         import openpyxl
@@ -63,6 +76,21 @@ class StatementDiffTest(unittest.TestCase):
         for bad in (dict(link,state="confirmed"),dict(link,applied_amount="10"),dict(link,secondary_role="expense")):
             self.assertTrue(relation_issues([bad], rows))
         self.assertTrue(relation_issues([link, dict(link,id=2,secondary_transaction_id=3,applied_amount="71")], rows))
+
+    def test_transfer_return_keeps_original_type_and_same_account(self):
+        from fixture_mappings import relation_issues
+        sent = dict(amount="-8", record_type="transfer_out", record_subtype="ordinary_transfer",
+                    currency="CNY", account_id=1, occurred_at="2026-04-01T12:00:00Z")
+        back = dict(sent, amount="8", record_type="transfer_reversal", record_subtype="not_applicable",
+                    occurred_at="2026-04-02T12:00:00Z")
+        link = dict(id=1, primary_transaction_id=1, secondary_transaction_id=2, primary_role="p2p_out",
+                    secondary_role="p2p_in", kind="refund_offset", state="confirmed", applied_amount="8")
+        legacy = dict(sent, record_type="transfer_reversal", record_subtype="not_applicable")
+        for original in (sent, legacy):
+            self.assertEqual(relation_issues([link], {1:original, 2:back}), [])
+        self.assertTrue(relation_issues([link], {1:sent, 2:dict(back, account_id=2)}))
+        for subtype in ("cross_border_remittance", "internal_account_transfer"):
+            self.assertTrue(relation_issues([link], {1:dict(sent, record_subtype=subtype), 2:back}))
 
     def test_refund_keeps_only_masked_order_evidence(self):
         generator = runpy.run_path(str(Path(__file__).with_name("make-fixtures-full.py")))

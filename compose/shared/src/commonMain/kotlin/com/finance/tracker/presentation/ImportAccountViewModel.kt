@@ -22,13 +22,11 @@ data class ImportAccountUiState(
     val accounts: List<ImportAccountListItem> = emptyList(),
     val currentAccounts: Map<String, ImportAccount> = emptyMap(),
     val verifiedWithoutWrite: Boolean = false,
-    val pendingKeys: List<String> = emptyList(), val changedAccountIds: Set<String> = emptySet(),
-    val undoFailures: Map<String, String> = emptyMap(), val errorCode: String? = null,
+    val pendingKeys: List<String> = emptyList(),
+    val errorCode: String? = null,
     val internalFailure: Throwable? = null,
     val pendingCreation: ImportAccountCreation? = null, val createdAccountId: String? = null,
-) {
-    val needsExitDecision: Boolean get() = changedAccountIds.isNotEmpty() || pendingKeys.isNotEmpty()
-}
+)
 
 class ImportAccountViewModel(
     private var repository: CashImportLifecycleRepository,
@@ -41,15 +39,11 @@ class ImportAccountViewModel(
     private var generation = 0L
     private var job: Job? = null
     private val pending = linkedMapOf<String, Pending>()
-    private val chains = linkedMapOf<String, Chain>()
-    private var nextStep = 0L
-    private data class Step(val order: Long, val before: ImportAccount?, val after: ImportAccount)
-    private class Chain(val steps: MutableList<Step>, var revision: Long, var blocked: Boolean = false)
     private data class Command(val key: String, val kind: String, val accountId: String?, val revision: Long?,
         val name: String? = null, val type: String? = null, val currencies: List<String>? = null,
-        val patch: StructuredObject? = null, val before: ImportAccount? = null, val undo: AccountUndo? = null, val order: Long = 0,
+        val patch: StructuredObject? = null, val capabilities: Map<String, Boolean>? = null,
         val currencyRequirement: ImportCurrencyRequirement? = null, val sourceRef: String? = null)
-    private class Pending(val command: Command?, var result: ImportAccount? = null, var proofApplied: Boolean = false,
+    private class Pending(val command: Command?, var result: ImportAccount? = null,
         var refused: Boolean = false, var uncertain: Boolean = false, var recoveredCreation: Boolean = false)
 
     fun rebindForBooking(current: CashImportLifecycleRepository) {
@@ -63,7 +57,6 @@ class ImportAccountViewModel(
 
     fun detach() {
         generation++; job?.cancel(); job = null
-        if (pending.isEmpty()) chains.clear()
         mutableState.value = ImportAccountUiState()
     }
 
@@ -181,7 +174,7 @@ class ImportAccountViewModel(
         if (patch.fields.keys.any { it !in allowed }) {
             mutableState.value = state.value.copy(errorCode = "account_payload_invalid"); return
         }
-        begin(Command(newKey(), "account_update", before.accountId, before.revision, patch = freeze(patch) as StructuredObject, before = before.copy(currencies = before.currencies.toList(), capabilities = before.capabilities.toMap())))
+        begin(Command(newKey(), "account_update", before.accountId, before.revision, patch = freeze(patch) as StructuredObject))
     }
 
     fun ensureCurrencies(requiredByAccount: Map<String, List<String>>,
@@ -246,8 +239,7 @@ class ImportAccountViewModel(
                     patch = StructuredObject(mapOf("currencies" to StructuredArray(
                         (snapshot.currencies + missing).distinct().map(::StructuredText),
                     ))),
-                    before = snapshot.copy(currencies = snapshot.currencies.toList(), capabilities = snapshot.capabilities.toMap()),
-                    order = ++nextStep,
+                    capabilities = snapshot.capabilities.toMap(),
                     currencyRequirement = ImportCurrencyRequirement(key, accountId, snapshot.revision, missing),
                 )
             }
@@ -302,7 +294,6 @@ class ImportAccountViewModel(
                 if (failure != null) {
                     if (failure.rejectsAccountWrite(key !in previouslyUncertain)) {
                         operation.refused = true
-                        if (failure.code == "account_changed") chains[command.accountId]?.blocked = true
                         finish(token, key)
                     }
                     if (failureCode == null) failureCode = failure.code
@@ -319,7 +310,7 @@ class ImportAccountViewModel(
                 }
                 // 收据视图不含能力位；沿用选择时快照的最近一次读取结果。
                 val account = ((byAccount[command.accountId] ?: invalidAccount()).account ?: invalidAccount())
-                    .let { it.copy(capabilities = command.before?.capabilities ?: it.capabilities) }
+                    .let { it.copy(capabilities = command.capabilities ?: it.capabilities) }
                 account.requireWriteResult(command.kind, command.accountId, command.revision)
                 operation.result = account
                 // 批量结果是提交事务写入的收据视图，不再逐项回读。
@@ -372,7 +363,7 @@ class ImportAccountViewModel(
     }
 
     private fun begin(original: Command) = execute { token ->
-        send(token, original.copy(order = ++nextStep))
+        send(token, original)
     }
 
     fun retryOriginal(key: String) {
@@ -386,7 +377,7 @@ class ImportAccountViewModel(
         execute { resolveOne(it, key) }
     }
 
-    private suspend fun send(token: Long, command: Command, canSubmit: () -> Boolean = { true }): Boolean {
+    private suspend fun send(token: Long, command: Command): Boolean {
         val key = command.key
         val previous = pending[key]
         if (previous?.result != null || previous?.refused == true) return finish(token, key)
@@ -405,25 +396,18 @@ class ImportAccountViewModel(
         register(token, listOf(command))
         val operation = pending.getValue(key)
         publish()
-        if (!canSubmit()) {
-            command.accountId?.let { failUndo(it, "network_unavailable") }
-            return false
-        }
         val firstAttempt = !operation.uncertain
         operation.uncertain = true
         val result = try {
             when (command.kind) {
                 "account_create" -> repository.createAccount(command.name!!, command.type!!, command.currencies!!, key)
                 "account_update" -> repository.updateAccount(command.accountId!!, command.revision!!, command.patch!!, key)
-                "account_delete" -> repository.deleteAccount(command.accountId!!, command.revision!!, key)
                 else -> invalidAccount()
             }.requireWriteResult(command.kind, command.accountId, command.revision)
         } catch (failure: DomainFailure) {
             if (!current(token)) return false
             if (failure.rejectsAccountWrite(firstAttempt)) {
                 operation.refused = true
-                if (command.undo != null) failUndo(command.accountId!!, failure.code)
-                if (failure.code == "account_changed") chains[command.accountId]?.blocked = true
                 finish(token, key)
             }
             if (failure.category == FailureCategory.UNKNOWN || failure.code == "internal_error") throw failure
@@ -454,11 +438,6 @@ class ImportAccountViewModel(
         val operation = pending[key] ?: return false
         val result = operation.result
         if (result != null) {
-            if (!operation.proofApplied) {
-                operation.command?.let { applyProof(it, result) }
-                operation.proofApplied = true
-                publish()
-            }
             if (result.deleted) {
                 mutableState.value = state.value.copy(currentAccounts = state.value.currentAccounts - result.accountId,
                     accounts = state.value.accounts.filterNot { it.id == result.accountId })
@@ -469,7 +448,6 @@ class ImportAccountViewModel(
                 catch (failure: DomainFailure) {
                     if (failure.code != "account_not_found" || failure.status != 404) throw failure
                     if (!current(token)) return false
-                    chains.remove(result.accountId)
                     mutableState.value = state.value.copy(currentAccounts = state.value.currentAccounts - result.accountId,
                         accounts = state.value.accounts.filterNot { it.id == result.accountId })
                 }
@@ -485,61 +463,6 @@ class ImportAccountViewModel(
         }
         publish()
         return !operation.refused
-    }
-
-    private fun applyProof(command: Command, result: ImportAccount) {
-        val id = result.accountId
-        val chain = chains[id]
-        if (command.undo == null) {
-            if (chain == null) chains[id] = Chain(mutableListOf(Step(command.order, command.before, result)), result.revision)
-            else {
-                if (command.revision != chain.revision) chain.blocked = true
-                chain.steps += Step(command.order, command.before, result); chain.revision = result.revision
-            }
-        } else if (chain != null) {
-            chain.revision = result.revision
-            if (command.undo != AccountUndo.DEACTIVATE) chain.steps.removeAt(chain.steps.lastIndex)
-            if (chain.steps.isEmpty()) chains.remove(id)
-        }
-    }
-
-    fun undo(canSubmit: () -> Boolean = { true }) {
-        if (!available()) return
-        if (!canSubmit()) { mutableState.value = state.value.copy(errorCode = "network_unavailable"); return }
-        execute { token ->
-            val paused = mutableSetOf<String>()
-            while (current(token)) {
-                val (id, chain) = chains.entries.asSequence()
-                    .filterNot { it.key in paused }
-                    .maxByOrNull { it.value.steps.last().order } ?: break
-                try {
-                    if (pending.values.any { it.command == null || it.command.accountId == id })
-                        throw DomainFailure("account_result_unknown", 409, FailureCategory.RECOVERABLE)
-                    if (chain.blocked) throw DomainFailure("account_changed", 409, FailureCategory.RECOVERABLE)
-                    val account = repository.account(id)
-                    if (!current(token)) return@execute
-                    if (!canSubmit()) {
-                        failUndo(id, "network_unavailable")
-                        break
-                    }
-                    adoptCurrent(token, account, id)
-                    val step = chain.steps.last()
-                    val undo = account.reversal(step.before, step.after, chain.revision)
-                    val kind = if (undo.action == AccountUndo.DELETE) "account_delete" else "account_update"
-                    val command = Command(newKey(), kind, id, account.revision, patch = undo.patch, undo = undo.action)
-                    val succeeded = send(token, command, canSubmit)
-                    if (!current(token)) return@execute
-                    if (succeeded) mutableState.value = state.value.copy(undoFailures = state.value.undoFailures - id)
-                    else paused += id
-                } catch (failure: DomainFailure) {
-                    if (!current(token)) return@execute
-                    if (failure.category == FailureCategory.UNKNOWN || failure.code == "internal_error") throw failure
-                    if (failure.code == "account_changed") chain.blocked = true
-                    failUndo(id, failure.code)
-                    paused += id
-                }
-            }
-        }
     }
 
     private fun freeze(value: StructuredValue): StructuredValue = when (value) {
@@ -574,11 +497,9 @@ class ImportAccountViewModel(
     private fun publish() {
         mutableState.value = state.value.copy(
             pendingKeys = pending.keys.toList(),
-            changedAccountIds = chains.keys.toSet(),
             pendingCreation = pending.values.firstNotNullOfOrNull { it.command?.creationInput() },
         )
     }
-    private fun failUndo(id: String, code: String) { mutableState.value = state.value.copy(undoFailures = state.value.undoFailures + (id to code)) }
     private fun available() = state.value.ready && !state.value.busy && state.value.internalFailure == null
     private fun current(token: Long) = generation == token
     private fun execute(action: suspend (Long) -> Unit) {

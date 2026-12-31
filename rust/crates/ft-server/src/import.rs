@@ -13,6 +13,7 @@ use crate::state::AppState;
 use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 
 use ft_contracts::{ImportPage, ImportPreparation, ImportPreview, ImportSource};
+use ft_core::cash::Amount;
 use ft_core::money::Money;
 use ft_import::funding::{Group, Line, Scan};
 use std::collections::{BTreeMap, BTreeSet};
@@ -64,6 +65,14 @@ impl Entry {
     fn source_line(&self, line: &Line) -> usize {
         let document = &self.data.files[line.file].document;
         document.rows[line.row].source_line(document.position)
+    }
+
+    fn source_position(&self, line: &Line) -> Option<(&'static str, usize)> {
+        let kind = match self.data.files[line.file].document.position? {
+            ft_import::SourcePosition::CsvRecord(_) => "csv_record",
+            ft_import::SourcePosition::WorksheetRow(_) => "worksheet_row",
+        };
+        Some((kind, self.source_line(line)))
     }
 
     fn single(&self) -> Option<i64> {
@@ -247,48 +256,58 @@ pub async fn mapping(
     workspace: &str,
     user_id: &str,
     batch_id: &str,
+    summary_only: bool,
 ) -> FtResult<Value> {
     let batch = batch_metadata(state, workspace, user_id, batch_id).await?;
     let (_, entry) = staged(state, &batch).await?;
-    let source_type = &batch["source_type"];
-    let account = entry.single();
-    let mut items = Vec::new();
-    let mut pending_category = 0;
+    let lines = &entry.data.scan.lines;
+    let pending_category = lines
+        .iter()
+        .filter(|line| {
+            let row = entry.row(line).1;
+            row.issue.is_none() && row.category.trim().is_empty()
+        })
+        .count();
+    let pending_rows = entry
+        .plan
+        .rows
+        .iter()
+        .filter(|row| {
+            row.assigned.parts.is_empty() || row.assigned.parts.iter().any(|p| p.account.is_none())
+        })
+        .count();
+    let mut result = json!({
+        "batch_id": batch_id,
+        "source_type": batch["source_type"],
+        "row_count": lines.len(),
+        "account_id": entry.single(),
+        "mappings": entry.mappings(),
+        "preview_input_id": entry.plan.preview_input_id,
+        "pending": { "rows": pending_rows, "category": pending_category },
+    });
+    if summary_only {
+        return Ok(result);
+    }
+    let mut items = Vec::with_capacity(lines.len());
     for (index, (line, identity)) in entry.identified().enumerate() {
-        let (_, row) = entry.row(line);
+        let (source, row) = entry.row(line);
         let account = if row.issue.is_some() || entry.accounts.is_empty() {
             None
         } else {
             allocation(&entry, line)?.account()
         };
-        let category = if row.category.trim().is_empty() {
-            if row.issue.is_none() {
-                pending_category += 1;
-            }
-            Value::Null
-        } else {
-            Value::from(row.category.clone())
-        };
         items.push(json!({
             "index": index,
             "identity": identity,
             "account_id": account,
-            "category": category,
-            "counterparty": row.counterparty,
+            "category": (!row.category.trim().is_empty()).then_some(&row.category),
+            "counterparty": ft_import::tabular::cli_counterparty(source, &row.counterparty, &row.original)?,
             "amount": row.amount,
             "occurred_at": row.occurred_at,
         }));
     }
-    Ok(json!({
-        "batch_id": batch_id,
-        "source_type": source_type,
-        "row_count": items.len(),
-        "account_id": account,
-        "mappings": entry.mappings(),
-        "preview_input_id": entry.plan.preview_input_id,
-        "pending": { "rows": 0, "category": pending_category },
-        "items": items,
-    }))
+    result["items"] = Value::Array(items);
+    Ok(result)
 }
 
 fn source_ref(index: usize) -> String {
@@ -349,10 +368,12 @@ pub async fn preparation(
 async fn resolve(
     state: &AppState,
     workspace: &str,
-    batch_id: &str,
     entry: &Entry,
     input: ImportPreview,
-) -> FtResult<Vec<i64>> {
+) -> FtResult<Vec<Option<i64>>> {
+    if entry.data.scan.lines.is_empty() {
+        return Err(FtError::new(422, "import_no_rows"));
+    }
     let mut choices = BTreeMap::new();
     if let Some(account) = input.account_id {
         if entry.data.scan.groups.len() != 1 || !input.mappings.is_empty() {
@@ -365,51 +386,31 @@ async fn resolve(
             return Err(FtError::bad_request("import_mapping_duplicate"));
         }
     }
-    let mut missing = Vec::new();
-    let mut accounts = Vec::new();
-    for (index, source) in sources(state, workspace, entry)
-        .await?
-        .into_iter()
-        .enumerate()
-    {
-        match choices
-            .remove(&source.r#ref)
-            .or_else(|| entry.accounts.get(index).copied().flatten())
-            .or(source.suggested_account_id)
-        {
-            Some(id) => accounts.push(id),
-            None => missing.push(source),
+    let mut accounts = if input.reselect {
+        entry.check_preview()?;
+        entry.accounts.clone()
+    } else {
+        sources(state, workspace, entry)
+            .await?
+            .into_iter()
+            .map(|source| source.suggested_account_id)
+            .collect()
+    };
+    for (index, account) in accounts.iter_mut().enumerate() {
+        if let Some(id) = choices.remove(&source_ref(index)) {
+            *account = Some(id);
         }
     }
     if !choices.is_empty() {
         return Err(FtError::bad_request("import_mapping_unknown"));
     }
-    let unresolved: Vec<_> = entry
-        .data
-        .scan
-        .lines
-        .iter()
-        .filter(|l| l.issue.is_some())
-        .map(|l| json!({"file":l.file + 1,"line":entry.source_line(l),"code":l.issue}))
-        .collect();
-    if !missing.is_empty() || !unresolved.is_empty() || entry.data.scan.lines.is_empty() {
-        return Err(
-            FtError::new(422, "import_account_required").with_details(json!({
-                "preparation_id":batch_id, "missing_sources":missing, "unresolved_rows": unresolved
-            })),
-        );
-    }
-    for id in accounts.iter().copied().collect::<BTreeSet<_>>() {
-        active_account(state, workspace, id)
-            .await?
-            .ok_or_else(|| FtError::new(422, "import_account_unavailable"))?;
-    }
+    // 发布预览时统一校验所有已选账户及其币种，未选组保留原位置。
     Ok(accounts)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Component {
-    group: usize,
+    group: Option<usize>,
     account: Option<i64>,
     #[serde(
         serialize_with = "staging::amount",
@@ -418,10 +419,22 @@ struct Component {
     amount: Option<Money>,
 }
 
+impl Component {
+    fn source<'a>(&self, entry: &'a Entry) -> Option<&'a Group> {
+        self.group.map(|i| &entry.data.scan.groups[i])
+    }
+
+    fn source_fields<'a>(&self, entry: &'a Entry) -> (&'a str, &'a str) {
+        self.source(entry)
+            .map_or(("", ""), |group| (&group.name, &group.key))
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Allocation {
     parts: Vec<Component>,
     draft: bool,
+    amount_mismatch: bool,
 }
 
 impl Allocation {
@@ -480,22 +493,26 @@ fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
     let nonzero = !parent.is_zero()
         && source == "alipay"
         && ft_import::record_type::neutral_credit_repayment(&row.category, &row.direction);
-    let groups: BTreeSet<_> = line.parts.iter().map(|p| p.group).collect();
-    if let Some(&group) = groups.first().filter(|_| groups.len() == 1) {
+    if let [one] = line.parts.as_slice() {
+        let group = one
+            .group
+            .ok_or_else(|| FtError::internal("import_source_invalid"))?;
         return Ok(Allocation {
             parts: vec![Component {
-                group,
+                group: Some(group),
                 account: entry.accounts[group],
                 amount: Some(parent),
             }],
             draft: row.record_type.is_empty() || entry.accounts[group].is_none(),
+            amount_mismatch: false,
         });
     }
-    let mut total = Money::zero().decimal();
+    let mut total = Amount::default();
     let mut draft = row.record_type.is_empty() || line.parts.is_empty();
     let mut parts = Vec::new();
     for item in &line.parts {
-        draft |= entry.accounts[item.group].is_none();
+        let account = item.group.and_then(|i| entry.accounts[i]);
+        draft |= account.is_none();
         let amount = match &item.amount {
             None => {
                 draft = true;
@@ -512,22 +529,25 @@ fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
                     } else {
                         magnitude
                     };
-                    total = total
-                        .checked_add(signed)
-                        .ok_or_else(|| FtError::bad_request("cash_amount_invalid"))?;
-                    Some(Money::from_decimal(signed)?)
+                    let amount = Money::from_decimal(signed)?;
+                    total += &Amount::from_fact(&amount.canonical_text())?;
+                    Some(amount)
                 }
             }
         };
         parts.push(Component {
             group: item.group,
-            account: entry.accounts[item.group],
+            account,
             amount,
         });
     }
+    let amount_mismatch = !parts.is_empty()
+        && parts.iter().all(|part| part.amount.is_some())
+        && total != Amount::from_fact(&row.amount)?;
     Ok(Allocation {
         parts,
-        draft: draft || total != parent.decimal(),
+        draft: draft || amount_mismatch,
+        amount_mismatch,
     })
 }
 
@@ -561,14 +581,14 @@ impl Entry {
                 return (line, ft_import::identity::derive(source, row));
             }
             let numbered = ft_import::identity::valid_provider_id(&row.provider_id).is_some();
-            let scope = match line.parts.first() {
-                Some(part) => &self.data.scan.groups[part.group].key,
+            let scope = match line.parts.first().and_then(|part| part.group) {
+                Some(index) => &self.data.scan.groups[index].key,
                 None if numbered => &file.digest,
                 None => {
                     return (
                         line,
                         ft_import::identity::file_occurrence(source, &file.digest, row.line),
-                    )
+                    );
                 }
             };
             let key = ft_import::identity::derive(&format!("{source}:{scope}"), row);
@@ -581,26 +601,6 @@ impl Entry {
             (line, id)
         })
     }
-}
-
-async fn active_account(state: &AppState, workspace: &str, selected: i64) -> FtResult<Option<i64>> {
-    const SQL: &str = "SELECT id FROM accounts WHERE workspace_id = ?1 AND active = 1 AND type IN ('cash','loan','lend') AND id = ?2";
-    const SQL_PG: &str = "SELECT id::bigint FROM accounts WHERE workspace_id = $1 AND active = true AND type IN ('cash','loan','lend') AND id = $2::bigint";
-    let id = match &state.db {
-        Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>(SQL)
-            .bind(workspace)
-            .bind(selected)
-            .fetch_optional(pool)
-            .await
-            .map_err(storage)?,
-        Db::Postgres(pool) => sqlx::query_scalar::<_, i64>(SQL_PG)
-            .bind(workspace)
-            .bind(selected)
-            .fetch_optional(pool)
-            .await
-            .map_err(storage)?,
-    };
-    Ok(id)
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -969,7 +969,8 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
             let owner = if provider.is_bank() {
                 line.parts
                     .first()
-                    .and_then(|part| data.scan.groups[part.group].identifier.as_deref())
+                    .and_then(|part| part.group)
+                    .and_then(|i| data.scan.groups[i].identifier.as_deref())
             } else {
                 document.owner.as_deref()
             };
@@ -1011,7 +1012,7 @@ pub async fn processing(
         let (source, row) = entry.row(line);
         let (state, issue) = entry.plan.outcomes[index].describe();
         let mut item = json!({"index":index, "file":line.file+1, "line":entry.source_line(line), "source_type":source,
-            "occurred_at":row.occurred_at, "amount":row.amount, "counterparty":row.counterparty, "state":state, "issue":issue});
+            "occurred_at":row.occurred_at, "amount":row.amount, "counterparty":ft_import::tabular::cli_counterparty(source, &row.counterparty, &row.original)?, "state":state, "issue":issue});
         if row.issue.is_none() {
             add_accounts(&mut item, &allocation(&entry, line)?);
         }
@@ -1057,11 +1058,7 @@ pub async fn preview(
         }
         Some((entry.plan.clone(), input.relation_choices))
     } else {
-        entry.accounts = resolve(state, workspace, batch_id, &entry, input)
-            .await?
-            .into_iter()
-            .map(Some)
-            .collect();
+        entry.accounts = resolve(state, workspace, &entry, input).await?;
         None
     };
     let mut plan = build_plan(state, workspace, &entry).await?;
@@ -1184,11 +1181,11 @@ pub async fn review(
 
 fn add_accounts(item: &mut Value, assigned: &Allocation) {
     if let [part] = assigned.parts.as_slice() {
-        item["source_ref"] = json!(source_ref(part.group));
+        item["source_ref"] = json!(part.group.map(source_ref));
         item["account_id"] = json!(part.account);
     } else {
         item["components"] = Value::Array(assigned.parts.iter().map(|part| json!({
-                "source_ref":source_ref(part.group),"account_id":part.account,"amount":part.amount.map(|m|m.canonical_text())
+                "source_ref":part.group.map(source_ref),"account_id":part.account,"amount":part.amount.map(|m|m.canonical_text())
             })).collect());
     }
 }
@@ -1216,16 +1213,20 @@ fn page(
         let line = &entry.data.scan.lines[planned.index];
         let (source, row) = entry.row(line);
         let assigned = &planned.assigned;
+        let (party, note) = planned
+            .update
+            .as_ref()
+            .map_or((&row.counterparty, &row.note), |u| {
+                (&u.effective.counterparty, &u.effective.note)
+            });
         let mut item = json!({
             "index":index, "line":entry.source_line(line), "source_type":source, "identity":planned.identity,
-            "occurred_at":row.occurred_at,"amount":row.amount,"currency":row.currency,"counterparty":row.counterparty,"note":row.note,
+            "occurred_at":row.occurred_at,"amount":row.amount,"currency":row.currency,"counterparty":ft_import::tabular::cli_counterparty(source, party, &row.original)?,"note":note,
             "state":assigned.state(),
         });
         if let Some(update) = &planned.update {
-            item["changes"] = update.cli_changes();
+            item["changes"] = update.cli_changes(source, &row.original)?;
             item["transaction_id"] = json!(update.transaction.to_string());
-            item["note"] = json!(update.effective.note);
-            item["counterparty"] = json!(update.effective.counterparty);
         }
         pairing::describe(entry, session, planned, &mut item)?;
         add_accounts(&mut item, assigned);
@@ -1358,7 +1359,7 @@ async fn confirm_plan(
     } else {
         batch_id
     });
-    let increment = i64::from(command.is_none() || !entry.plan.rows.is_empty());
+    let increment = i64::from(!entry.plan.rows.is_empty());
     let mut saved = Vec::new();
     let receipt_id = uuid::Uuid::new_v4().to_string();
     let now = LedgerTime::now();
@@ -1404,7 +1405,7 @@ async fn confirm_plan(
                     .await
                     .map_err(failed)?;
                 if !planned.manual_parts {
-                    used.extend(assigned.parts.iter().map(|part| part.group));
+                    used.extend(assigned.parts.iter().filter_map(|part| part.group));
                 }
                 if assigned.draft {
                     drafts += 1;
@@ -1429,7 +1430,9 @@ async fn confirm_plan(
                                     .plan
                                     .rows
                                     .iter()
-                                    .filter(|r| r.assigned.parts.iter().any(|p| p.group == index))
+                                    .filter(|r| {
+                                        r.assigned.parts.iter().any(|p| p.group == Some(index))
+                                    })
                                     .map(|r| r.index),
                             )
                         })?;
@@ -1477,7 +1480,7 @@ async fn confirm_plan(
                     .await
                     .map_err(failed)?;
                 if !planned.manual_parts {
-                    used.extend(assigned.parts.iter().map(|part| part.group));
+                    used.extend(assigned.parts.iter().filter_map(|part| part.group));
                 }
                 if assigned.draft {
                     drafts += 1;
@@ -1502,7 +1505,9 @@ async fn confirm_plan(
                                     .plan
                                     .rows
                                     .iter()
-                                    .filter(|r| r.assigned.parts.iter().any(|p| p.group == index))
+                                    .filter(|r| {
+                                        r.assigned.parts.iter().any(|p| p.group == Some(index))
+                                    })
                                     .map(|r| r.index),
                             )
                         })?;
@@ -1607,8 +1612,14 @@ async fn confirm_plan(
         }};
     }
     match &mut locked {
-        WorkspaceTx::Sqlite(tx) => save_receipt!(tx,"INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,context_kind,context_digest,result_summary,created_at,plan_id) VALUES (?1,?2,?3,?4,?5,'import_confirm','import_batch',?6,?7,?8,?9)"),
-        WorkspaceTx::Postgres(tx) => save_receipt!(tx,"INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,context_kind,context_digest,result_summary,created_at,plan_id) VALUES ($1,$2,$3,$4,$5,'import_confirm','import_batch',$6,$7::json,$8::timestamptz,$9)"),
+        WorkspaceTx::Sqlite(tx) => save_receipt!(
+            tx,
+            "INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,context_kind,context_digest,result_summary,created_at,plan_id) VALUES (?1,?2,?3,?4,?5,'import_confirm','import_batch',?6,?7,?8,?9)"
+        ),
+        WorkspaceTx::Postgres(tx) => save_receipt!(
+            tx,
+            "INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,context_kind,context_digest,result_summary,created_at,plan_id) VALUES ($1,$2,$3,$4,$5,'import_confirm','import_batch',$6,$7::json,$8::timestamptz,$9)"
+        ),
     };
     confirmation::save_relations(&mut locked, workspace, &receipt_id, &relations)
         .await
@@ -1646,11 +1657,11 @@ async fn write_entry_sqlite(
 ) -> FtResult<()> {
     let assigned = &planned.assigned;
     for (ordinal, part) in assigned.parts.iter().enumerate() {
-        let group = &entry.data.scan.groups[part.group];
+        let (label, source_key) = part.source_fields(entry);
         sqlx::query("INSERT INTO cash_transaction_components (workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, label, source_key, metadata_json) VALUES (?1, ?2, ?3, ?4, ?8, ?5, ?6, ?7, '{}')")
             .bind(workspace).bind(transaction_id).bind(part.account)
             .bind(part.amount.map(|m| m.canonical_text())).bind(ordinal as i32)
-            .bind(&group.name).bind(&group.key).bind(&row.currency)
+            .bind(label).bind(source_key).bind(&row.currency)
             .execute(&mut **tx).await.map_err(storage)?;
     }
     Ok(())
@@ -1666,11 +1677,11 @@ async fn write_entry_postgres(
 ) -> FtResult<()> {
     let assigned = &planned.assigned;
     for (ordinal, part) in assigned.parts.iter().enumerate() {
-        let group = &entry.data.scan.groups[part.group];
+        let (label, source_key) = part.source_fields(entry);
         sqlx::query("INSERT INTO cash_transaction_components (workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, label, source_key, metadata_json) VALUES ($1, $2, $3, $4, $8, $5, $6, $7, '{}')")
             .bind(workspace).bind(transaction_id).bind(part.account)
             .bind(part.amount.map(|m| m.canonical_text())).bind(ordinal as i32)
-            .bind(&group.name).bind(&group.key).bind(&row.currency)
+            .bind(label).bind(source_key).bind(&row.currency)
             .execute(&mut **tx).await.map_err(storage)?;
     }
     Ok(())
@@ -1738,11 +1749,12 @@ mod tests {
     fn compare_components_by_currency_and_decimal() {
         let assigned = Allocation {
             parts: vec![Component {
-                group: 0,
+                group: Some(0),
                 account: Some(1),
                 amount: Some(Money::parse("-30").unwrap()),
             }],
             draft: false,
+            amount_mismatch: false,
         };
         assert!(assigned
             .matches_components(r#"[[1,"-30.00","CNY"]]"#, "CNY")

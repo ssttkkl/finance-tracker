@@ -154,9 +154,15 @@ pub(super) async fn save_rows(
             continue;
         }
         for code in super::pages::issues(entry, planned) {
+            let field = match code.as_str() {
+                "incomplete_record" => Some("record_type"),
+                "account_missing" => Some("account_id"),
+                "allocation_amount_missing" | "allocation_amount_mismatch" => Some("components"),
+                _ => None,
+            };
             const SQL: &str = "INSERT INTO cash_transaction_issues
-                (workspace_id,transaction_id,issue_key,code,origin,created_at,updated_at)
-                VALUES ($1,$2,$3,$4,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)";
+                (workspace_id,transaction_id,issue_key,code,field_path,origin,created_at,updated_at)
+                VALUES ($1,$2,$3,$4,$5,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)";
             macro_rules! insert {
                 ($db:expr) => {{
                     sqlx::query(SQL)
@@ -164,6 +170,7 @@ pub(super) async fn save_rows(
                         .bind(*transaction)
                         .bind(format!("import:{code}"))
                         .bind(code)
+                        .bind(field)
                         .execute(&mut **$db)
                         .await
                         .map_err(|e| super::diagnostic::row(storage(e), entry, session, *index))?;

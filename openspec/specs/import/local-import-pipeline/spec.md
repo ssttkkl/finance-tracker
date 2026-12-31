@@ -2,9 +2,7 @@
 
 ## Purpose
 定义现金账单从文件上传、来源识别、账户选择、预览到确认和恢复的在线流程。Rust 负责计算和写入，客户端负责展示、收集选择及查询提交结果。
-
 ## Requirements
-
 ### Requirement: 平台原文字段读取局限于来源适配
 
 微信、支付宝等平台专用导入或匹配规则 MUST 优先读取既有标准化映射后的字段，仅在标准化字段缺失时按该来源的明确映射回退读取原始 JSON。通用候选召回与关系配对 MUST 消费标准化结果，MUST NOT 自行探测原始 JSON 的平台字段或依赖数据库隐式类型转换解释编号。
@@ -84,12 +82,12 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 #### Scenario: 单来源没有可靠的预选账户
 
 - **WHEN** 未指定账户且来源身份不能可靠匹配唯一可用账户
-- **THEN** CLI 的 preview 和 run MUST 停止并提示使用 `--account-id`，不得生成预览、写入流水或收据，不得按 ID 顺序选账户
+- **THEN** CLI 的 preview MUST 返回待补账户的草稿，run 确认后保存草稿，不得按 ID 顺序选账户
 
 #### Scenario: CLI 先选账户再预览
 
 - **WHEN** 用户执行 `ft import preview FILE [--account-id ID]`
-- **THEN** 服务端 MUST 在生成预览前确定工作区内的有效账户，返回 `batch_id`、`account_id`、`total`、`items`、`next`，不得修改账本或生成入账收据
+- **THEN** 服务端 MUST 校验已指定的账户，返回 `batch_id`、`total`、`items`、`next` 和实际选择的账户，单一已选账户使用 `account_id`，不得修改账本或生成入账收据
 - **AND** CLI 的 preview 和 review MUST 为每笔将保存的流水返回字符串金额 `amount` 和对应的币种代码 `currency`，例如 `USD`。
 - **AND** `ft import confirm BATCH_ID` MUST 只使用预览中已选的账户，不接受账户或版本参数。`ft import run` MUST 保留一步导入
 
@@ -104,7 +102,7 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 - **WHEN** 调用方使用 `ft import preview --batch-id BATCH_ID --decide SUGGESTION_ID=accept`，或改用 `defer`、`ignore`
 - **THEN** 服务端 MUST 只处理当前工作区、用户及最新计划里的合法建议，返回新预览 ID 和实际选择，接受时给出预计合并结果。旧 ID 立即失效
 - **AND** `--decide` 可重复指定不同建议，重复、未知、过期的建议或同时改选账户 MUST 整批拒绝。确认前不改动账本
-- **AND** 最终确认 MUST 在同一事务中应用预览已确定的自动抵扣和用户明确接受的关系、保留延后建议、关闭被忽略的建议。符合[交易关联规则](../../../../../specs/cash-ledger/transaction-relations/spec.md)的唯一原订单全额退款或微信原路全额退回默认抵扣。银行和支付平台的同笔消费符合自动确认条件时保留两条流水，只计一次支出。未选择的普通转账和其他退款建议仍待确认
+- **AND** 最终确认 MUST 在同一事务中应用预览已确定的自动抵扣和用户明确接受的关系、保留延后建议、关闭被忽略的建议。符合[交易关联规则](../../cash-ledger/transaction-relations/spec.md)的唯一原订单全额退款或微信原路全额退回默认抵扣。银行和支付平台的同笔消费符合自动确认条件时保留两条流水，只计一次支出。未选择的普通转账和其他退款建议仍待确认
 - **AND** 平台与银行的消费和退款都将合并时，CLI 的 `relations[].payment_mirrors` MUST 列出消费及退款各自的两条流水引用。在线预览详情的 `relations[].merged_refund` MUST 给出将合并的已入账退款关系标识及两条流水的独立金额、币种、账户、时间、交易对方和备注
 
 #### Scenario: 一笔消费有多条退款建议
@@ -128,7 +126,7 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 
 #### Scenario: 银行与平台记载同一笔部分退款
 
-- **WHEN** 同一笔消费的两条来源记录各有一笔部分退款，消费、退款分别符合[同笔支付与联合确认条件](../../../../../specs/cash-ledger/transaction-relations/spec.md)
+- **WHEN** 同一笔消费的两条来源记录各有一笔部分退款，消费、退款分别符合[同笔支付与联合确认条件](../../cash-ledger/transaction-relations/spec.md)
 - **THEN** 部分退款 MUST 各自先作为待确认建议。两端抵扣均已接受后才能合并，确认后净支出只扣除一次退款额，四条流水的原始金额保持不变
 - **AND** 若退款金额不同、对侧不唯一、存在冲突或任一端未接受，不得自动合并两组
 
@@ -160,7 +158,7 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 
 - **WHEN** CLI 和 Compose 在同一账本版本下用相同文件、映射和行决定生成预览
 - **THEN** 即将保存的流水、草稿、重复与跳过的行 MUST 一致
-- **AND** 账户未选等阻止 CLI 生成预览的情形按各入口的选择合同处理
+- **AND** 账户未选时两端均按 [账单导入](../statement-import/spec.md) 保留草稿。全为重复或跳过且只保存收据时，账本版本保持不变
 
 #### Scenario: 网络中断
 
@@ -170,7 +168,7 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 #### Scenario: 确认前退出与确认后等待
 
 - **WHEN** 用户尚未确认导入
-- **THEN** Compose MUST 允许按现有退出流程放弃导入，并单独处理已保存的账户改动
+- **THEN** Compose MUST 允许放弃本次导入，保留独立创建的账户及已补充的币种
 - **WHEN** 用户确认后正在等待入账结果
 - **THEN** 服务端 MUST 在一次事务中完成确认。Compose MUST 展示“正在导入”和当前阶段，不显示取消导入操作，关闭或返回不得中断提交
 

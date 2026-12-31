@@ -13,7 +13,7 @@ pub mod record_type;
 pub mod tabular;
 pub mod xlsx_source;
 
-use ft_core::money::Money;
+use ft_core::{cash::Amount, money::Money};
 use serde::{Deserialize, Serialize};
 
 /// 来源类型。与既有 `source_type` 取值保持一致。
@@ -53,6 +53,8 @@ pub enum RowIssue {
     Currency,
     Direction,
     DirectionConflict,
+    PaymentAmount,
+    PaymentTotal,
 }
 
 impl RowIssue {
@@ -65,6 +67,8 @@ impl RowIssue {
             Self::Currency => "currency_unrecognized",
             Self::Direction => "direction_unrecognized",
             Self::DirectionConflict => "direction_conflict",
+            Self::PaymentAmount => "payment_amount_invalid",
+            Self::PaymentTotal => "payment_amount_mismatch",
         }
     }
 }
@@ -80,6 +84,9 @@ pub struct ParsedRow {
     pub issue: Option<RowIssue>,
     pub line: usize,
     pub occurred_at: String,
+    /// 原文明确给出整秒。日期、分钟和截断的小数秒不能用于秒级配对。
+    #[serde(default)]
+    pub exact_second: bool,
     pub amount: String,
     /// 未识别的银行币种留空，校验时标记为异常行。
     pub currency: String,
@@ -117,7 +124,7 @@ impl ParsedRow {
         }
     }
 
-    /// 仅接收银行表格明确标为对方账号的单元格。
+    /// 只接收来源直接提供的对方账号或已核实的到账卡尾号。
     pub(crate) fn read_counterparty_account(&mut self, value: &str) {
         let value = value.trim();
         if value.is_empty() || value.len() > 512 {
@@ -244,6 +251,10 @@ pub(crate) fn bank_currency(raw: &str) -> Option<&'static str> {
 ///
 /// 输出统一为 `YYYY-MM-DD HH:MM:SS`（本地墙钟，不含时区；转 UTC 由写入侧负责）。
 pub fn normalize_wall_clock(text: &str) -> Option<String> {
+    wall_clock(text).map(|(time, _)| time)
+}
+
+fn wall_clock(text: &str) -> Option<(String, bool)> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
@@ -251,7 +262,7 @@ pub fn normalize_wall_clock(text: &str) -> Option<String> {
     // 先展开格式，再统一校验日期和时间。
     if matches!(trimmed.len(), 8 | 14) && trimmed.bytes().all(|b| b.is_ascii_digit()) {
         let date = format!("{}-{}-{}", &trimmed[..4], &trimmed[4..6], &trimmed[6..8]);
-        return Some(if trimmed.len() == 14 {
+        let time = if trimmed.len() == 14 {
             format!(
                 "{date} {}:{}:{}",
                 &trimmed[8..10],
@@ -260,14 +271,19 @@ pub fn normalize_wall_clock(text: &str) -> Option<String> {
             )
         } else {
             format!("{date} 00:00:00")
-        });
+        };
+        return Some((time, trimmed.len() == 14));
     }
     static DATE: std::sync::OnceLock<regex_lite::Regex> = std::sync::OnceLock::new();
     let fields = DATE.get_or_init(|| regex_lite::Regex::new(
-        r"^([0-9]{4})[-/]([0-9]{1,2})[-/]([0-9]{1,2})(?:(?:T|\s+)([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?:\.[0-9]+)?)?)?$",
+        r"^([0-9]{4})[-/]([0-9]{1,2})[-/]([0-9]{1,2})(?:(?:T|\s+)([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?:\.([0-9]+))?)?)?$",
     ).expect("statement date")).captures(trimmed)?;
     let part = |i| fields.get(i).map(|v| v.as_str()).unwrap_or("0");
-    Some(format!(
+    let exact_second = fields.get(6).is_some()
+        && fields
+            .get(7)
+            .is_none_or(|v| v.as_str().bytes().all(|b| b == b'0'));
+    let time = format!(
         "{}-{:0>2}-{:0>2} {:0>2}:{:0>2}:{:0>2}",
         &fields[1],
         &fields[2],
@@ -275,20 +291,28 @@ pub fn normalize_wall_clock(text: &str) -> Option<String> {
         part(4),
         part(5),
         part(6)
-    ))
+    );
+    Some((time, exact_second))
 }
 
 /// 账单金额：`¥1,234.56` / `-12.30` / `12.30元` 统一成 `Money` 的规范文本。
 pub fn parse_amount(text: &str) -> Option<String> {
+    checked_amount(text).map(|(_, canonical)| canonical)
+}
+
+fn checked_amount(text: &str) -> Option<(Amount, String)> {
     static AMOUNT: std::sync::OnceLock<regex_lite::Regex> = std::sync::OnceLock::new();
     let raw = text.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
     // 先验证整格，避免把数字之间的空格、币种符号或错误分组删除后拼成新金额。
     let fields = AMOUNT.get_or_init(|| regex_lite::Regex::new(
         r"^(?:[¥￥$]\s*)?([+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\s*元?$",
     ).expect("statement amount")).captures(raw)?;
-    Money::parse(&fields[1].replace(',', ""))
-        .ok()
-        .map(|money| money.canonical_text())
+    let digits = fields[1].replace(',', "");
+    // 写入和统计使用同一数值，不能在十进制转换时舍入或在汇总时才发现溢出。
+    let exact = Amount::from_fact(&digits).ok()?;
+    let canonical = Money::parse(&digits).ok()?.canonical_text();
+    (canonical == exact.to_string() || (exact.is_zero() && canonical == "-0"))
+        .then_some((exact, canonical))
 }
 
 #[cfg(test)]
@@ -314,6 +338,36 @@ mod tests {
         assert!(parse_amount("").is_none());
         assert!(parse_amount("abc").is_none());
     }
+
+    #[test]
+    fn amounts_must_fit_storage_and_ledger_without_rounding() {
+        assert_eq!(
+            parse_amount("99999999999999999999").as_deref(),
+            Some("99999999999999999999")
+        );
+        assert_eq!(
+            parse_amount("1e-18").as_deref(),
+            Some("0.000000000000000001")
+        );
+        assert_eq!(parse_amount("-0").as_deref(), Some("-0"));
+        for raw in [
+            "100000000000000000000",
+            "1e20",
+            "1e-19",
+            "1.000000000000000000001",
+        ] {
+            assert_eq!(parse_amount(raw), None, "{raw}");
+        }
+    }
+}
+
+fn bank_name_part(name: &str) -> &str {
+    let name = name.trim();
+    if name.chars().all(|ch| ch.is_ascii_digit() || ch == '*') {
+        ""
+    } else {
+        name
+    }
 }
 
 /// 建行组合列只把明确的户名用于展示，原值保留在来源行。
@@ -323,12 +377,8 @@ pub fn split_ccb_counterparty(source: SourceType, document: &mut ParsedDocument)
     }
     for row in &mut document.rows {
         let value = row.counterparty.trim();
-        let name = value
-            .rsplit_once('/')
-            .map_or(value, |(_, name)| name.trim());
-        if name.chars().all(|ch| ch.is_ascii_digit() || ch == '*') {
-            row.counterparty.clear();
-        } else if name != row.counterparty {
+        let name = bank_name_part(value.rsplit_once('/').map_or(value, |(_, name)| name));
+        if name != row.counterparty {
             row.counterparty = name.to_string();
         }
     }
@@ -358,6 +408,7 @@ mod counterparty_tests {
             status: String::new(),
             card: None,
             payment_method: String::new(),
+            exact_second: false,
             balance: String::new(),
         }
     }

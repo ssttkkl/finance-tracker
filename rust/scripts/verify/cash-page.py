@@ -1800,6 +1800,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert dropped["total_count"] == 2 and dropped["items"][0]["planned_action"] == "skip"
     dropped2 = online_page(collision,"processing",cursor=dropped["next_cursor"])
     assert dropped2["next_cursor"] is None and dropped2["items"][0]["row_ref"] != dropped["items"][0]["row_ref"]
+    assert dropped["items"][0]["file_ref"] != dropped2["items"][0]["file_ref"]
+    assert [part["items"][0].get("row_number") for part in [dropped, dropped2]] == [3, 3]
     online_page(collision,cursor=dropped["next_cursor"],status=400)
     unknown = """微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
@@ -1808,7 +1810,7 @@ with tempfile.TemporaryDirectory() as temp:
     invalid = unknown.rsplit("\n",2)[0] + "\n" + "2023-01-31 18:47:09,转账,朋友,午饭,,7.40,银行卡,转账成功,WX01,M01,\n"
     for mixed in (False, True):
         wx_session = import_call("batches", {})["batch_id"]
-        data = invalid + ("2023-02-01 12:00:00,商户消费,商户,午餐,支出,18,零钱,已支付,WX01,M02,\n" if mixed else "")
+        data = '"说明第一行\n第二行"\n' + invalid + ("2023-02-01 12:00:00,商户消费,商户,午餐,支出,18,零钱,已支付,WX01,M02,\n" if mixed else "")
         import_call("batches/"+wx_session+"/files?filename=direction.csv",data.encode())
         ready = import_call("context",dict(session_id=wx_session))
         assert ready["can_preview"] and len(ready["source_accounts"]) == int(mixed)
@@ -1817,6 +1819,9 @@ with tempfile.TemporaryDirectory() as temp:
         assert (checked["posted_count"],checked["draft_count"]) == (int(mixed),0)
         skipped, = online_page(checked,"processing")["items"]
         assert skipped["planned_action"] == "skip" and skipped["code"] == "direction_unrecognized"
+        assert (skipped.get("position_kind"), skipped.get("row_number")) == ("csv_record", 4)
+        assert set(skipped) == {"row_ref", "file_ref", "planned_action", "code", "message", "position_kind", "row_number"}
+        assert all(value not in json.dumps(skipped, ensure_ascii=False) for value in ["WX01", "朋友", "午饭", "direction.csv"])
         totals = summary(checked)
         assert totals["skipped_count"] == 1 and totals["all"]["count"] == int(mixed)
         assert [m["month"] for m in totals["all"]["months"]] == (["2023-02"] if mixed else [])
@@ -1835,11 +1840,11 @@ with tempfile.TemporaryDirectory() as temp:
         return dict(month=key,currencies=[dict(currency="CNY",income=income,expense=expense)])
     local = summary(frozen)
     june = dict(month="2023-06",currencies=[])
-    july = month("2023-07","7.05","-20")
+    july = month("2023-07","15.05","-88")
     assert local["all"] == dict(count=5,months=[july,june]),local
     assert local["confirmed"] == dict(count=4,months=[july])
     assert local["pending"] == dict(count=1,months=[june])
-    assert summary(frozen,"UTC")["all"]["months"] == [month("2023-07","7.05","0"),month("2023-06","0","-20")]
+    assert summary(frozen,"UTC")["all"]["months"] == [month("2023-07","7.05","0"),month("2023-06","8","-88")]
     bank = import_call("batches", {})["batch_id"]
     fees = """卡号：6222123456781112
 序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名
@@ -1860,9 +1865,14 @@ with tempfile.TemporaryDirectory() as temp:
         import_call("batches/"+session_unknown+"/files?filename=unknown.csv",csv.encode())
         prepared_context = import_call("context",dict(session_id=session_unknown))
         assert prepared_context["can_preview"] and len(prepared_context["source_accounts"]) == int(mixed)
-        import_call("batches/"+session_unknown+"/preview",{},422)
-        partial = import_call("plans",dict(session_id=session_unknown,expected_session_revision=2,
-            previous_plan_id=None,account_selections=[target(s,account) for s in prepared_context["source_accounts"]]))
+        unassigned = import_call("batches/"+session_unknown+"/preview",{})
+        assert unassigned["total"] == 1 + int(mixed)
+        assert all(row["state"] == "draft" and row.get("account_id") is None for row in unassigned["items"])
+        assert sorted(row["issue"] for row in unassigned["items"]) == (
+            ["funding_unrecognized"] + (["import_account_required"] if mixed else []))
+        current = import_call("context",dict(session_id=session_unknown))
+        partial = import_call("plans",dict(session_id=session_unknown,expected_session_revision=current["session_revision"],
+            previous_plan_id=unassigned["batch_id"],account_selections=[target(s,account) for s in current["source_accounts"]]))
         assert (partial["posted_count"],partial["draft_count"],partial["processing_count"]) == (int(mixed),1,1+int(mixed))
         draft_page = online_page(partial,confirmation_status="pending")
         assert draft_page["items"][0]["issue_codes"] == ["funding_unrecognized"]
@@ -2174,18 +2184,41 @@ with tempfile.TemporaryDirectory() as temp:
         seen.update(item["item_ref"] for item in chunk["items"])
         after = chunk["next_after"]
     assert len(seen) == 501 and after is None
-    hidden_session = import_call("batches", {})["batch_id"]
-    hidden_csv = atomic.replace(b"online-2",b"online-zero").replace(b",100,",b",0,")
-    import_call("batches/"+hidden_session+"/files?filename=zero.csv",hidden_csv)
-    source, = import_call("context",dict(session_id=hidden_session))["source_accounts"]
-    hidden_plan = import_call("plans",dict(session_id=hidden_session,expected_session_revision=2,
+    # 实际来源的零元记录参与收据和详情。筛选只影响列表，不影响账户和已保存身份。
+    business_session = import_call("batches", {})["batch_id"]
+    business_csv = """交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号
+2026-03-01 09:00:00,交通出行,租车,免押预授权,不计收支,0,账户余额,芝麻免押下单成功,online-deposit
+2026-03-01 09:01:00,购物,商家,优惠支付,支出,0,账户余额,交易成功,online-zero
+2026-03-01 09:02:00,其他,网商银行,转出到网商银行,不计收支,12.34,账户余额,交易成功,online-transfer
+"""
+    import_call("batches/"+business_session+"/files?filename=zero.csv",business_csv.encode())
+    source, = import_call("context",dict(session_id=business_session))["source_accounts"]
+    business_plan = import_call("plans",dict(session_id=business_session,expected_session_revision=2,
         account_selections=[target(source,account)]))
-    hidden_receipt = submit(hidden_plan,"hidden-zero")
-    hidden_page = results(hidden_receipt)
-    hidden_item, = hidden_page["items"]
-    assert hidden_item["outcome"] == "posted" and hidden_item["transaction_id"]
-    assert record(hidden_item["transaction_id"]).get("projection_ref") is None
-    assert hidden_page["projection_refs"] == []
+    assert summary(business_plan)["all"] == dict(count=3,months=[dict(month="2026-03",currencies=[])])
+    def business_balance():
+        rows = cli("account", "show", str(account), "--json")["balances"]
+        return sum(Decimal(row["balance"]) for row in rows if row["currency"] == "CNY")
+
+    balance_before = business_balance()
+    business_receipt = submit(business_plan,"zero-and-internal")
+    assert business_balance() == balance_before - Decimal("12.34")
+    business_page = results(business_receipt,limit=10)
+    assert len(business_page["projection_refs"]) == 3
+    for item in business_page["items"]:
+        assert item["outcome"] == "posted" and record(item["transaction_id"])["projection_ref"]
+    filters = {"date_from":"2026-03-01", "date_to":"2026-03-01"}
+    filtered = page(start_index=0,limit=10,filters=dict(filters,hide_zero_amount="true"))
+    assert filtered["total_count"] == 1
+    internal, = filtered["items"]
+    assert internal["economic_type"] == "internal_transfer" and internal["amount"] == "-12.34"
+    assert internal["record_subtype"] == "internal_account_transfer" and not internal.get("transfer")
+    visible = page(start_index=0,limit=10,filters=dict(filters,hide_zero_amount="false"))
+    assert visible["total_count"] == 3
+    zeros = [r for r in visible["items"] if Decimal(r["amount"]) == 0]
+    assert filtered["monthly_summaries"] == visible["monthly_summaries"] == [dict(month="2026-03",currencies=[])]
+    assert {r["record_type"] for r in zeros} == {"other","consumption"}
+    assert all(not r.get("business_label") and not r.get("economic_type") for r in zeros)
     bulk_labels, purchase = atomic.decode().rstrip().rsplit("\n",1)
     mixed_session = import_call("batches", {})["batch_id"]
     conflicting = purchase.replace("online-2","conflict-record")
@@ -2460,17 +2493,17 @@ with tempfile.TemporaryDirectory() as temp:
     assert pending_batch(receipt)["total_count"] == 0
     def check_statement_changes():
         payload = bill.read_text().replace("mixed01","amend-source").replace("余额&花呗","余额")
-        def start(text):
+        def start(text, selected=account):
             session = import_call("batches", {})["batch_id"]
             upload = add_file("amend",session=session,payload=text.encode())
             source, = upload["source_accounts"]
             return import_call("plans",dict(session_id=session,expected_session_revision=upload["session_revision"],
-                account_selections=[target(source,account)]))
-        def later(preview):
+                account_selections=[target(source,selected)]))
+        def later(preview, selected=account):
             choice = dict(row_ref=only_detail(preview)["item"]["row_ref"],action="defer",patch={})
             source, = import_call("context",dict(session_id=preview["session_id"]))["source_accounts"]
             return import_call("plans",dict(session_id=preview["session_id"],expected_session_revision=preview["session_revision"],
-                previous_plan_id=preview["plan_id"],account_selections=[target(source,account)],row_choices=[choice]))
+                previous_plan_id=preview["plan_id"],account_selections=[target(source,selected)],row_choices=[choice]))
         tid = results(submit(start(payload),"amend-first"))["items"][0]["transaction_id"]
         sql(f"""UPDATE cash_entries SET manual_fields='["note"]',note='手填' WHERE root_transaction_id={tid}""")
         incoming = payload.replace("商户,组合","咖啡店,咖啡两杯")
@@ -2500,7 +2533,288 @@ with tempfile.TemporaryDirectory() as temp:
         assert sql(f"SELECT note FROM cash_entries WHERE root_transaction_id={tid}") == "手填"
         assert sql(f"SELECT count(*) FROM cash_transaction_issues WHERE transaction_id={tid}") == "0"
         assert summary(start(incoming))["duplicate_count"] == 1
+
+        # 到账卡只有尾号，付款侧始终是零钱。空单元格和缺失单元格是两次不同的决定。
+        def withdrawal(method, item="提现", identity="WX-out", column="支付方式"):
+            header = "交易时间,交易类型,交易对方,商品,收/支,金额(元),当前状态,交易单号"
+            row = f"2027-05-11 11:01:00,零钱提现,本人,{item},支出,142,提现已到账,{identity}"
+            if column:
+                header += "," + column
+            if method is not None:
+                row += "," + method
+            return header+"\n"+row+"\n"
+
+        def check_pair(target_id, value, attrs):
+            current = record(target_id)
+            member = json.loads(sql(f"SELECT CAST(standalone_values AS TEXT) FROM cash_entry_members WHERE transaction_id={target_id}"))
+            for level in (current["fields"], current["entry"]["fields"], member):
+                assert (level["counterparty_account"],level["counterparty_account_attrs"]) == (value,attrs)
+            assert current["fields"]["record_type"] == "withdrawal_out"
+            return current
+
+        def review(target_id, decision):
+            current = record(target_id)
+            issue, = current["issues"]
+            return mutation("plans",dict(intent="resolve_issue",transaction_id=target_id,expected_revision=current["row_revision"],
+                patch={},issue_resolutions=[dict(issue_id=issue["issue_id"],expected_issue_revision=issue["revision"],
+                                                resolution=decision)]))
+
+        def resolve(target_id, decision, key):
+            plan = review(target_id, decision)
+            commit = dict(expected_plan_revision=plan["plan_revision"])
+            result = mutation("plans/"+plan["plan_id"]+"/commit",commit,key)
+            assert result == mutation("plans/"+plan["plan_id"]+"/commit",commit,key)
+            return result
+
+        original_card = withdrawal("工商银行(0123)")
+        first = submit(start(original_card),"wallet-card")
+        target_id = results(first)["items"][0]["transaction_id"]
+        check_pair(target_id,"0123",["tail"])
+        card_update = withdrawal("建行储蓄卡(9876)")
+        changed = start(card_update)
+        change = only_detail(changed)
+        assert change["entry"]["counterparty_account"] == "9876"
+        assert dict(field="counterparty_account",source_field=None,before="0123",after="9876") in change["changes"]
+        assert {d["source_field"] for d in change["changes"]} == {None, "支付方式"}
+        only_tail = only_detail(start(withdrawal("工商银行(9781)")))
+        assert only_tail["changes"] == [dict(field="counterparty_account",source_field=None,before="0123",after="9781")]
+        postponed = later(changed)
+        assert only_detail(postponed)["entry"]["counterparty_account"] == "0123"
+        submit(postponed,"wallet-later")
+        issue_before, = record(target_id)["issues"]
+        # 模拟旧版本暂缓的同一原文。再次暂缓应补齐问题里的来源字段，使旧计划失效。
+        old_fields = json.dumps({k:v for k,v in issue_before["pending_fields"].items() if not k.startswith("counterparty_account")})
+        sql(f"UPDATE cash_transaction_issues SET pending_fields='{old_fields}' WHERE transaction_id={target_id}")
+        submit(later(start(card_update)),"wallet-later-again")
+        refreshed, = record(target_id)["issues"]
+        assert refreshed["issue_id"] == issue_before["issue_id"]
+        assert refreshed["revision"] == issue_before["revision"] + 1
+        submit(later(start(card_update)),"wallet-later-identical")
+        waiting = check_pair(target_id,"0123",["tail"])
+        pending, = waiting["issues"]
+        assert pending["revision"] == refreshed["revision"]
+        assert pending["pending_fields"]["counterparty_account"] == "9876"
+        assert pending["pending_fields"]["counterparty_account_attrs"] == ["tail"]
+        resolve(target_id,"apply_source","wallet-use-card")
+        assert not check_pair(target_id,"9876",["tail"])["issues"]
+        assert summary(start(card_update))["duplicate_count"] == 1
+
+        for missing_column in (None, "支付方式"):
+            assert summary(start(withdrawal(None,column=missing_column)))["duplicate_count"] == 1
+        missing = withdrawal(None,item="补充说明",column=None)
+        change = start(missing)
+        assert only_detail(change)["entry"]["counterparty_account"] == "9876"
+        submit(change,"wallet-missing-method")
+        saved = check_pair(target_id,"9876",["tail"])
+        assert saved["entry"]["fields"]["note"] == "补充说明"
+        assert "支付方式" not in saved["fields"]["source_payload"]
+        empty = withdrawal("",item="补充说明")
+        clear = start(empty)
+        assert only_detail(clear)["entry"]["counterparty_account_attrs"] == []
+        assert only_detail(clear)["changes"] == [dict(field="counterparty_account",source_field=None,before="9876",after="")]
+        assert submit(clear,"wallet-empty")["updated_count"] == 1
+        check_pair(target_id,"",[])
+        submit(start(original_card),"wallet-return")
+        submit(later(start(empty)),"wallet-keep")
+        resolve(target_id,"keep_existing","keep-wallet-card")
+        assert not check_pair(target_id,"0123",["tail"])["issues"]
+        invalid = withdrawal("工商银行(12 34)")
+        submit(start(invalid),"wallet-no-proof")
+        check_pair(target_id,"",[])
+        assert summary(start(withdrawal("",column="未识别列")))["updated_count"] == 0
+
+        # 只手填属性时，新的数字也不能自动替换。延后期间的人工选择按采用时的状态保护。
+        pending_id = results(submit(start(withdrawal("工行(0012)", identity="attrs")),"attrs-first"))["items"][0]["transaction_id"]
+        submit(later(start(withdrawal("建行(2211)",identity="attrs"))),"attrs-defer")
+        initial = record(pending_id)
+        entry = initial["entry"]
+        edited = mutation("plans",dict(intent="edit_entry",transaction_id=pending_id,expected_revision=initial["row_revision"],
+            entry_id=entry["entry_id"],expected_entry_revision=entry["revision"],patch=dict(counterparty_account_attrs=["full"])))
+        mutation("plans/"+edited["plan_id"]+"/commit",dict(expected_plan_revision=edited["plan_revision"]),"only-attrs")
+        resolve(pending_id,"apply_source","attrs-apply")
+        for expected in ("建行(2211)","工行(8901)"):
+            if expected != "建行(2211)":
+                direct = start(withdrawal(expected,identity="attrs"))
+                assert [c["field"] for c in only_detail(direct)["changes"]] == ["source_payload"]
+                submit(direct,"protected-attrs")
+            result = record(pending_id)
+            assert result["fields"]["source_payload"]["支付方式"] == expected
+            member = json.loads(sql(f"SELECT CAST(standalone_values AS TEXT) FROM cash_entry_members WHERE transaction_id={pending_id}"))
+            assert result["entry"]["manual_fields"] == ["counterparty_account_attrs"]
+            for level in (result["entry"]["fields"], member):
+                assert (level["counterparty_account"],level["counterparty_account_attrs"])==("0012",["full"])
+
+        # 详情只核对现有转账建议。仍指向同一账户时，旧建议在新修订上仍可核实。
+        bank = str(cli("account","create","--name","提现核对账户")["id"])
+        def register(tail):
+            sql(f"""INSERT INTO account_aliases(workspace_id,account_id,alias_type,alias_value,created_at,updated_at)
+                VALUES('{workspace}',{bank},'card_tail','{tail}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        register("7415")
+        register("7416")
+        def evidence(tail):
+            return start(withdrawal(f"工行({tail})",identity="deferred-transfer").replace("支出,142","支出,178.26"))
+        txid = results(submit(evidence("7415"),"transfer-1"))["items"][0]["transaction_id"]
+        file = Path(temp) / "deferred-transfer.csv"
+        file.write_text("卡号：1234567812345678\n序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n"
+                        "1,转账,人民币,钞,2027-05-17,178.26,888,网银,本人\n")
+        cli("import","run",str(file),"--account-id",bank)
+        rel = f"FROM transaction_relations WHERE workspace_id='{workspace}' AND primary_transaction_id={txid} AND kind='transfer_pair' AND active AND state='draft'"
+        relation = sql(f"SELECT id {rel}")
+        peer = sql(f"SELECT secondary_transaction_id {rel}")
+        def current_proof():
+            return sql(f"""SELECT count(*) FROM cash_relation_candidates c JOIN cash_transactions t ON
+                t.workspace_id=c.workspace_id AND t.id=c.candidate_transaction_id AND t.row_revision=c.expected_row_revision
+                WHERE c.workspace_id='{workspace}' AND c.relation_id={relation} AND c.validity='valid'""")
+        assert current_proof() == "2"
+        submit(later(evidence("7416")),"transfer-2")
+        assert review(txid,"apply_source")["additional_effects"] == []
+        resolve(txid,"apply_source","transfer-adopt")
+        assert sql(f"SELECT id {rel}") == relation and current_proof() == "2"
+        submit(later(evidence("7417")),"transfer-3")
+        assert review(txid,"keep_existing")["additional_effects"] == []
+        outdated = review(txid,"apply_source")
+        assert current_proof() == "2" and sql(f"SELECT id {rel}") == relation
+        effect, = outdated["additional_effects"]
+        assert effect["kind"] == "relation_changed" and effect["reference"] == relation
+        detail = mutation("plans/"+outdated["plan_id"]+"/items/"+txid)
+        removed, = detail["relation_effects"]
+        assert removed["relation_id"] == relation and removed["effect"] == "removed"
+        assert {x["transaction_id"] for x in removed["member_refs"]} == {txid,peer}
+        assert not any(x["code"]=="relation_pending" for x in detail["issues"])
+        sql(f"""UPDATE cash_relation_candidates SET evidence='{{"test_changed":true}}' WHERE relation_id={relation} AND candidate_transaction_id={peer}""")
+        commit = dict(expected_plan_revision=outdated["plan_revision"])
+        mutation("plans/"+outdated["plan_id"]+"/commit",commit,"transfer-different-proof",409)
+        outdated = review(txid,"apply_source")
+        sql(f"UPDATE cash_transactions SET row_revision=row_revision+1 WHERE id={peer}")
+        mutation("plans/"+outdated["plan_id"]+"/commit",dict(expected_plan_revision=outdated["plan_revision"]),"transfer-stale",409)
+        check_pair(txid,"7416",["tail"])
+        sql(f"UPDATE cash_relation_candidates SET expected_row_revision=expected_row_revision+1 WHERE relation_id={relation} AND candidate_transaction_id={peer}")
+        receipt = resolve(txid,"apply_source","transfer-remove")
+        assert receipt["pending_item_count"] == receipt["needs_attention_count"] == 0
+        assert sql(f"SELECT count(*) {rel}") == current_proof() == "0"
+        check_pair(txid,"7417",["tail"])
+        assert sql(f"SELECT outcome FROM cash_mutation_results WHERE receipt_id='{receipt['receipt_id']}' AND relation_id='{relation}'")=="removed"
+
+        # 采用转入侧的账单更正时，也必须使用转出侧实际生效的账号。
+        second_wallet = withdrawal("工行(7415)",identity="transfer-peer").replace("支出,142","支出,179.25")
+        outbound = results(submit(start(second_wallet),"peer-wallet"))["items"][0]["transaction_id"]
+        peer_bill = ("卡号：1234567812345678\n序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名,交易流水号\n"
+                     "1,转账,人民币,钞,2027-05-17,179.25,990,网银,2211/本人,peer-bank\n")
+        inbound = results(submit(start(peer_bill,bank),"peer-bank"))["items"][0]["transaction_id"]
+        submit(later(start(peer_bill.replace("2211/","8822/"),bank),bank),"peer-later")
+        prepared = review(inbound, "apply_source")
+        assert not prepared["additional_effects"]
+        out = record(outbound)
+        edit = mutation("plans",dict(intent="edit_entry",transaction_id=outbound,expected_revision=out["row_revision"],
+            entry_id=out["entry"]["entry_id"],expected_entry_revision=out["entry"]["revision"],
+            patch=dict(counterparty_account="",counterparty_account_attrs=[])))
+        mutation("plans/"+edit["plan_id"]+"/commit",dict(expected_plan_revision=edit["plan_revision"]),"clear-peer-card")
+        mutation("plans/"+prepared["plan_id"]+"/commit",dict(expected_plan_revision=prepared["plan_revision"]),"prior-peer",409)
+        changed, = review(inbound,"apply_source")["additional_effects"]
+        assert changed["kind"] == "relation_changed"
+        assert resolve(inbound,"apply_source","peer-apply")["summary"]["relations_removed"] == 1
+        assert record(outbound)["entry"]["fields"]["counterparty_account"] == ""
+        assert record(inbound)["entry"]["fields"]["counterparty_account"] == "8822"
     check_statement_changes()
+    def check_alipay_components():
+        data = """交易时间,交易分类,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号
+2026-03-04 11:01:00,购物,付款金额不完整,支出,20,余额(2元)&未知钱包(18元),交易成功,pay-1
+2026-03-04 11:02:00,购物,两项支付,支出,20,花呗¥12&余额【8元】,交易成功,pay-2
+2026-03-04 11:03:00,购物,金额矛盾,支出,20,余额宝¥3,交易成功,pay-3
+2026-03-04 11:04:00,购物,错误千分位,支出,20,"花呗¥1,2&余额¥8",交易成功,pay-4
+2026-03-04 11:05:00,购物,无效金额,支出,20,"余额宝¥2,0",交易成功,pay-5
+2026-03-04 11:06:00,购物,分摊不等,支出,20,花呗¥4&余额¥8,交易成功,pay-6
+"""
+        session = import_call("batches", {})["batch_id"]
+        import_call("batches/"+session+"/files?filename=payments.csv",data.encode())
+        ctx = import_call("context",dict(session_id=session))
+        balance, huabei = ctx["source_accounts"]
+        assert [s["display_name"] for s in (balance,huabei)] == ["支付宝余额","花呗"]
+        req = dict(session_id=session,expected_session_revision=ctx["session_revision"],
+            account_selections=[target(balance,account),target(huabei,credit)])
+        plan = import_call("plans",req)
+        totals = summary(plan)
+        assert (totals["posted_count"], totals["draft_count"], totals["skipped_count"]) == (1,3,2)
+        assert totals["all"]["months"] == [month("2026-03","0","-20")]
+        excluded = online_page(plan,"processing",limit=10)["items"]
+        assert {i["code"]:i["row_number"] for i in excluded} == {"payment_amount_invalid":6, "payment_amount_mismatch":4}
+        mismatch, broken, paid, unknown = online_page(plan,limit=10)["items"]
+        assert mismatch["issue_codes"] == ["allocation_amount_mismatch"]
+        assert broken["issue_codes"] == ["allocation_amount_missing"]
+        assert paid["anticipated_state"] == "posted" and not paid["issue_codes"]
+        assert unknown["issue_codes"] == ["account_missing"]
+        assert [p["amount"] for p in detail(plan,paid)["components"]] == ["-12","-8"]
+        assert [p["amount"] for p in detail(plan,broken)["components"]] == [None,"-8"]
+        first, last = detail(plan,unknown)["components"]
+        assert first["account_id"] == account and first["amount"] == "-2"
+        assert last["account_id"] is None and last["source_account_ref"] is None and last["amount"] == "-18"
+        changed = dict(row_ref=unknown["row_ref"],action="apply",
+            patch=dict(components=[first,dict(last,source_account_ref=first["source_account_ref"])]))
+        import_call("plans",dict(req,previous_plan_id=plan["plan_id"],
+            expected_session_revision=plan["session_revision"],row_choices=[changed]),400)
+        saved = submit(plan,"kept-payments")
+        assert saved["draft_count"] == 3 and saved["posted_count"] == 1 and saved["skipped_count"] == 2
+        assert submit(plan,"kept-payments") == saved
+        tid = sql("""SELECT t.id FROM cash_transaction_components c JOIN cash_transactions t
+            ON c.cash_transaction_id=t.id WHERE t.state='draft' AND c.account_id IS NULL
+            AND CAST(c.amount AS NUMERIC)=-18 AND c.source_key=''""")
+        before = record(tid)
+        known, missing = before["fields"]["components"]
+        assert known["account_id"] == account and missing["account_id"] is None
+        assert [known["amount"], missing["amount"]] == ["-2","-18"]
+        complete = [known,dict(missing,account_id=credit)]
+        change = dict(intent="finalize_draft",transaction_id=tid,expected_revision=before["row_revision"],
+                      patch=dict(components=complete),member_patches=[],relation_choices=[])
+        final = mutation("plans",change)
+        path = "plans/"+final["plan_id"]+"/commit"
+        body = dict(expected_plan_revision=final["plan_revision"])
+        receipt = mutation(path,body,"complete-payment")
+        assert receipt["summary"] == {"finalized_draft":1} and mutation(path,body,"complete-payment") == receipt
+        after = record(tid)
+        assert after["state"] == "posted" and after["fields"]["components"] == complete
+        assert after["fields"]["source_payload"] == before["fields"]["source_payload"]
+        assert not after["issues"]
+        print("支付宝付款项保留、异常行隔离、草稿补账户及入账重放通过")
+    check_alipay_components()
+    def check_draft_reasons():
+        data = """交易时间,交易分类,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号
+2026-03-05 11:01:00,其他,未分类的付款,不计收支,20,余额(3元)&未知钱包(16元),交易成功,draft-fields
+"""
+        session = import_call("batches", {})["batch_id"]
+        import_call("batches/"+session+"/files?filename=fields.csv",data.encode())
+        ctx = import_call("context",dict(session_id=session))
+        balance, = ctx["source_accounts"]
+        plan = import_call("plans",dict(session_id=session,expected_session_revision=ctx["session_revision"],
+            account_selections=[target(balance,account)]))
+        initial = only_detail(plan)
+        expected = {"incomplete_record":"record_type","account_missing":"account_id","allocation_amount_mismatch":"components"}
+        assert set(initial["item"]["issue_codes"]) == set(expected), initial["item"]["issue_codes"]
+        def replan(base, choices):
+            return import_call("plans",dict(session_id=session,previous_plan_id=base["plan_id"],
+                expected_session_revision=base["session_revision"],account_selections=[target(balance,account)],
+                row_choices=choices))
+        first, last = initial["components"]
+        choice = dict(row_ref=initial["item"]["row_ref"], action="apply",
+            patch=dict(components=[first,dict(last,amount="17")]))
+        corrected = replan(plan,[choice])
+        assert set(only_detail(corrected)["item"]["issue_codes"]) == {"incomplete_record","account_missing"}
+        plan = replan(corrected,[])
+        assert set(only_detail(plan)["item"]["issue_codes"]) == set(expected)
+        tid = results(submit(plan,"draft-reasons"))["items"][0]["transaction_id"]
+        before = record(tid)
+        assert {issue["code"]:issue["field_path"] for issue in before["issues"]} == expected, before["issues"]
+        first, last = before["fields"]["components"]
+        change = dict(intent="finalize_draft",transaction_id=tid,expected_revision=before["row_revision"],
+            patch=dict(components=[first,dict(last,account_id=credit,amount="17")],
+                record_type="other",record_subtype="not_applicable"),member_patches=[],relation_choices=[])
+        final = mutation("plans", change)
+        body = dict(expected_plan_revision=final["plan_revision"])
+        receipt = mutation("plans/"+final["plan_id"]+"/commit",body,"finish-draft-reasons")
+        assert receipt["summary"] == {"finalized_draft":1}
+        after = record(tid)
+        assert after["state"] == "posted" and not after["issues"]
+        print("类型、账户、分摊合计同时提示及补齐通过")
+    check_draft_reasons()
     def check_pending_pair():
         header = """微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
@@ -2515,6 +2829,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert (preview["posted_count"],preview["draft_count"]) == (2,0)
         totals = summary(preview)
         assert totals["all"] == totals["pending"] and totals["confirmed"]["count"] == 0
+        assert totals["all"]["months"] == [month("2025-02","18","-18")]
         assert (totals["posted_count"],totals["draft_count"]) == (2,0)
         rows = online_page(preview,limit=2,confirmation_status="pending")["items"]
         assert len(rows) == 2
@@ -2620,6 +2935,122 @@ with tempfile.TemporaryDirectory() as temp:
 
         mirror_plan("10", "青茶", True)
         mirror_plan("11", "聚合支付", False)
+
+        def payment_session(name, *files):
+            session = import_call("batches", {})["batch_id"]
+            for i, text in enumerate(files, 1):
+                view = add_file(name + str(i), i, session=session, payload=text.encode())
+            return import_call("plans", dict(session_id=session, expected_session_revision=view["session_revision"],
+                account_selections=[target(s, account) for s in view["source_accounts"]]))
+
+        credit_header = "入账日期,交易卡号,收支,入账币种,入账金额,账户余额,对方户名,摘要\n"
+        # 同批更正原交易或退款的备注时，已抵扣的两笔仍可核对，执行前只读取已有修订。
+        def saved_refund_update(day, change, *, concurrent=False):
+            shop = "山茶" + day
+            date = f"2027-06-{day}"
+            payment = f"{date} 08:00:00,商户消费,{shop},茶叶,支出,46,工商银行信用卡(5678),已支付,late-pay-{day},late-{day},\n"
+            refund = f"{date} 08:30:00,退款,{shop},退货,收入,46,工商银行信用卡(5678),退款成功,late-return-{day},late-{day},\n"
+            first = payment_session("first-" + day, header + payment + refund)
+            assert summary(first)["folded_count"] == 1
+            submit(first, "initial-" + day)
+            bank = credit_header + f"{date} 08:00:01,6222020012345678,借,人民币,46,70,财付通-{shop},消费\n"
+            revised = payment.replace("茶叶","红茶") if change == "expense" else refund.replace("退货","退红茶")
+            plan = payment_session("update-" + day, bank, header + revised)
+            rows = online_page(plan, limit=2)["items"]
+            assert len(rows) == 2 and sum(row["is_update"] for row in rows) == 1, rows
+            for row in rows:
+                item = detail(plan, row)
+                if row["is_update"] and change == "refund":
+                    assert not item["relations"]
+                    continue
+                link, = item["relations"]
+                assert link["action"] == "defer" and link["kind"] == "payment_mirror"
+                pair = link["merged_refund"]
+                assert pair[change]["note"] == ("红茶" if change == "expense" else "退红茶")
+                assert [Decimal(pair[k]["amount"]) for k in ("expense","refund")] == [-46,46]
+            if concurrent:
+                another = payment_session("concurrent-" + day, header + revised.replace("红茶","绿茶"))
+                assert submit(another,"another-" + day)["updated_count"] == 1
+                new_bank, = [row for row in rows if not row["is_update"]]
+                assert detail(plan, new_bank, 409)["error"]["code"] == "plan_changed"
+                return
+            saved = submit(plan,"update-late-"+day)
+            assert saved == submit(plan,"update-late-"+day)
+            assert saved["updated_count"] == saved["posted_count"] == 1
+
+        saved_refund_update("01", "expense")
+        saved_refund_update("02", "refund")
+        saved_refund_update("03", "refund", concurrent=True)
+        saved_refund_update("04", "expense", concurrent=True)
+
+        def pending_full_group(day, *, saved_bank=False, prior_expense=False):
+            shop = "香草茶" + day
+            date = f"2027-06-{day}"
+            platform = (header + f"{date} 08:00:00,商户消费,{shop},茶,支出,66,工商银行信用卡(5678),已支付,group-pay-{day},group-{day},\n"
+                f"{date} 08:05:00,退款,{shop},退货,收入,66,工商银行信用卡(5678),退款成功,group-r-{day},group-{day},\n")
+            card = (credit_header + f"{date} 08:00:01,6222020012345678,借,人民币,66,80,财付通-{shop},消费\n"
+                f"{date} 08:05:01,6222020012345678,贷,人民币,66,146,财付通-{shop},退货\n")
+            if prior_expense:
+                first = payment_session("prior-" + day, platform.rsplit("\n", 2)[0] + "\n")
+                assert submit(first,"prior-" + day)["posted_count"] == 1
+                platform = header + platform.rsplit("\n", 2)[1] + "\n"
+            if saved_bank:
+                path = Path(temp) / ("saved-card-" + day + ".csv")
+                path.write_text(card)
+                prepared = cli("import","prepare",str(path))
+                source, = prepared["sources"]
+                first = cli("import","preview","--preparation-id",prepared["preparation_id"],"--map",source["ref"]+"="+str(account))
+                link, = first["items"][0]["relations"]
+                approved = cli("import","preview","--batch-id",first["batch_id"],"--decide",link["suggestion_id"]+"=accept")
+                cli("import","confirm",approved["batch_id"])
+            plan = payment_session("group-" + day, *([platform] if saved_bank else [platform,card]))
+            counts = summary(plan)
+            assert counts["pending"]["count"] == counts["all"]["count"] == (1 if saved_bank else 3), counts
+            rows = online_page(plan, limit=4, confirmation_status="pending")["items"]
+            paid, = [row for row in rows if row["net_amount"] == "0"]
+            details = [detail(plan, row) for row in rows]
+            links = details[rows.index(paid)]["relations"]
+            offset, = [link for link in links if link["action"] == "accept"]
+            assert offset["kind"] == "refund_offset"
+            assert bool(offset["peer"]["folded_source"]) != prior_expense
+            for row, page in zip(rows, details):
+                link, = [r for r in page["relations"] if r.get("review_together")]
+                assert link["action"] == "defer" and link["kind"] == "payment_mirror"
+                assert Decimal(row["amount"]) == Decimal(link["peer"]["amount"])
+            mirror, = [link for link in links if link["action"] == "defer"]
+            assert mirror["kind"] == "payment_mirror" and mirror["review_together"]
+            if saved_bank:
+                assert mirror["merged_refund"]["expense"] == mirror["peer"]
+                assert Decimal(mirror["merged_refund"]["refund"]["amount"]) == 66
+            else:
+                partner, = [link for d in details for link in d["relations"]
+                            if link["suggestion_id"] == mirror["suggestion_id"] and link != mirror]
+                assert partner["review_together"] and partner["peer"]["row_ref"] == paid["row_ref"]
+            receipt = submit(plan,"pending-group-"+day)
+            assert receipt == submit(plan,"pending-group-"+day)
+            assert pending_batch(receipt["receipt_id"])["pending_relation_count"] == len(rows)
+
+        pending_full_group("05", saved_bank=True)
+        pending_full_group("06")
+        pending_full_group("07", prior_expense=True)
+
+        # 同一消费按平台时间计入上月，银行退款待确认。各来源时间仍各自独立。
+        platform_time = header + "2027-05-01 07:59:58,商户消费,山茶,茶叶,支出,99,工商银行信用卡(5678),已支付,boundary-pay,boundary-order,\n"
+        card_times = (credit_header + "2027-05-01 08:00:01,6222020012345678,借,人民币,99,100,财付通-山茶,消费\n"
+                      "2027-05-01 09:00:00,6222020012345678,贷,人民币,99,199,财付通-山茶,退货\n")
+        boundary = payment_session("utc-month", platform_time, card_times)
+        utc = summary(boundary, "UTC")
+        assert utc["all"] == utc["pending"] and utc["folded_count"] == 1
+        assert [m["month"] for m in utc["all"]["months"]] == ["2027-05","2027-04"]
+        assert utc["all"]["months"][1]["currencies"][0]["expense"] == "-99"
+        assert len(summary(boundary)["all"]["months"]) == 1
+        credited, paid = online_page(boundary, limit=2)["items"]
+        assert paid["occurred_at"] == "2027-04-30T23:59:58+00:00" and paid["net_amount"] == "-99"
+        origin = detail(boundary, paid)
+        assert origin["source_occurred_at"] == "2027-05-01T00:00:01+00:00"
+        assert {r["kind"]: r["action"] for r in origin["relations"]} == {"payment_mirror":"accept","refund_offset":"defer"}
+        assert detail(boundary, credited)["relations"][0]["peer"]["folded_source"] is None
+        submit(boundary,"month-boundary")
 
         bank_file = Path(temp) / "paid-and-returned.csv"
         bank_file.write_text("卡号：6222020012345678\n序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n"
@@ -3292,6 +3723,8 @@ with tempfile.TemporaryDirectory() as temp:
             save(incomplete,"funds-clear")
             cleared = current_money()
             assert cleared["state"] == "draft" and cleared["issues"]
+            missing = {i["field_path"] for i in cleared["issues"] if i["code"] == "incomplete_record"}
+            assert missing == {"amount", "occurred_at"}, missing
             assert cleared["fields"]["occurred_at"] is None and cleared["fields"]["amount"] is None
             assert cleared["fields"]["components"] == [dict(one,amount=None,account_id=None)]
             preview({},422,True)
@@ -4901,10 +5334,15 @@ with tempfile.TemporaryDirectory() as temp:
 
         ready = prepare()
         before = sql("SELECT ledger_seq FROM workspaces")
-        error = import_call("batches/"+ready[0]+"/preview", dict(account_id=int(chosen)), 422)
-        assert "funding_unrecognized" in str(error)
+        assigned = import_call("batches/"+ready[0]+"/preview", dict(account_id=int(chosen)))
+        drafts = [row for row in assigned["items"] if row["state"] == "draft"]
+        assert assigned["total"] == 3 and len(drafts) == 2
+        assert all(row["issue"] == "funding_unrecognized" and not row.get("components") and row.get("account_id") is None
+                   for row in drafts)
         assert sql("SELECT ledger_seq FROM workspaces") == before
-        mixed = preview(*ready[1:])
+        current = import_call("context", dict(session_id=ready[1]))
+        mixed = import_call("plans", dict(session_id=ready[1], expected_session_revision=current["session_revision"],
+            previous_plan_id=assigned["batch_id"], account_selections=[target(current["source_accounts"][0],chosen)]))
         assert (mixed["posted_count"], mixed["draft_count"]) == (1, 2)
         drafts = online_page(mixed, confirmation_status="pending", limit=10)["items"]
         assert len(drafts) == 2
@@ -4918,7 +5356,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert sql(f"SELECT count(*) FROM cash_transactions WHERE amount='-21.23' AND state='posted' AND account_id={chosen}") == "1"
         repeated = preview(*prepare()[1:])
         assert repeated["posted_count"] == repeated["draft_count"] == 0
-        print("缺少本方账号时 CLI 停止、文件局部草稿及重传通过")
+        print("缺少本方账号的行保留草稿、其他行入账及重传通过")
 
     check_missing_bank_owner()
 

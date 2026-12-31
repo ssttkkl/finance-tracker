@@ -263,8 +263,8 @@ impl Common {
     pub(in crate::cash_page::draft) fn adopt(&self, patch: &Patch, flags: &Flags) -> Patch {
         let mut automatic = patch.clone();
         automatic.retain(|field, _| !flags.contains(field));
-        // 账号和属性是一个值。只保留其中一项会组成无效账号时，两项都保留。
-        if self.clone().update(&automatic).is_err() && ACCOUNT.iter().any(|k| flags.contains(*k)) {
+        // 账号和属性共同描述一份证据。即使恰好能通过格式校验，也不能跨版本拼接。
+        if ACCOUNT.iter().any(|k| flags.contains(*k)) {
             for key in ACCOUNT {
                 automatic.remove(key);
             }
