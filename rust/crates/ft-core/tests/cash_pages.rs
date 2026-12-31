@@ -16,6 +16,7 @@ fn entry<'a>(id: &'a str, micros: i64, amount: &'a Amount) -> Entry<'a> {
     Entry {
         id,
         sort_at: time,
+        missing_time: false,
         row: Row {
             occurred: Some(time),
             economic: Some("income"),
@@ -24,6 +25,22 @@ fn entry<'a>(id: &'a str, micros: i64, amount: &'a Amount) -> Entry<'a> {
             eligible: true,
             attention: 0,
         },
+    }
+}
+
+/// 缺少发生时间的流水排在一切有日期的流水之前，并独占首个月份区间。
+fn undated_entry<'a>(id: &'a str, created_micros: i64, amount: &'a Amount) -> Entry<'a> {
+    Entry {
+        missing_time: true,
+        row: Row {
+            occurred: None,
+            economic: None,
+            currency: None,
+            amount: None,
+            eligible: false,
+            attention: 1,
+        },
+        ..entry(id, created_micros, amount)
     }
 }
 
@@ -197,4 +214,31 @@ fn stale_rules_and_invalid_positions() {
         req.cursor = Some(URL_SAFE_NO_PAD.encode(changed.to_string()));
         assert_eq!(scope().select(&entries, &req).err().unwrap().code, code);
     }
+}
+
+#[test]
+fn undated_rows_come_first_and_own_the_first_month_position() {
+    let amount = Amount::parse("5").unwrap();
+    let entries = [
+        entry("newest", 3_000_000, &amount),
+        undated_entry("undated", 9_000_000, &amount),
+        entry("oldest", 1_000_000, &amount),
+    ];
+    let page = scope()
+        .select(
+            &entries,
+            &PageRequest {
+                start_index: Some(0),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert_eq!(page.indices, [1, 0, 2]);
+    assert_eq!(page.totals.positions[0].month, "unknown");
+    assert_eq!(page.totals.positions[0].start_index, 0);
+    assert_eq!(page.totals.positions[0].end_index, 1);
+    assert_eq!(page.totals.positions[1].month, "1970-01");
+    assert_eq!(page.totals.positions[1].end_index, 3);
 }

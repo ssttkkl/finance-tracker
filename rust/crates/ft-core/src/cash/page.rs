@@ -5,7 +5,7 @@ use jiff::tz::TimeZone as Tz;
 use serde::{Deserialize, Serialize};
 use std::{cmp::Reverse, collections::BTreeMap};
 
-const RULES: &str = "cash-rules-v1";
+const RULES: &str = "cash-rules-v2";
 const PROJECTION_RULES: &str = "cash-projection-v4";
 
 pub struct Scope {
@@ -36,12 +36,14 @@ impl Default for PageRequest {
 pub struct Entry<'a> {
     pub id: &'a str,
     pub sort_at: LedgerTime,
+    /// 缺少发生时间的流水没有可比较日期，固定排在列表最前。
+    pub missing_time: bool,
     pub row: Row<'a>,
 }
 
 impl Entry<'_> {
-    fn key(&self) -> (i64, &str) {
-        (self.sort_at.micros(), self.id)
+    fn key(&self) -> (u8, i64, &str) {
+        (u8::from(self.missing_time), self.sort_at.micros(), self.id)
     }
 }
 
@@ -64,6 +66,8 @@ struct Cursor {
     filters: String,
     sort_micros: i64,
     id: String,
+    #[serde(default)]
+    missing_time: bool,
 }
 
 fn invalid_cursor() -> FtError {
@@ -111,6 +115,7 @@ impl Scope {
             filters: self.filters.clone(),
             sort_micros: entry.sort_at.micros(),
             id: entry.id.to_owned(),
+            missing_time: entry.missing_time,
         };
         Ok(URL_SAFE_NO_PAD.encode(
             serde_json::to_vec(&cursor).map_err(|_| FtError::internal("cursor_encode_failed"))?,
@@ -194,7 +199,9 @@ impl Scope {
             }
         };
         let start = if let Some(c) = cursor {
-            order.partition_point(|&i| entries[i].key() >= (c.sort_micros, c.id.as_str()))
+            order.partition_point(|&i| {
+                entries[i].key() >= (u8::from(c.missing_time), c.sort_micros, c.id.as_str())
+            })
         } else {
             (req.start_index.unwrap_or_default() as usize).min(order.len())
         };
@@ -229,6 +236,7 @@ mod tests {
             filters: scope.filters.clone(),
             sort_micros: 1,
             id: "cash:1".into(),
+            missing_time: false,
         };
         let request = PageRequest {
             cursor: Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&previous).unwrap())),

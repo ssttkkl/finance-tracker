@@ -236,6 +236,7 @@ impl View<'_> {
         query.accepts(&fields).then_some(cash::Entry {
             id: &self.id,
             sort_at: p.sort_at,
+            missing_time: self.root.fact.occurred.is_none(),
             row,
         })
     }
