@@ -381,6 +381,7 @@ impl Snapshot {
             Id,
             Id,
         );
+        // 同配对查询，工作区编号在执行时读取，避免新工作区的每条关联重扫全部备选。
         for (grouped,id,kind,state,primary,secondary,from,to,a,b,value,anchor,extra) in rows!(tx,w,Relation,
             "SELECT (r.decision_group_id IS NOT NULL OR c.id IS NOT NULL),CAST(r.id AS BIGINT),r.kind,r.state,
              CAST(r.primary_transaction_id AS BIGINT),CAST(r.secondary_transaction_id AS BIGINT),
@@ -392,7 +393,7 @@ impl Snapshot {
                AND c.workspace_id=r.workspace_id AND c.relation_id=r.id
                AND NOT COALESCE((c.candidate_transaction_id=r.primary_transaction_id AND c.candidate_component_id=r.primary_component_id)
                    OR (c.candidate_transaction_id=r.secondary_transaction_id AND c.candidate_component_id=r.secondary_component_id),false)
-             WHERE r.workspace_id=$1 AND r.active AND r.state IN ('confirmed','draft')
+             WHERE r.workspace_id=(SELECT $1) AND r.active AND r.state IN ('confirmed','draft')
              AND (CAST($2 AS TEXT) IS NULL OR r.primary_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2)
               OR r.secondary_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2))",entry){
             if state=="draft"{

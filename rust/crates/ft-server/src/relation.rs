@@ -62,7 +62,8 @@ const SOURCE: &str = "FROM cash_transactions t JOIN cash_transaction_components 
     LEFT JOIN cash_entry_members member ON member.workspace_id=t.workspace_id AND member.transaction_id=t.id
       AND t.record_type IN ('transfer_out','withdrawal_out','fx_out','repayment')
     LEFT JOIN cash_entries own ON own.workspace_id=member.workspace_id AND own.id=member.entry_id AND own.root_transaction_id=t.id";
-const POSTED: &str = "WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND t.record_origin='import'
+// 单值子查询让 PostgreSQL 在执行时取得工作区编号，避免新工作区未被采样时按一行估算后反复扫描。
+const POSTED: &str = "WHERE t.workspace_id=(SELECT $1) AND t.deleted_at IS NULL AND t.record_origin='import'
       AND t.state='posted' AND t.cash_granularity='atomic' AND t.account_id=c.account_id
       AND upper(c.currency)=upper(t.currency) AND t.amount IS NOT NULL AND c.amount IS NOT NULL
       AND t.occurred_at IS NOT NULL

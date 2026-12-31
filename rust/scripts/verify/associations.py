@@ -2849,6 +2849,10 @@ with tempfile.TemporaryDirectory() as temp:
 
     # 多笔全退各自成组，单笔依据只包含本组的消费和退款。
     def check_refund_evidence():
+        if pg:
+            # 模拟已有其他工作区的统计信息，本次导入的工作区尚未采样。
+            sql("""ANALYZE cash_transactions, cash_transaction_components, accounts, cash_entries,
+                   cash_entry_members, transaction_relations, cash_relation_candidates""")
         cli("workspace", "create", "--name", "退款依据")
         wallet = str(cli("account", "create", "--name", "零钱")["id"])
         count = 3500

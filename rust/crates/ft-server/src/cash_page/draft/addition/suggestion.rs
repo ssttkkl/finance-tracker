@@ -93,7 +93,8 @@ async fn list(
         JOIN cash_entries x ON x.workspace_id=m.workspace_id AND x.id=m.entry_id
         LEFT JOIN cash_entries y ON y.workspace_id=n.workspace_id AND y.id=n.entry_id
         WHERE r.workspace_id=$1 AND r.state='draft' AND r.active
-        AND ((CAST($3 AS TEXT) IS NULL AND r.decision_group_id IS NULL AND (a.id=$2 OR b.id=$2))
+        AND ((CAST($3 AS TEXT) IS NULL AND r.decision_group_id IS NULL
+              AND (r.primary_transaction_id=$2 OR r.secondary_transaction_id=$2))
           OR r.decision_group_id=$3) AND a.deleted_at IS NULL
         AND a.record_origin='import' AND a.state='posted'
         AND (r.secondary_transaction_id IS NULL OR (a.id<>b.id AND b.deleted_at IS NULL
