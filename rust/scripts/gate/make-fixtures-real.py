@@ -388,6 +388,12 @@ def relation_role(table, row):
             return "expense"
     else:
         summary = str(row[table.column("摘要")]).strip()
+        if table.source == "ccb_debit":
+            amount = Decimal(str(row[table.column("交易金额")]).replace(",", "").strip())
+            if amount < 0 and summary in ("无卡自助交易", "充值", "缴费"):
+                return "expense"
+            if (amount < 0 and summary == "ATM取款") or (amount > 0 and summary == "ATM存款"):
+                return "transfer"
         if "转账" in summary or summary in ("转帐", "银联入账", "汇款", "汇入"):
             return "transfer"
         if summary in ("退货", "消费退货"):

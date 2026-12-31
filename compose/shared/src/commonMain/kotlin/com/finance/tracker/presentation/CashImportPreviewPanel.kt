@@ -107,18 +107,29 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                         ungroupedMembers.forEach { CashImportMemberSummary(it, accounts) }
                     }
                     relationEffects.forEach { effect ->
-                        val title = if (effect.effect == "merge") localizedText("cash_import_merge_saved_refund")
-                            else cashRelationTypeLabel(effect.kind, options)
+                        val title = when (effect.effect) {
+                            "existing" -> localizedText("cash_import_existing_refund")
+                            "merge" -> localizedText("cash_import_merge_saved_refund")
+                            else -> cashRelationTypeLabel(effect.kind, options)
+                        }
                         Text(title, style = MaterialTheme.typography.titleSmall)
                         CashImportRelationMembers(effect.members, peers + detail.members.associateBy { ImportMemberRef(it.rowRef, it.transactionId) }, accounts)
                     }
                     relationChoices.forEach { group ->
                         Column(Modifier.fillMaxWidth().testTag("cash.import.relation-${group.suggestionId}"),
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(group.kind?.let { cashRelationTypeLabel(it, options) } ?: localizedText("cash_import_related_entries"),
-                                style = MaterialTheme.typography.titleSmall)
-                            Text(localizedText(if (group.action == "accept") "cash_import_pair_proposed" else "cash_import_pair_unmerged"),
-                                style = MaterialTheme.typography.bodyMedium)
+                            val title = when {
+                                group.reviewTogether && item.display.recordType == "refund" -> localizedText("cash_import_same_refund")
+                                group.kind != null -> cashRelationTypeLabel(group.kind, options)
+                                else -> localizedText("cash_import_related_entries")
+                            }
+                            Text(title, style = MaterialTheme.typography.titleSmall)
+                            val status = when {
+                                group.reviewTogether -> "cash_import_review_together"
+                                group.action == "accept" -> "cash_import_pair_proposed"
+                                else -> "cash_import_pair_unmerged"
+                            }
+                            Text(localizedText(status), style = MaterialTheme.typography.bodyMedium)
                             group.code?.let { code -> cashRelationErrorText(code)?.let { Text(it, color = MaterialTheme.colorScheme.error) } }
                             if (group.candidates.isEmpty()) {
                                 CashImportRelationMembers(group.members, peers, accounts)

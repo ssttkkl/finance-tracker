@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Serialize, Deserialize)]
 pub(super) struct Update {
     pub transaction: i64,
-    revision: i64,
+    pub(super) revision: i64,
     entry: String,
     root: i64,
     pub current: Standalone,

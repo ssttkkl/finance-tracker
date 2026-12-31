@@ -1067,6 +1067,42 @@ class OnlineImportFilesTest {
         } finally { client.close() }
     }
 
+    @Test fun pendingPaymentKeepsConfirmedRefundAmountAndFoldedSource() = runTest {
+        val row = page.items.single().copy(anticipatedState = "posted", netAmount = "0",
+            issueCodes = listOf("relation_pending"))
+        val source = OnlineFoldedSourceDto("other-edit", "退款原文", "商户", kotlinx.serialization.json.buildJsonObject {
+            put("交易单号", kotlinx.serialization.json.JsonPrimitive("0002"))
+        })
+        val peer = OnlinePlanPeerDto("refund", null, "42", "3", "CNY", "2026-01-04T00:00:00Z", "店", "退款", source)
+        val pending = OnlinePlanRelationDto("payment", "payment_mirror", "defer", true,
+            peer.copy(rowRef = "bank", amount = "-3", note = "银行卡", foldedSource = null), null)
+        val accepted = OnlinePlanRelationDto("offset", "refund_offset", "accept", true, peer, null)
+        val client = api { request ->
+            when (request.url.encodedPath.substringAfterLast('/')) {
+                "summary" -> respond(wire.encodeToString(summary.copy(postedCount = 2, draftCount = 0, duplicateCount = 0, foldedCount = 1)))
+                "items" -> respond(wire.encodeToString(page.copy(items = listOf(row))))
+                "detail" -> respond(wire.encodeToString(OnlinePlanDetailDto("session", "new", row,
+                    OnlinePlanEntryDto("edit", listOf("note"), "", emptyList(), "店", "餐费", null),
+                    "源备注", "店", "create_posted", listOf("apply", "defer"), emptyList(), "wechat",
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("交易单号", kotlinx.serialization.json.JsonPrimitive("0001"))
+                    }, "42", listOf(OnlinePlanComponentDto("src", "零钱", "42", "-3", "CNY", 0)), emptyList(),
+                    listOf(pending, accepted))))
+                else -> error("unexpected request")
+            }
+        }
+        try {
+            val plan = client.openOnlineImportPlan(ready.copy(lastPlanId="new"), "UTC", names)
+            val item = client.onlineImportItems(plan, null, 20, "pending", 0).items.single()
+            assertEquals("0", item.reviewAmount)
+            val detail = client.onlineImportDetail(plan, item)
+            assertEquals(2, detail.relationChoices.size)
+            assertEquals(3, detail.relationMembers.size)
+            assertEquals(2, detail.members.size)
+            assertEquals(StructuredText("退款原文"), detail.members.last().fields.fields["note"])
+        } finally { client.close() }
+    }
+
     @Test fun pendingRefundRelationKeepsPostedCountAndBothMembers() = runTest {
         val row = page.items.single().copy(anticipatedState = "posted", statisticsEligible = true,
             issueCodes = listOf("relation_pending"))

@@ -145,6 +145,20 @@ class OnlineCashLedgerTest {
             merged.replace("CNY","USD"), merged.replace("-3","-4"))) {
             assertFailsWith<ClientOperationFailure> { read(joint(combined, bad)) }
         }
+        val returnedPeer = """{"suggestion_id":"bank","kind":"payment_mirror","action":"defer",
+            "is_primary":false,"merged_refund":$merged,"peer":$expense}"""
+        val alreadyReturned = linked.replace(peer, returnedPeer)
+        assertEquals("92", read(alreadyReturned).relations.single().mergedRefund?.refund?.transactionId)
+        val prior = """"row_ref":null,"transaction_id":"91""""
+        fun currentRow(ref: String) = """"row_ref":"$ref","transaction_id":null"""
+        val refreshed = alreadyReturned.replace(prior, currentRow("updated"))
+        assertEquals("updated", read(refreshed).relations.single().mergedRefund?.expense?.rowRef)
+        assertFailsWith<ClientOperationFailure> { read(refreshed.replaceFirst("updated","foreign")) }
+        for (bad in listOf(alreadyReturned.replaceFirst("91","98"), alreadyReturned.replace("92","91"),
+            alreadyReturned.replace("defer","accept"), alreadyReturned.replaceFirst(""""amount":"3"""",""""amount":"4""""),
+            alreadyReturned.replace("payment_mirror","refund_offset"))) {
+            assertFailsWith<ClientOperationFailure> { read(bad) }
+        }
         val peerFields = """"account_id":"42","currency":"CNY""""
         for (bad in listOf(peerFields.replace("42","43"), peerFields.replace("CNY","USD"))) {
             assertFailsWith<ClientOperationFailure> { read(joint(combined.replace(peerFields, bad), merged)) }
@@ -154,6 +168,53 @@ class OnlineCashLedgerTest {
             .replace(""""net_amount":"0"""", """"net_amount":"-3"""")
             .replace(""""statistics_eligible":false""", """"statistics_eligible":true""")
         assertEquals("payment_mirror", read(mirror).relations.single().kind)
+        fun withSuggestion(body: String, extra: String) = body.replace("confirmed","pending")
+            .replace(""""issue_codes":[]""", """"issue_codes":["relation_pending"]""")
+            .replace(""""relations":[""", """"relations":[$extra,""")
+        val otherRefund = peer.replace("pair", "later").replace("other", "third")
+        val otherPayment = otherRefund.replace("refund_offset", "payment_mirror")
+            .replace(""""amount":"3"""", """"amount":"-3"""")
+        val pendingRefund = withSuggestion(mirror, otherRefund)
+        val pendingPayment = withSuggestion(combined, otherPayment)
+        val returnedItem = accepted.replace("consumption", "refund")
+            .replace(""""amount":"-3"""", """"amount":"3"""")
+            .replace(peer.replace("defer", "accept"), otherPayment.replace("payment_mirror", "refund_offset")
+                .replace("defer", "accept").replace("is_primary\":true", "is_primary\":false"))
+        val matchingRefund = peer.replace("refund_offset", "payment_mirror")
+            .replace(""""kind":""", """"review_together":true,"kind":""")
+        val pendingGroup = withSuggestion(returnedItem, matchingRefund)
+        assertEquals("refund", read(pendingGroup).item.recordType)
+        assertFailsWith<ClientOperationFailure> { read(pendingGroup.replace("review_together\":true","review_together\":false")) }
+        assertFailsWith<ClientOperationFailure> { read(pendingGroup.replace("is_primary\":false","is_primary\":true")) }
+        val jointPayment = returnedPeer.replace("\"is_primary\":false", "\"is_primary\":true,\"review_together\":true")
+        val jointPreview = withSuggestion(combined, jointPayment)
+        assertEquals("92", read(jointPreview).relations.first().mergedRefund?.refund?.transactionId)
+        assertFailsWith<ClientOperationFailure> { read(withSuggestion(combined, returnedPeer)) }
+        assertFailsWith<ClientOperationFailure> { read(jointPreview.replace("defer","accept")) }
+        assertFailsWith<ClientOperationFailure> { read(jointPreview.replace("payment_mirror","refund_offset")) }
+        assertEquals("-3", read(pendingRefund).item.netAmount)
+        fun withSourceTime(body: String) = body.replace(""""source_type":"wechat"""",
+            """"source_type":"icbc_credit","source_occurred_at":"2026-01-03T00:00:02Z"""")
+        val reversed = pendingRefund.replace(""""action":"accept","is_primary":true""",
+            """"action":"accept","is_primary":false""")
+        val paidAt = withSourceTime(reversed).replace("01-03T01:00:00Z", "01-03T00:00:00Z")
+        assertEquals("2026-01-03T00:00:02Z", read(paidAt).sourceOccurredAt)
+        assertFailsWith<ClientOperationFailure> { read(withSourceTime(reversed)) }
+        assertFailsWith<ClientOperationFailure> { read(withSourceTime(pendingRefund)) }
+        assertFailsWith<ClientOperationFailure> { read(withSourceTime(json)) }
+        assertEquals("0", read(pendingPayment).item.netAmount)
+        assertEquals(2, read(linked.replace(peer, "$otherPayment,$peer")).relations.size)
+        assertEquals(2, read(reversed).relations.size)
+        for (bad in listOf(withSuggestion(mirror, otherPayment), withSuggestion(combined, otherRefund),
+            pendingPayment.replace("defer","accept"), pendingRefund.replace("defer","accept"),
+            pendingPayment.replace("third","other"), pendingRefund.replace("later","pair"),
+            pendingRefund.replace("refund_offset","transfer_pair"),
+            pendingRefund.replace(""""amount":"3"""", """"amount":"-3""""),
+            pendingRefund.replace(""""amount":"3"""", """"amount":"4""""),
+            pendingRefund.replace(""""folded_source":null""", """"folded_source":$source"""),
+            pendingPayment.replace(""""amount":"-3","occurred_at"""", """"amount":"-2","occurred_at""""))) {
+            assertFailsWith<ClientOperationFailure> { read(bad) }
+        }
         assertEquals("payment_mirror", read(mirror.replace(""""net_amount":"-3"""", """"net_amount":"-3.00"""")).relations.single().kind)
         for (bad in listOf(mirror.replace(""""net_amount":"-3"""", """"net_amount":"-99""""),
             mirror.replace(""""net_amount":"-3"""", """"net_amount":"-0""""),
@@ -187,6 +248,12 @@ class OnlineCashLedgerTest {
         val changes = """[{"field":"counterparty","source_field":null,"before":"","after":"店"}]"""
         val changed = update.replace(""""changes":[]""", """"changes":$changes""")
         assertEquals("店", read(changed).changes.single().after)
+        val currentOffset = changed.replace("confirmed","pending")
+            .replace(""""issue_codes":[]""", """"issue_codes":["relation_pending"]""")
+            .replace(""""relations":[]""", """"relations":[$returnedPeer]""")
+            .replaceFirst(prior, currentRow("r")).replace(prior, currentRow("bank"))
+        assertEquals("r", read(currentOffset).relations.single().mergedRefund?.expense?.rowRef)
+        assertFailsWith<ClientOperationFailure> { read(currentOffset.replaceFirst(currentRow("r"), currentRow("wrong"))) }
         assertFailsWith<ClientOperationFailure> { read(changed.replace("\"before\":\"\"", "\"before\":\"店\"")) }
         assertEquals(listOf("apply","defer"),read(json).allowedActions)
         for (bad in listOf(json.replace("ordinal\":0","ordinal\":1"),json.replace("apply","defer"),json.replace("apply","keep_existing"),

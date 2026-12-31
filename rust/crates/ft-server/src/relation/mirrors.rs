@@ -1,10 +1,16 @@
 //! 银行与支付平台记录同一笔消费。先检查同日候选是否唯一，再比较商户和交易编号。
-use super::{graph, Fixed, Index, Key, Kind, Proof, Proposal, Side};
+use super::{
+    graph, joint::Origin, Anchors, Fixed, Index, Kind, Proof, Proposal, SavedRefund, Side,
+};
 use ft_core::FtResult;
 use ft_import::identity::valid_provider_id;
 use std::collections::BTreeMap;
 
-pub(super) fn proof(platform: &Side, bank: &Side) -> Option<Proof> {
+fn proof(platform: &Side, bank: &Side) -> Option<Proof> {
+    payment_proof(platform, bank, false)
+}
+
+pub(super) fn payment_proof(platform: &Side, bank: &Side, paired_refund: bool) -> Option<Proof> {
     if platform.order.conflicting
         || bank.order.conflicting
         || matches!((&platform.order.merchant_alias, &bank.order.merchant),
@@ -37,22 +43,34 @@ pub(super) fn proof(platform: &Side, bank: &Side) -> Option<Proof> {
     if merchant.eq_ignore_ascii_case(name) {
         return Some(Proof::Merchant);
     }
-    // 限工行信用卡消费。渠道前缀只剥一次，不清洗商户名或分店信息。
+    if !paired_refund
+        && (platform.part.record_type != "consumption" || bank.part.record_type != "consumption")
+    {
+        return None;
+    }
+    prefixed_merchant(platform, bank).then_some(if paired_refund {
+        Proof::JointRefundMerchant
+    } else {
+        Proof::Merchant
+    })
+}
+
+// 同一来源只去掉一次完整的渠道前缀，独立退款不能据此合并。
+pub(super) fn prefixed_merchant(platform: &Side, bank: &Side) -> bool {
     if bank.source != "icbc_credit"
-        || platform.part.record_type != "consumption"
-        || bank.part.record_type != "consumption"
         || !platform.order.timed
         || !bank.order.timed
         || platform.occurred.micros().abs_diff(bank.occurred.micros()) > 5_000_000
     {
-        return None;
+        return false;
     }
     let prefix = match platform.source.as_str() {
         "wechat" => "财付通-",
         "alipay" => "支付宝-",
-        _ => return None,
+        _ => return false,
     };
-    (name.strip_prefix(prefix) == Some(merchant)).then_some(Proof::Merchant)
+    valid_provider_id(&platform.counterparty)
+        .is_some_and(|merchant| bank.counterparty.trim().strip_prefix(prefix) == Some(merchant))
 }
 
 #[derive(Default)]
@@ -61,79 +79,94 @@ struct Day<'a> {
     banks: Vec<&'a Side>,
 }
 
-type Position = (i64, i64);
-
 pub(super) fn suggest(
-    index: &mut Index,
-    anchors: &BTreeMap<i64, (Key, i64)>,
-    orders: &BTreeMap<i64, Position>,
+    index: &Index,
+    anchors: &Anchors,
     peers: &super::events::Peers,
     refunds: &super::joint::Refunds,
+    created: &[Proposal],
 ) -> FtResult<Vec<Proposal>> {
-    let mut result = Vec::new();
-    for (key, bucket) in index {
-        if !key.negative || key.reversal {
+    let mut days = BTreeMap::<_, Day>::new();
+    let full: BTreeMap<_, _> = refunds.single_refunds().collect();
+    let expenses = index
+        .values()
+        .flat_map(|bucket| bucket.values())
+        .chain(full.values().map(|refund| refund.expense));
+    for row in expenses {
+        if row.part.record_type != "consumption"
+            || row.pending_payment
+            || peers.contains_key(&row.part.parent)
+        {
             continue;
         }
-        let mut days = BTreeMap::<_, Day>::new();
-        for side in bucket
-            .values()
-            .filter(|s| s.part.record_type == "consumption" && !peers.contains_key(&s.part.parent))
-        {
-            let day = days.entry(side.occurred.local_date()).or_default();
-            match side.source.as_str() {
-                "alipay" | "wechat" => day.platforms.push(side),
-                "ccb_debit" | "icbc_credit" | "icbc_debit" | "icbc_asia" => day.banks.push(side),
-                _ => {}
-            }
+        let Some(key) = row.key() else { continue };
+        let day = days.entry((key, row.occurred.local_date())).or_default();
+        match row.source.as_str() {
+            "alipay" | "wechat" => day.platforms.push(row),
+            "ccb_debit" | "icbc_credit" | "icbc_debit" | "icbc_asia" => day.banks.push(row),
+            _ => {}
         }
-        let touched = |side: &Side| anchors.contains_key(&side.part.parent);
-        let mut occupied = Vec::new();
-        for Day {
-            mut platforms,
-            mut banks,
-        } in days.into_values()
-        {
-            if platforms.is_empty() || banks.is_empty() {
+    }
+    let mut result = Vec::new();
+    let touched = |side: &Side| anchors.contains_key(&side.part.parent);
+    for Day {
+        mut platforms,
+        mut banks,
+    } in days.into_values()
+    {
+        if platforms.is_empty() || banks.is_empty() {
+            continue;
+        }
+        for rows in [&mut platforms, &mut banks] {
+            rows.sort_unstable_by_key(|row| (!touched(row), row.order_key()));
+        }
+        align_suggestions(&mut platforms, &mut banks, touched);
+        for (&platform, &bank) in platforms.iter().zip(&banks) {
+            if !touched(platform) && !touched(bank) {
                 continue;
             }
-            for rows in [&mut platforms, &mut banks] {
-                rows.retain(|row| !orders.contains_key(&row.part.parent));
-                // 只用稳定来源标识排列建议，不能用它确定自动合并。
-                rows.sort_unstable_by_key(|row| (!touched(row), row.order_key()));
+            let refunded = |row: &Side| full.contains_key(&row.part.parent);
+            // 两个渠道都有全退时，只能经完整的联合方案合并。
+            if refunded(platform) && refunded(bank) {
+                continue;
             }
-            align_suggestions(&mut platforms, &mut banks, touched);
-            for (&platform, &bank) in platforms.iter().zip(&banks) {
-                if !touched(platform) && !touched(bank) {
-                    continue;
-                }
-                let Ok(edge) = graph::propose(Kind::PaymentMirror, &platform.part, &bank.part)
-                else {
-                    continue;
-                };
-                let mut pair = Proposal::new("payment_mirror", platform, bank, edge.roles);
-                match (platforms.as_slice(), banks.as_slice()) {
-                    ([_], [_]) if refunds.unique(platform) && refunds.unique(bank) => {
-                        pair.proof = proof(platform, bank);
+            let Ok(edge) = graph::propose(Kind::PaymentMirror, &platform.part, &bank.part) else {
+                continue;
+            };
+            let mut pair = Proposal::new("payment_mirror", platform, bank, edge.roles);
+            let refund = [platform, bank]
+                .iter()
+                .find_map(|row| full.get(&row.part.parent));
+            let has_offset = match refund {
+                Some(refund) => match refund.origin {
+                    Origin::Planned(i) => created[i].verified(),
+                    Origin::Saved(relation) => {
+                        pair.saved_refund = Some(Box::new(SavedRefund {
+                            relation,
+                            expense: refund.expense.part.parent,
+                            returned: refund.returned.into(),
+                        }));
+                        true
                     }
-                    ([_], [_, rest @ ..]) => pair.alternatives = alternatives(platform, rest),
-                    ([_, rest @ ..], [_]) => {
-                        pair.fixed = Fixed::Secondary;
-                        pair.alternatives = alternatives(bank, rest);
-                    }
-                    _ => {}
+                    Origin::Pending(_) => false,
+                },
+                None => false,
+            };
+            match (platforms.as_slice(), banks.as_slice()) {
+                ([_], [_]) if !has_offset && refunds.unique(platform) && refunds.unique(bank) => {
+                    pair.proof = proof(platform, bank);
                 }
-                if pair.verified() {
-                    pair.projection()?;
+                ([_], [_, rest @ ..]) => pair.alternatives = alternatives(platform, rest, refunded),
+                ([_, rest @ ..], [_]) => {
+                    pair.fixed = Fixed::Secondary;
+                    pair.alternatives = alternatives(bank, rest, refunded);
                 }
-                for row in [platform, bank] {
-                    occupied.push((row.occurred.micros(), row.part.parent));
-                }
-                result.push(pair);
+                _ => {}
             }
-        }
-        for position in occupied {
-            bucket.remove(&position);
+            if pair.verified() {
+                pair.projection()?;
+            }
+            result.push(pair);
         }
     }
     Ok(result)
@@ -193,10 +226,15 @@ fn unique_by<'a>(
     index
 }
 
-fn alternatives(fixed: &Side, others: &[&Side]) -> Vec<super::Endpoint> {
+fn alternatives(
+    fixed: &Side,
+    others: &[&Side],
+    refunded: impl Fn(&Side) -> bool,
+) -> Vec<super::Endpoint> {
     others
         .iter()
         .copied()
+        .filter(|other| !refunded(fixed) || !refunded(other))
         .filter(|other| graph::propose(Kind::PaymentMirror, &fixed.part, &other.part).is_ok())
         .map(Into::into)
         .collect()

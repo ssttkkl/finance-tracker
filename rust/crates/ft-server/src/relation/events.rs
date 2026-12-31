@@ -146,6 +146,7 @@ struct Usage {
     confirmed: BTreeMap<i64, Amount>,
     pending: BTreeMap<i64, Amount>,
     mirror: Option<i64>,
+    pending_payment: bool,
     blocked: bool,
 }
 
@@ -157,7 +158,9 @@ impl Usage {
         peer: Option<i64>,
         refund: Option<i64>,
     ) -> ft_core::FtResult<()> {
-        if let Some(id) = peer {
+        if state == "pending_payment" {
+            self.pending_payment = true;
+        } else if let Some(id) = peer {
             if self.mirror.replace(id).is_some() {
                 self.blocked = true;
             }
@@ -178,7 +181,11 @@ impl Usage {
 
     // 两条消费共用一份额度。仅有同笔支付、尚无退款的情况由 History 处理。
     fn apply(&self, side: &mut Side, usage: &BTreeMap<i64, Usage>) {
-        if self.blocked {
+        // 等待核对或忽略的合并只限制重新配对，不占用本渠道的退款额度。
+        side.pending_payment = self.pending_payment;
+        if self.blocked
+            || (self.confirmed.is_empty() && self.pending.is_empty()) && self.mirror.is_none()
+        {
             return;
         }
         let peer = match self.mirror {
@@ -264,9 +271,12 @@ pub(super) async fn previous_expenses(
         ),
     };
     let changed = super::changed_ids(tx, 5);
-    let retained = super::RETAINED;
+    let retained = super::retained("r");
     // 两端都要计入出现次数。分组抵扣只读取能对应同笔退款的完整成员。
-    let sql = format!("WITH changed AS ({changed}) SELECT {FIELDS}, {MISSING_REFERENCE}, r.state AS link_state,
+    let sql = format!("WITH changed AS ({changed}) SELECT {FIELDS}, {MISSING_REFERENCE},
+        CASE WHEN r.kind='payment_mirror' AND r.state IN ('draft','ignored')
+            AND r.created_by='matcher' AND r.decision_group_id IS NULL
+            THEN 'pending_payment' ELSE r.state END AS link_state,
         CASE WHEN r.primary_transaction_id=t.id AND r.kind='refund_offset'
             AND (r.decision_group_id IS NULL OR EXISTS (
                 SELECT 1 FROM transaction_relations paired WHERE paired.workspace_id=r.workspace_id
@@ -288,7 +298,8 @@ pub(super) async fn previous_expenses(
         {SOURCE} JOIN transaction_relations r ON r.workspace_id=t.workspace_id
             AND (r.primary_transaction_id=t.id OR r.secondary_transaction_id=t.id)
         {POSTED} AND {range} AND t.account_id IN ({ids}) AND t.record_type='consumption'
-        AND r.active AND r.state IN ('draft','confirmed') AND {retained}");
+        AND r.active AND (r.state IN ('draft','confirmed') OR (r.state='ignored' AND r.kind='payment_mirror'))
+        AND {retained}");
     macro_rules! query {
         ($db:expr,$backend:ty) => {
             sqlx::query::<$backend>(sqlx::AssertSqlSafe(sql.as_str()))

@@ -877,8 +877,11 @@
     <string name="cash_import_amount_needed">Amount needed</string>
     <string name="cash_import_draft_incomplete_fallback">Transaction information is incomplete</string>
     <string name="cash_import_excluded_statistics">Excluded from totals</string>
+    <string name="cash_import_existing_refund">Already fully refunded in the ledger</string>
     <string name="cash_import_merge_saved_refund">Will merge with this saved purchase and refund</string>
     <string name="cash_import_pair_proposed">Proposed; effective after import</string>
+    <string name="cash_import_same_refund">Same refund</string>
+    <string name="cash_import_review_together">Review the payment and refund together after import</string>
     <string name="cash_import_pair_unmerged">Not merged; relationship pending</string>
     <string name="cash_import_existing_relations">Existing relationships</string>
     <string name="cash_detail_pending_relations">This entry has associations awaiting confirmation</string>

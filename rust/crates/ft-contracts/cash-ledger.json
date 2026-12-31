@@ -115,7 +115,8 @@
       "action": "String",
       "is_primary": "bool",
       "peer": "OnlinePlanPeer",
-      "merged_refund": "OnlineMergedRefund?"
+      "merged_refund": "OnlineMergedRefund?",
+      "review_together": "bool?"
     },
     "OnlinePlanDetail": {
       "session_id": "String",
@@ -132,7 +133,8 @@
       "account_id": "String?",
       "components": "OnlinePlanComponent[]",
       "changes": "OnlineSourceChange[]",
-      "relations": "OnlinePlanRelation[]"
+      "relations": "OnlinePlanRelation[]",
+      "source_occurred_at": "String?"
     },
     "OnlineSummaryRequest": {
       "session_id": "String",
@@ -673,6 +675,8 @@
     }
   },
   "kotlin_defaults": {
+    "OnlinePlanDetail": { "source_occurred_at": "null" },
+    "OnlinePlanRelation": { "review_together": "null" },
     "OnlineSkippedRow": { "position_kind": "null", "row_number": "null" },
     "OnlineImportFile": { "selection_order": "null" },
     "CreateOnlinePlan": { "entry_choices": "null", "row_choices": "null" },

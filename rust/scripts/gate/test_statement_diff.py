@@ -12,6 +12,19 @@ gate = runpy.run_path(str(Path(__file__).with_name("real-vs-desensitized.py")))
 
 
 class StatementDiffTest(unittest.TestCase):
+    def test_ccb_pairing_uses_exact_summary_and_direction(self):
+        generator = runpy.run_path(str(Path(__file__).with_name("make-fixtures-real.py")))
+        table = generator["Table"]("example.xls", "ccb_debit", ["摘要", "交易金额"], [], 0)
+        for summary, value, role in [
+            ("无卡自助交易", "-25", "expense"), ("充值", "-25", "expense"),
+            ("缴费", "-25", "expense"), ("ATM取款", "-25", "transfer"),
+            ("ATM存款", "25", "transfer"), ("消费退货", "25", "refund"),
+            ("无卡自助交易", "25", None), ("ATM取款", "25", None),
+            ("ATM存款", "-25", None), ("代理收款", "25", None),
+        ]:
+            with self.subTest(summary=summary, value=value):
+                self.assertEqual(generator["relation_role"](table, [summary, value]), role)
+
     def test_debit_fixture_includes_a_synthetic_card_header(self):
         from tempfile import TemporaryDirectory
         import openpyxl

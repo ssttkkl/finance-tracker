@@ -2748,6 +2748,122 @@ with tempfile.TemporaryDirectory() as temp:
         mirror_plan("10", "青茶", True)
         mirror_plan("11", "聚合支付", False)
 
+        def payment_session(name, *files):
+            session = import_call("batches", {})["batch_id"]
+            for i, text in enumerate(files, 1):
+                view = add_file(name + str(i), i, session=session, payload=text.encode())
+            return import_call("plans", dict(session_id=session, expected_session_revision=view["session_revision"],
+                account_selections=[target(s, account) for s in view["source_accounts"]]))
+
+        credit_header = "入账日期,交易卡号,收支,入账币种,入账金额,账户余额,对方户名,摘要\n"
+        # 同批更正原交易或退款的备注时，已抵扣的两笔仍可核对，执行前只读取已有修订。
+        def saved_refund_update(day, change, *, concurrent=False):
+            shop = "山茶" + day
+            date = f"2027-06-{day}"
+            payment = f"{date} 08:00:00,商户消费,{shop},茶叶,支出,46,工商银行信用卡(5678),已支付,late-pay-{day},late-{day},\n"
+            refund = f"{date} 08:30:00,退款,{shop},退货,收入,46,工商银行信用卡(5678),退款成功,late-return-{day},late-{day},\n"
+            first = payment_session("first-" + day, header + payment + refund)
+            assert summary(first)["folded_count"] == 1
+            submit(first, "initial-" + day)
+            bank = credit_header + f"{date} 08:00:01,6222020012345678,借,人民币,46,70,财付通-{shop},消费\n"
+            revised = payment.replace("茶叶","红茶") if change == "expense" else refund.replace("退货","退红茶")
+            plan = payment_session("update-" + day, bank, header + revised)
+            rows = online_page(plan, limit=2)["items"]
+            assert len(rows) == 2 and sum(row["is_update"] for row in rows) == 1, rows
+            for row in rows:
+                item = detail(plan, row)
+                if row["is_update"] and change == "refund":
+                    assert not item["relations"]
+                    continue
+                link, = item["relations"]
+                assert link["action"] == "defer" and link["kind"] == "payment_mirror"
+                pair = link["merged_refund"]
+                assert pair[change]["note"] == ("红茶" if change == "expense" else "退红茶")
+                assert [Decimal(pair[k]["amount"]) for k in ("expense","refund")] == [-46,46]
+            if concurrent:
+                another = payment_session("concurrent-" + day, header + revised.replace("红茶","绿茶"))
+                assert submit(another,"another-" + day)["updated_count"] == 1
+                new_bank, = [row for row in rows if not row["is_update"]]
+                assert detail(plan, new_bank, 409)["error"]["code"] == "plan_changed"
+                return
+            saved = submit(plan,"update-late-"+day)
+            assert saved == submit(plan,"update-late-"+day)
+            assert saved["updated_count"] == saved["posted_count"] == 1
+
+        saved_refund_update("01", "expense")
+        saved_refund_update("02", "refund")
+        saved_refund_update("03", "refund", concurrent=True)
+        saved_refund_update("04", "expense", concurrent=True)
+
+        def pending_full_group(day, *, saved_bank=False, prior_expense=False):
+            shop = "香草茶" + day
+            date = f"2027-06-{day}"
+            platform = (header + f"{date} 08:00:00,商户消费,{shop},茶,支出,66,工商银行信用卡(5678),已支付,group-pay-{day},group-{day},\n"
+                f"{date} 08:05:00,退款,{shop},退货,收入,66,工商银行信用卡(5678),退款成功,group-r-{day},group-{day},\n")
+            card = (credit_header + f"{date} 08:00:01,6222020012345678,借,人民币,66,80,财付通-{shop},消费\n"
+                f"{date} 08:05:01,6222020012345678,贷,人民币,66,146,财付通-{shop},退货\n")
+            if prior_expense:
+                first = payment_session("prior-" + day, platform.rsplit("\n", 2)[0] + "\n")
+                assert submit(first,"prior-" + day)["posted_count"] == 1
+                platform = header + platform.rsplit("\n", 2)[1] + "\n"
+            if saved_bank:
+                path = Path(temp) / ("saved-card-" + day + ".csv")
+                path.write_text(card)
+                prepared = cli("import","prepare",str(path))
+                source, = prepared["sources"]
+                first = cli("import","preview","--preparation-id",prepared["preparation_id"],"--map",source["ref"]+"="+str(account))
+                link, = first["items"][0]["relations"]
+                approved = cli("import","preview","--batch-id",first["batch_id"],"--decide",link["suggestion_id"]+"=accept")
+                cli("import","confirm",approved["batch_id"])
+            plan = payment_session("group-" + day, *([platform] if saved_bank else [platform,card]))
+            counts = summary(plan)
+            assert counts["pending"]["count"] == counts["all"]["count"] == (1 if saved_bank else 3), counts
+            rows = online_page(plan, limit=4, confirmation_status="pending")["items"]
+            paid, = [row for row in rows if row["net_amount"] == "0"]
+            details = [detail(plan, row) for row in rows]
+            links = details[rows.index(paid)]["relations"]
+            offset, = [link for link in links if link["action"] == "accept"]
+            assert offset["kind"] == "refund_offset"
+            assert bool(offset["peer"]["folded_source"]) != prior_expense
+            for row, page in zip(rows, details):
+                link, = [r for r in page["relations"] if r.get("review_together")]
+                assert link["action"] == "defer" and link["kind"] == "payment_mirror"
+                assert Decimal(row["amount"]) == Decimal(link["peer"]["amount"])
+            mirror, = [link for link in links if link["action"] == "defer"]
+            assert mirror["kind"] == "payment_mirror" and mirror["review_together"]
+            if saved_bank:
+                assert mirror["merged_refund"]["expense"] == mirror["peer"]
+                assert Decimal(mirror["merged_refund"]["refund"]["amount"]) == 66
+            else:
+                partner, = [link for d in details for link in d["relations"]
+                            if link["suggestion_id"] == mirror["suggestion_id"] and link != mirror]
+                assert partner["review_together"] and partner["peer"]["row_ref"] == paid["row_ref"]
+            receipt = submit(plan,"pending-group-"+day)
+            assert receipt == submit(plan,"pending-group-"+day)
+            assert pending_batch(receipt["receipt_id"])["pending_relation_count"] == len(rows)
+
+        pending_full_group("05", saved_bank=True)
+        pending_full_group("06")
+        pending_full_group("07", prior_expense=True)
+
+        # 同一消费按平台时间计入上月，银行退款待确认。各来源时间仍各自独立。
+        platform_time = header + "2027-05-01 07:59:58,商户消费,山茶,茶叶,支出,99,工商银行信用卡(5678),已支付,boundary-pay,boundary-order,\n"
+        card_times = (credit_header + "2027-05-01 08:00:01,6222020012345678,借,人民币,99,100,财付通-山茶,消费\n"
+                      "2027-05-01 09:00:00,6222020012345678,贷,人民币,99,199,财付通-山茶,退货\n")
+        boundary = payment_session("utc-month", platform_time, card_times)
+        utc = summary(boundary, "UTC")
+        assert utc["all"] == utc["pending"] and utc["folded_count"] == 1
+        assert [m["month"] for m in utc["all"]["months"]] == ["2027-05","2027-04"]
+        assert utc["all"]["months"][1]["currencies"][0]["expense"] == "-99"
+        assert len(summary(boundary)["all"]["months"]) == 1
+        credited, paid = online_page(boundary, limit=2)["items"]
+        assert paid["occurred_at"] == "2027-04-30T23:59:58+00:00" and paid["net_amount"] == "-99"
+        origin = detail(boundary, paid)
+        assert origin["source_occurred_at"] == "2027-05-01T00:00:01+00:00"
+        assert {r["kind"]: r["action"] for r in origin["relations"]} == {"payment_mirror":"accept","refund_offset":"defer"}
+        assert detail(boundary, credited)["relations"][0]["peer"]["folded_source"] is None
+        submit(boundary,"month-boundary")
+
         bank_file = Path(temp) / "paid-and-returned.csv"
         bank_file.write_text("卡号：6222020012345678\n序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n"
                              "1,消费,人民币,钞,2026-04-04,-83,100,消费,书社\n"

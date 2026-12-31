@@ -1094,6 +1094,10 @@ with tempfile.TemporaryDirectory() as temp:
     workspace,account=previous
     cli("workspace","use",workspace)
 
+    # PostgreSQL 显式插入的测试编号不会推进自增序列。
+    if pg:
+        sql("SELECT setval(pg_get_serial_sequence('cash_transactions','id'), max(id)) FROM cash_transactions")
+
     # 使用实际命令分别覆盖交易类型、商品说明、账户以及超时转账。
     def import_rows(name, rows, chosen):
         bill = Path(temp) / (name + ".csv")
@@ -1531,6 +1535,179 @@ with tempfile.TemporaryDirectory() as temp:
 
     channel_purchase("16","wechat","茶馆","draft",order_column="商家订单号",bank_order="other-16",
                      first="platform", legacy=True, old_number="x"*513)
+
+    # 全退可以单独核对。两边都退时，只允许能一次抵扣的完整方案合并消费。
+    def overlapping(day, *, platform=True, bank=False, auto=False, same=True, gap=5,
+                    split=None, explicit=False, duplicate=False, accept=None, ignore=False, cross=False):
+        date = "2027-04-" + day
+        party = "春日茶社" + day
+        method = "工商银行信用卡(5678)"
+        prefix = "财付通-" if same else "其他渠道-"
+        docs = [Path(temp) / f"overlap-{day}-{i}.csv" for i in range(3)]
+        paid, card, returned = docs
+        header = "微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+        purchase = f"{date} 08:00:00,商户消费,{party},茶,支出,100,{method},已支付,overlap-paid-{day},overlap-shop-{day},\n"
+        order = f"overlap-shop-{day}" if auto else "/"
+        refund = f"{date} 08:30:00,退款,{party},退款,收入,100,{method},退款成功,overlap-refund-{day},{order},\n"
+        paid.write_text(header + purchase + (purchase.replace("paid-", "more-") if duplicate else ""))
+        returned.write_text(header + (refund.replace(party, prefix + party) if cross else refund))
+        card.write_text("入账日期,交易卡号,收支,入账币种,入账金额,账户余额,对方户名,摘要\n"
+                        f"{date} 08:00:03,6222020012345678,借,人民币,100,200,{prefix}{party},消费\n" +
+                        (f"{date} 08:30:{gap:02},6222020012345678,贷,人民币,100,300,{prefix}{party},退货\n" if bank else ""))
+        batches = {None:[docs if platform else [card,paid]], "payment":[[paid,card],[returned]],
+                   "bank":[[card],[paid,returned]], "platform":[[paid,returned],[card]]}
+        for files in batches[split]:
+            plan = preview_files(*files)
+            links = {p["suggestion_id"]:p for item in plan["items"] for p in item["relations"]}
+            if cross:
+                assert [p["kind"] for p in links.values()] == ["payment_mirror"], day
+                return
+            if not split and not (platform and bank):
+                expected = {"refund_offset":"accept" if auto else "defer",
+                            "payment_mirror":"accept" if same and not auto else "defer"}
+                assert {p["kind"]:p["action"] for p in links.values()} == expected, (day,links)
+            if split == "platform" and auto and not bank and files == [card]:
+                assert len(links) == 1, day
+                key, relation = next(iter(links.items()))
+                assert relation["kind"] == "payment_mirror" and relation["action"] == "defer"
+                assert relation["merged_refund"]["amount"] == "100"
+                plan = cli("import","preview","--batch-id",plan["batch_id"],"--decide",key+"=accept")
+                assert plan["items"][0]["relations"][0]["projection"]["amount"] == "0"
+                explicit = True
+            elif explicit:
+                args = [v for key in links for v in ("--decide",key+"=accept")]
+                plan = cli("import","preview","--batch-id",plan["batch_id"],*args)
+                assert all(p["projection"]["amount"] == "0" for item in plan["items"] for p in item["relations"])
+            receipt = cli("import","confirm",plan["batch_id"])
+            assert cli("import","confirm",plan["batch_id"]) == receipt
+        scope = f"""FROM transaction_relations r JOIN cash_transactions t
+            ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id
+            WHERE r.workspace_id='{workspace}' AND r.active AND t.counterparty IN ('{party}','{prefix}{party}')"""
+        def count(kind, state):
+            return int(sql(f"SELECT count(*) {scope} AND r.kind='{kind}' AND r.state='{state}'"))
+        joint = platform and bank and same and gap <= 5 and not duplicate
+        assert count("refund_offset","confirmed") == int(auto or explicit), day
+        assert count("refund_offset","draft") == int(platform)+int(bank)-int(auto or explicit), day
+        mirror = explicit or (same and not auto and not (platform and bank))
+        assert count("payment_mirror","confirmed") == int(mirror), day
+        assert count("payment_mirror","draft") == (2 if joint else int(not mirror and not (platform and bank))), day
+        assert int(sql(f"SELECT count(*) {scope} AND r.decision_group_id IS NOT NULL")) == (4-int(auto) if joint else 0)
+        if accept or joint:
+            def choose(kind, action):
+                anchor = sql(f"SELECT r.primary_transaction_id {scope} AND r.state='draft' AND r.kind='{kind}' ORDER BY r.id LIMIT 1")
+                link = sql(f"SELECT r.id {scope} AND r.state='draft' AND r.kind='{kind}' ORDER BY r.id LIMIT 1")
+                option, = [s for s in suggestions(anchor) if link in s["relation_ids"]]
+                result = preview(decide(anchor,option["suggestion_id"],action))
+                assert result["can_commit"], day
+                save(result, f"combine-{day}-{kind}")
+            choose(accept or "payment_mirror","ignore" if ignore else "accept")
+            if accept:
+                choose("refund_offset" if accept == "payment_mirror" else "payment_mirror","accept")
+            if ignore:
+                assert count(accept,"ignored") == 1 and count("refund_offset","confirmed") == 1
+        if explicit or joint or accept and not ignore:
+            page = cli("cash","list","--start-index","0","--timezone","Asia/Shanghai",
+                       "--date-from",date,"--date-to",date,"--hide-zero-amount","false","--json")["page"]
+            assert page["total_count"] == 1 and Decimal(page["items"][0]["amount"]) == 0, (day,page)
+
+    overlapping("01", same=False, explicit=True)
+    overlapping("02", auto=True)
+    overlapping("03")
+    overlapping("04", platform=False, bank=True)
+    overlapping("05", bank=True)
+    overlapping("06", bank=True, auto=True)
+    overlapping("07", bank=True, gap=6)
+    overlapping("08", bank=True, same=False)
+    overlapping("09", bank=True, duplicate=True)
+    overlapping("10", split="payment", same=False)
+    overlapping("11", split="bank", bank=True)
+    overlapping("12", split="platform", bank=True)
+    overlapping("13", split="platform", same=False)
+    overlapping("14", same=False, accept="payment_mirror")
+    overlapping("15", same=False, accept="refund_offset")
+    overlapping("16", same=False, accept="payment_mirror", ignore=True)
+    overlapping("17", platform=False, bank=True, same=False, explicit=True)
+
+    overlapping("18", same=False, cross=True)
+    overlapping("19", split="platform", auto=True)
+    overlapping("20", split="platform", auto=True, bank=True)
+
+    def retained_payment(day, scenario):
+        date = "2027-07-" + day
+        shop = "荷香" + day
+        payment = Path(temp) / ("kept-" + day + ".csv")
+        card = Path(temp) / ("card-" + day + ".csv")
+        header = "微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+        paid = f"{date} 08:00:00,商户消费,{shop},茶点,支出,66,工商银行信用卡(5678),已支付,kept-pay-{day},kept-{day},\n"
+        returned = f"{date} 08:05:00,退款,{shop},退货,收入,66,工商银行信用卡(5678),退款成功,kept-r-{day},kept-{day},\n"
+        bank = ("入账日期,交易卡号,收支,入账币种,入账金额,账户余额,对方户名,摘要\n"
+                f"{date} 08:00:01,6222020012345678,借,人民币,66,80,财付通-{shop},消费\n")
+        if scenario == "bank-returned":
+            card.write_text(bank+f"{date} 08:05:01,6222020012345678,贷,人民币,66,146,财付通-{shop},退货\n")
+            initial = preview_files(card)
+            action = "accept"
+        else:
+            card.write_text(bank.replace("财付通-","其他-"))
+            payment.write_text(header + paid + (returned if scenario == "ignored" else ""))
+            initial = preview_files(payment, card)
+            action = "defer" if scenario == "deferred-parts" else "ignore"
+        pair = next(r for r in initial["items"][0]["relations"] if r["kind"] == "refund_offset") if action == "accept" else next(
+            r for item in initial["items"] for r in item["relations"] if r["kind"] == "payment_mirror")
+        plan = cli("import","preview","--batch-id",initial["batch_id"],"--decide",pair["suggestion_id"]+"="+action)
+        cli("import","confirm",plan["batch_id"])
+        if scenario in ("ignored-parts", "deferred-parts"):
+            for i, amount in enumerate((20, 30)):
+                payment.write_text(header + returned.replace("收入,66,",f"收入,{amount},").replace("kept-r-",f"kept-{i}-r-"))
+                later = preview_files(payment)
+                links = later["items"][0]["relations"]
+                assert len(links) == 1 and links[0]["kind"] == "refund_offset", (scenario, i, links)
+                if scenario == "ignored-parts":
+                    later = cli("import","preview","--batch-id",later["batch_id"],"--decide",links[0]["suggestion_id"]+"=accept")
+                    net = later["items"][0]["relations"][0]["projection"]["amount"]
+                    assert Decimal(net) == (-46 if i == 0 else -16), net
+                cli("import","confirm",later["batch_id"])
+            actual = sql(f"""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+                ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id
+                WHERE r.workspace_id='{workspace}' AND t.counterparty='{shop}' AND r.active AND r.kind='refund_offset'""")
+            assert actual == "2"
+            if scenario == "ignored-parts":
+                booked = cli("cash","list","--start-index","0","--timezone","Asia/Shanghai","--date-from",date,
+                             "--date-to",date,"--hide-zero-amount","false","--json")["page"]
+                assert sorted(Decimal(row["amount"]) for row in booked["items"]) == [-66,-16]
+            return
+        if scenario == "ignored":
+            card.write_text(bank.replace("08:00:01","08:00:02"))
+            later = preview_files(card)
+            assert not any(row["relations"] for row in later["items"]), scenario
+        else:
+            payment.write_text(header + (paid.replace("茶点","糕点") if scenario == "update" else paid) + returned)
+            later = preview_files(payment)
+            links = [link for item in later["items"] for link in item["relations"]]
+            assert links and all(r["kind"] == "refund_offset" and r["action"] == "accept"
+                                 and not r.get("payment_mirrors") for r in links), scenario
+        receipt = cli("import","confirm",later["batch_id"])
+        assert receipt == cli("import","confirm",later["batch_id"])
+        scope = f"""FROM transaction_relations r JOIN cash_transactions t
+            ON t.workspace_id=r.workspace_id AND t.id=r.primary_transaction_id
+            WHERE r.workspace_id='{workspace}' AND r.active AND t.counterparty IN ('{shop}','财付通-{shop}')"""
+        if scenario == "bank-returned":
+            assert sql(f"SELECT count(*) {scope} AND r.kind='refund_offset' AND r.state='confirmed'") == "2"
+            assert sql(f"SELECT count(*) {scope} AND r.state='draft' AND r.decision_group_id IS NOT NULL") == "2"
+            anchor = sql(f"SELECT r.primary_transaction_id {scope} AND r.kind='payment_mirror' AND r.primary_role='expense'")
+            option, = [s for s in suggestions(anchor) if "accept" in s["allowed_actions"]]
+            assert len(option["relation_ids"]) == 2
+            result = preview(decide(anchor, option["suggestion_id"]))
+            assert result["can_commit"] and result["items"][0]["display"]["amount"] == "0"
+            save(result,"accept-remaining-mirrors")
+        else:
+            assert sql(f"SELECT count(*) {scope} AND r.kind='payment_mirror' AND r.state='ignored'") == "1"
+            assert sql(f"SELECT count(*) {scope} AND r.kind='refund_offset' AND r.state='confirmed'") == "1"
+
+    retained_payment("01","bank-returned")
+    retained_payment("02","update")
+    retained_payment("03","ignored")
+    retained_payment("04","ignored-parts")
+    retained_payment("05","deferred-parts")
 
     def mirror_endpoints(party):
         row = sql(f"""SELECT CAST(r.primary_transaction_id AS TEXT) || ',' || CAST(r.secondary_transaction_id AS TEXT)

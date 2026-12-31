@@ -153,6 +153,7 @@ data class OnlinePlanRelationDto(
     @SerialName("is_primary") val isPrimary: Boolean,
     val peer: OnlinePlanPeerDto,
     @SerialName("merged_refund") val mergedRefund: OnlineMergedRefundDto?,
+    @SerialName("review_together") val reviewTogether: Boolean? = null,
 )
 
 @Serializable
@@ -172,6 +173,7 @@ data class OnlinePlanDetailDto(
     val components: List<OnlinePlanComponentDto>,
     val changes: List<OnlineSourceChangeDto>,
     val relations: List<OnlinePlanRelationDto>,
+    @SerialName("source_occurred_at") val sourceOccurredAt: String? = null,
 )
 
 @Serializable

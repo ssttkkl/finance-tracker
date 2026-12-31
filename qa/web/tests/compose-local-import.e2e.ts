@@ -63,6 +63,187 @@ async function prepareWorkspace(page: Page) {
   return { workspace, headers: { ...headers, "X-FT-Workspace-ID": workspace } };
 }
 
+async function prepareRelationReview(page: Page) {
+  await page.setViewportSize({ width: 1440, height: 1180 });
+  const { workspace, headers } = await prepareWorkspace(page);
+  const accountName = "日常信用卡";
+  const account = await page.request.post("/api/v1/accounts", {
+    headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
+    data: { name: accountName, type: "cash", currencies: ["CNY"] },
+  });
+  expect(account.ok()).toBe(true);
+  const errors: string[] = [];
+  page.on("console", msg => {
+    if (msg.type() === "error" && !msg.text().startsWith("Accessing `memory` via `wasmExports` is deprecated."))
+      errors.push(msg.text().slice(0, 100));
+  });
+  page.on("pageerror", error => errors.push(error.message.slice(0, 100)));
+  page.on("response", r => { if (r.status() >= 400) errors.push(new URL(r.url()).pathname); });
+  const platform = [
+    "微信支付账单明细", "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注",
+    "2026-08-12 12:00:00,商户消费,云杉书店,书籍,支出,100,工商银行信用卡(5678),已支付,WX101,ORDER101,书店消费",
+    "2026-08-12 12:30:00,退款,云杉书店,退货,收入,100,工商银行信用卡(5678),退款成功,WX102,ORDER101,书店退款",
+    "2026-08-11 09:00:00,商户消费,春日茶社,茶叶,支出,68,工商银行信用卡(5678),已支付,WX103,ORDER103,茶社消费",
+  ].join("\n");
+  const bank = [
+    "入账日期,交易卡号,收支,入账币种,入账金额,账户余额,对方户名,摘要",
+    "2026-08-12 12:00:03,6222020012345678,借,人民币,100,100,财付通-云杉书店,消费",
+    "2026-08-11 09:00:03,6222020012345678,借,人民币,68,132,财付通-春日茶社,消费",
+    "2026-08-11 10:00:03,6222020012345678,贷,人民币,68,200,财付通-春日茶社,退货",
+  ].join("\n");
+  const tagged = (id: string) => page.locator(`[id="${id}"]:visible`).last();
+  const click = (id: string) => clickStableComposeTarget(page, tagged(id));
+  async function upload(files: Record<string, string>) {
+    await page.goto(`/w/${workspace}/cash-import`);
+    const chooser = page.waitForEvent("filechooser");
+    await click("cash.import.add-files");
+    await (await chooser).setFiles(Object.entries(files).map(([name, data]) => ({
+      name, mimeType: "text/csv", buffer: Buffer.from(data),
+    })));
+    const review = await openImportAccountStep(page, tagged("cash.import.to-accounts"));
+    const groups = page.locator('[id^="cash.import.account-group-"]:visible');
+    await expect(groups.first()).toBeVisible();
+    for (const group of await groups.all()) {
+      const picker = group.locator('[id^="cash.import.account-"]:visible').last();
+      if ((await picker.textContent())?.includes(accountName)) continue;
+      await clickStableComposeTarget(page, picker);
+      const option = tagged("choice-overlay-menu").getByRole("button", { name: accountName, exact: true }).last();
+      await clickStableComposeTarget(page, option);
+      await expect(picker).toContainText(accountName);
+    }
+    const summary = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/summary"));
+    const pending = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/items"));
+    await clickStableComposeTarget(page, review);
+    return { summary: await (await summary).json(), items: (await (await pending).json()).items };
+  }
+  async function confirm() {
+    const saved = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/confirm"));
+    await click("cash.import.confirm");
+    expect((await saved).ok()).toBe(true);
+    await expect(tagged("cash.import.result")).toBeVisible();
+  }
+  return { platform, bank, upload, confirm, click, tagged, errors };
+}
+
+test("导入核对保留已合并的原文和独立待确认的关联", async ({ page }, info) => {
+  const { platform, bank, upload, confirm, click, tagged, errors } = await prepareRelationReview(page);
+  const { summary, items } = await upload({"微信.csv":platform, "信用卡.csv":bank});
+  expect(summary).toMatchObject({
+    posted_count: 6, folded_count: 2, all: {count: 4}, pending: {count: 4}, confirmed: {count: 0},
+  });
+  const rows = page.locator('[id^="ledger.record-import-"]:visible');
+  await expect(rows).toHaveCount(4);
+  await waitForCanvasToSettle(page);
+  await page.screenshot({ path: info.outputPath("pending.png") });
+  for (const [amount, kind] of [["0", "refund_offset"], ["-68", "payment_mirror"]]) {
+    const index = items.findIndex((item: {net_amount: string}) => item.net_amount === amount);
+    expect(index).toBeGreaterThanOrEqual(0);
+    const response = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/detail"));
+    await clickStableComposeTarget(page, rows.nth(index));
+    const { relations } = await (await response).json();
+    expect(relations).toHaveLength(2);
+    expect(relations.find((r: {action: string}) => r.action === "accept")).toMatchObject({
+      kind, peer: { folded_source: {source_payload: expect.any(Object)} },
+    });
+    await expect(tagged("cash.import.amount")).toContainText(amount + " CNY");
+    const detail = tagged("cash.import.detail");
+    await expect(detail).toContainText("预计建立关联");
+    await expect(detail).toContainText("尚未合并");
+    await waitForCanvasToSettle(page);
+    await page.screenshot({ path: info.outputPath(kind + ".png") });
+    await click("cash.import.associations-toggle");
+    await click("cash.import.sources");
+    await expect(detail).toContainText(kind === "refund_offset" ? "WX102" : "WX103");
+    await page.mouse.move(1180, 730);
+    await page.mouse.wheel(0, 800);
+    await waitForCanvasToSettle(page);
+    await page.screenshot({ path: info.outputPath(kind + "-sources.png") });
+    await click("ledger.record-panel.close");
+  }
+  await confirm();
+  expect(errors).toEqual([]);
+});
+
+test("导入核对保留上一批已全额退款的消费", async ({ page }, info) => {
+  const { platform, bank, upload, confirm, click, tagged, errors } = await prepareRelationReview(page);
+  const first = await upload({"微信.csv":platform.split("\n").slice(0, 4).join("\n")});
+  expect(first.summary).toMatchObject({ posted_count: 2, folded_count: 1, confirmed: {count: 1} });
+  await confirm();
+  await click("cash.import.return");
+  await expect(tagged("cash.import.close")).toHaveCount(0);
+  const later = await upload({"信用卡.csv":bank.split("\n").slice(0, 2).join("\n")});
+  expect(later.summary).toMatchObject({ posted_count: 1, folded_count: 0, pending: {count: 1} });
+  await clickStableComposeTarget(page, page.locator('[id^="ledger.record-import-"]:visible').first());
+  await expect(tagged("cash.import.amount")).toContainText("-100 CNY");
+  const detail = tagged("cash.import.detail");
+  await expect(detail).toContainText("账本中的这笔消费已全额退款");
+  await expect(detail).toContainText("尚未合并");
+  await waitForCanvasToSettle(page);
+  await page.screenshot({ path: info.outputPath("later.png") });
+  expect(errors).toEqual([]);
+});
+
+function bookshopCard(bank: string) {
+  return bank.split("\n").slice(0, 2).concat(
+    "2026-08-12 12:30:03,6222020012345678,贷,人民币,100,200,财付通-云杉书店,退货",
+  ).join("\n");
+}
+
+test("导入核对保留四笔组合中的原订单抵扣，提示整组确认", async ({ page }, info) => {
+  const { platform, bank, upload, confirm, tagged, click, errors } = await prepareRelationReview(page);
+  const payment = platform.split("\n").slice(0, 4).join("\n");
+  const credit = bookshopCard(bank);
+  const { summary, items } = await upload({ "微信.csv": payment, "信用卡.csv": credit });
+  expect(summary).toMatchObject({ posted_count: 4, folded_count: 1, pending: { count: 3 }, confirmed: { count: 0 } });
+  const rows = page.locator('[id^="ledger.record-import-"]:visible');
+  await expect(rows).toHaveCount(3);
+  const paid = items.findIndex((item: {net_amount: string}) => item.net_amount === "0");
+  expect(paid).toBeGreaterThanOrEqual(0);
+  await clickStableComposeTarget(page, rows.nth(paid));
+  const detail = tagged("cash.import.detail");
+  await expect(tagged("cash.import.amount")).toContainText("0 CNY");
+  await expect(detail).toContainText("预计建立关联");
+  await expect(detail).toContainText("导入后请一起核对消费和退款");
+  await waitForCanvasToSettle(page);
+  await page.screenshot({ path: info.outputPath("group.png") });
+  await click("cash.import.associations-toggle");
+  await click("cash.import.sources");
+  await expect(detail).toContainText("WX102");
+  await click("ledger.record-panel.close");
+  await confirm();
+  expect(errors).toEqual([]);
+});
+
+test("导入核对保留先消费后补三笔时的退款待确认提示", async ({ page }, info) => {
+  const { platform, bank, upload, confirm, click, tagged, errors } = await prepareRelationReview(page);
+  const [source, header, purchase, returned] = platform.split("\n");
+  await upload({ "消费.csv": [source, header, purchase].join("\n") });
+  await confirm();
+  await click("cash.import.return");
+  await expect(tagged("cash.import.close")).toHaveCount(0);
+  const { summary, items } = await upload({
+    "微信退款.csv": [source, header, returned].join("\n"),
+    "信用卡.csv": bookshopCard(bank),
+  });
+  expect(summary).toMatchObject({ posted_count: 3, folded_count: 0, pending: { count: 3 }, confirmed: { count: 0 } });
+  const rows = page.locator('[id^="ledger.record-import-"]:visible');
+  await expect(rows).toHaveCount(3);
+  for (const [i, row] of items.entries()) {
+    await clickStableComposeTarget(page, rows.nth(i));
+    const detail = tagged("cash.import.detail");
+    await expect(detail).toContainText("导入后请一起核对消费和退款");
+    if (row.record_type === "refund") await expect(detail).toContainText("同笔退款");
+    if (row.net_amount === "0") {
+      await expect(detail).toContainText("预计建立关联");
+      await waitForCanvasToSettle(page);
+      await page.screenshot({ path: info.outputPath("later-refund.png") });
+    }
+    await click("ledger.record-panel.close");
+  }
+  await confirm();
+  expect(errors).toEqual([]);
+});
+
 for (const { source, initial, input } of [
   { source: "支付宝", initial: "USD", input: feedbackCsv },
   {

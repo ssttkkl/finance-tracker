@@ -99,7 +99,7 @@ data class ImportPairOption(
     val commonFieldConflicts: Map<String, List<StructuredValue>> = emptyMap(),
     val commonFields: StructuredObject? = null, val inheritCommonFields: Boolean? = null,
     val relationIds: List<String> = emptyList(), val splitFieldDiffs: List<ImportSplitFieldDiff> = emptyList(),
-    val relations: List<ImportPairRelation> = emptyList(),
+    val relations: List<ImportPairRelation> = emptyList(), val reviewTogether: Boolean = false,
 )
 data class ImportPairEffect(val relationId: String, val kind: String, val effect: String, val members: List<ImportMemberRef>, val code: String?)
 data class ImportEntryFields(val fields: StructuredObject, val editableFields: List<String>, val editRef: String? = null)

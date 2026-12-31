@@ -50,6 +50,12 @@ pub(super) fn suggest(
 ) -> FtResult<()> {
     // 先登记原订单。已被订单证据占用的消费和同笔支付另一侧，都不能被普通建议抢占。
     let mut merchants = BTreeMap::<_, Expenses>::new();
+    // 尚未合并的渠道不能借用另一端的商户。已确认的同笔支付仍共用事件证据。
+    let scope = |side: &Side| {
+        refunds
+            .requires_own_source(side)
+            .then(|| side.source.clone())
+    };
     let mut returns = Vec::new();
     for (key, bucket) in index.iter() {
         for side in bucket.values() {
@@ -65,7 +71,7 @@ pub(super) fn suggest(
                 let name = side.counterparty.trim().to_lowercase();
                 if !name.is_empty() {
                     merchants
-                        .entry((key, name))
+                        .entry((key, name, scope(side)))
                         .or_default()
                         .add(side, anchors.contains_key(&id));
                 }
@@ -99,9 +105,14 @@ pub(super) fn suggest(
                 continue;
             }
             let name = refund.counterparty.trim().to_lowercase();
-            let Some(position) = merchants
-                .get(&(opposite, name))
-                .and_then(|expenses| expenses.nearest(time, current))
+            let Some(position) =
+                [Some(refund.source.clone()), None]
+                    .into_iter()
+                    .find_map(|source| {
+                        merchants
+                            .get(&(opposite, name.clone(), source))
+                            .and_then(|expenses| expenses.nearest(time, current))
+                    })
             else {
                 continue;
             };
@@ -123,7 +134,7 @@ pub(super) fn suggest(
             .and_then(|peer| bucket.get(peer));
         for used in std::iter::once(expense).chain(mirror) {
             let name = used.counterparty.trim().to_lowercase();
-            if let Some(rows) = merchants.get_mut(&(opposite, name)) {
+            if let Some(rows) = merchants.get_mut(&(opposite, name, scope(used))) {
                 rows.remove(used);
             }
         }

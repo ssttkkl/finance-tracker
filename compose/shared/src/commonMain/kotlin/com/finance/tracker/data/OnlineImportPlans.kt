@@ -128,7 +128,7 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
         put("file_ref", row.fileRef)
         put("source_type", detail.sourceType)
         put("source_payload", detail.sourcePayload)
-        put("occurred_at", row.occurredAt)
+        put("occurred_at", detail.sourceOccurredAt ?: row.occurredAt)
         put("amount", row.amount)
         put("currency", row.currency)
         put("counterparty", detail.sourceCounterparty)
@@ -164,7 +164,7 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
         put("components", Json.encodeToJsonElement(detail.components))
         put("amount", row.amount)
         put("currency", row.currency)
-        put("occurred_at", row.occurredAt)
+        put("occurred_at", detail.sourceOccurredAt ?: row.occurredAt)
         put("counterparty", row.counterparty)
         put("note", row.note)
     }
@@ -175,13 +175,14 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
         val pair = if (relation.isPrimary) listOf(selectedMember, other) else listOf(other, selectedMember)
         ImportPairOption(relation.suggestionId, relation.kind, relation.action, candidateId = null,
             candidates = emptyList(), members = pair.map { ImportMemberRef(it.rowRef, it.transactionId) },
-            allowedActions = emptyList(), code = null)
+            allowedActions = emptyList(), code = null, reviewTogether = relation.reviewTogether == true)
     }
     val members = if (relations.first().isPrimary) listOf(selectedMember) + others else others + selectedMember
     val linked = current.copy(relationChoices = options, relationMembers = members)
-    val relation = relations.singleOrNull() ?: return linked
-    val peer = relation.peer
-    val sources = peer.foldedSource?.let { source ->
+    val folded = relations.indexOfFirst { it.peer.foldedSource != null }
+    val sources = if (folded < 0) current.members else {
+        val peer = relations[folded].peer
+        val source = checkNotNull(peer.foldedSource)
         val original = buildJsonObject {
             put("account_id", peer.accountId)
             put("amount", peer.amount)
@@ -191,14 +192,17 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
             put("note", source.sourceNote)
             put("source_payload", source.sourcePayload)
         }
-        listOf(member, others.single().copy(fields = original.toStructuredObject()))
-    } ?: current.members
+        listOf(member, others[folded].copy(fields = original.toStructuredObject()))
+    }
     val result = linked.copy(members = sources)
-    val saved = relation.mergedRefund ?: return result
-    val existing = listOf(saved.expense.summary("merge"), saved.refund.summary("merge"))
-    val effect = ImportPairEffect(saved.relationId, relation.kind, "merge",
+    val relation = relations.singleOrNull { it.mergedRefund != null } ?: return result
+    val saved = checkNotNull(relation.mergedRefund)
+    val action = if (relation.action == "defer") "existing" else "merge"
+    val existing = listOf(saved.expense.summary(action), saved.refund.summary(action))
+    val effect = ImportPairEffect(saved.relationId, "refund_offset", action,
         existing.map { ImportMemberRef(it.rowRef, it.transactionId) }, null)
-    return result.copy(relationEffects = listOf(effect), relationMembers = members + existing)
+    return result.copy(relationEffects = listOf(effect),
+        relationMembers = (members + existing).distinctBy { ImportMemberRef(it.rowRef, it.transactionId) })
 }
 
 internal fun OnlineImportContextDto.toOnlineImportContext(namesByFileRef: Map<String,String>): ImportContext {

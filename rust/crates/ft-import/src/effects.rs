@@ -232,7 +232,7 @@ fn imported(source: &str, row: &ParsedRow, mut identity: Metadata) -> FtResult<B
     let fields = serde_json::from_str(row.original.json()?).map_err(|_| invalid())?;
     let amount = Amount::from_fact(&row.amount)?;
     if row.exact_second
-        && row.record_type == "consumption"
+        && matches!(row.record_type.as_str(), "consumption" | "refund")
         && matches!(source, "wechat" | "alipay" | "icbc_credit")
     {
         identity.insert("payment_time_to_second".into(), Value::Bool(true));

@@ -42,7 +42,7 @@ impl Index {
             if entry.plan.relations.folded(row.index) {
                 continue;
             }
-            let time = LedgerTime::parse_stored_text(&row.occurred_at_utc)?;
+            let time = display_time(entry, row)?;
             ordered.push((time.micros(), row.index, i));
         }
         ordered.sort_unstable_by(|a, b| b.cmp(a));
@@ -163,6 +163,16 @@ pub(super) fn preview_time(time: LedgerTime) -> String {
     format!("{}+00:00", time.sqlite_text())
 }
 
+// 待确认建议可能在银行卡一侧。排序和月度合计仍用账本选定的支付平台时间。
+fn display_time(entry: &Entry, planned: &super::PlannedRow) -> FtResult<LedgerTime> {
+    if let Some(pair) = entry.plan.relations.accepted(planned.index) {
+        if pair.same_batch_payment() {
+            return LedgerTime::from_micros(pair.primary.occurred);
+        }
+    }
+    LedgerTime::parse_stored_text(&planned.occurred_at_utc)
+}
+
 // 同批支付只累计代表项。对侧已在账本时，补充来源不增加支出。
 fn eligible(entry: &Entry, planned: &super::PlannedRow) -> bool {
     !planned.assigned.draft
@@ -171,11 +181,7 @@ fn eligible(entry: &Entry, planned: &super::PlannedRow) -> bool {
             .plan
             .relations
             .accepted(planned.index)
-            .is_none_or(|pair| {
-                pair.kind == "payment_mirror"
-                    && pair.primary.transaction < 0
-                    && pair.secondary.transaction < 0
-            })
+            .is_none_or(|pair| pair.same_batch_payment())
 }
 
 fn row(
@@ -217,7 +223,7 @@ fn row(
         .into(),
         anticipated_state: assigned.state().into(),
         statistics_eligible: eligible(entry, planned),
-        occurred_at: preview_time(LedgerTime::parse_stored_text(&planned.occurred_at_utc)?),
+        occurred_at: preview_time(display_time(entry, planned)?),
         record_type: raw.record_type.clone(),
         record_subtype: raw.record_subtype.clone(),
         amount: raw.amount.clone(),
@@ -373,7 +379,7 @@ fn summarize(
             )
         });
         let row = Row {
-            occurred: Some(LedgerTime::parse_stored_text(&planned.occurred_at_utc)?),
+            occurred: Some(display_time(&entry, planned)?),
             economic,
             currency: Some(&raw.currency),
             amount: amount.as_ref(),
@@ -477,7 +483,9 @@ pub(crate) async fn online_plan_detail(
     let relations =
         super::pairing::detail(&state, &access, &entry, &input.session_id, planned).await?;
     access.recheck_editability(&state, writable).await?;
+    let source_time = preview_time(LedgerTime::parse_stored_text(&planned.occurred_at_utc)?);
     Ok(Json(OnlinePlanDetail {
+        source_occurred_at: (item.occurred_at != source_time).then_some(source_time),
         relations,
         changes: planned
             .update
