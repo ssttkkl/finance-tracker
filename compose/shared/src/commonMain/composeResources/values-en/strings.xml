@@ -540,6 +540,7 @@
     <string name="finance_table_asset_change">Asset change</string>
     <string name="account_panel_label">Account and workspaces</string>
     <string name="account_workspaces_heading">Workspaces</string>
+    <string name="account_sign_out_confirm">You will need to sign in again to see this workspace ledger.</string>
     <string name="account_workspace_current">Current</string>
     <string name="account_workspace_switching">Switching workspace</string>
     <string name="navigation_rail_expand">Expand navigation</string>
@@ -698,6 +699,7 @@
     <string name="cash_create_unknown">The save result is unknown. Return to the ledger and check before recording again.</string>
     <string name="cash_create_amount_out_of_range">Enter up to 20 whole digits and 18 decimal places.</string>
     <string name="cash_create_choose_account_again">Select the account and currency again.</string>
+    <string name="cash_amount_required">Enter an amount.</string>
     <string name="cash_create_invalid_amount">Amounts cannot be negative. Transfers must be greater than zero.</string>
     <string name="cash_transfer_out">From</string>
     <string name="cash_transfer_in">To</string>

@@ -11,6 +11,10 @@ internal data class CashFieldErrorKey(val field: String, val messageKey: String)
  * stable field mapping stay form-level, so the UI never guesses a field.
  */
 internal fun cashFieldErrorKeyFor(code: String?, transfer: Boolean = false, split: Boolean = false): CashFieldErrorKey? = when (code) {
+    "cash_amount_required" -> CashFieldErrorKey(
+        field = when { transfer -> "transfer"; split -> "components"; else -> "amount" },
+        messageKey = "cash_amount_required",
+    )
     "invalid_amount", "cash_create_invalid_amount" -> CashFieldErrorKey(
         field = when { transfer -> "transfer"; split -> "components"; else -> "amount" },
         messageKey = if (transfer) "cash_create_invalid_amount" else "copy_d9ea7affdf",

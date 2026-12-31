@@ -1,6 +1,10 @@
 package com.finance.tracker.presentation
 
 import androidx.compose.foundation.BorderStroke
+import com.finance.tracker.core.design.GeneratedTokens
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +47,18 @@ internal fun FinanceFilterBar(
     FinanceSurface(modifier = modifier) {
         Text(title, style = MaterialTheme.typography.titleMedium)
         content()
+    }
+}
+
+/** 账号/成员统一头像：首字母圆形，用于账号弹层与成员列表。 */
+@Composable
+internal fun MemberAvatar(email: String, modifier: Modifier = Modifier) {
+    val initial = email.firstOrNull()?.uppercase() ?: "?"
+    Box(
+        modifier = modifier.background(GeneratedTokens.Core.Color.BrandPrimary, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(initial, color = GeneratedTokens.Core.Color.BrandOnPrimary, style = MaterialTheme.typography.titleSmall)
     }
 }
 

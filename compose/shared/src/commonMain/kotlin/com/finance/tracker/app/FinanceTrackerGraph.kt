@@ -20,6 +20,7 @@ import com.finance.tracker.domain.AssistantSession
 import com.finance.tracker.domain.BoundedFileSource
 import io.github.vinceglb.filekit.PlatformFile
 import com.finance.tracker.domain.Session
+import com.finance.tracker.data.DemoAssistantSession
 import com.finance.tracker.data.DemoCashImportLifecycleRepository
 import com.finance.tracker.domain.CashImportLifecycleRepository
 import com.finance.tracker.data.FinanceApiClient
@@ -55,8 +56,15 @@ internal class CashRecoveryStores(
     val maintenance: CashMaintenanceRecoveryStore,
 )
 
+/** 演示模式没有服务端来源；进程内恢复存储只需要一个稳定的隔离键。 */
+internal const val DEMO_RECOVERY_ORIGIN = "demo://local"
+
 internal fun createCashRecoveryStores(apiOrigin: String, session: Session, demo: Boolean): CashRecoveryStores {
-    val scope = ImportRecoveryScope(apiOrigin, session.user.email, checkNotNull(session.activeWorkspaceId))
+    val scope = ImportRecoveryScope(
+        if (demo) DEMO_RECOVERY_ORIGIN else apiOrigin,
+        session.user.email,
+        checkNotNull(session.activeWorkspaceId),
+    )
     val storage = if (demo) InMemoryImportRecoveryStorage() else createPlatformImportRecoveryStorage()
     return CashRecoveryStores(
         imports = ScopedImportRecoveryStore(scope, storage, online = !demo),
@@ -130,5 +138,5 @@ fun createDemoFinanceTrackerGraph(): FinanceTrackerGraph {
     systemConfigRepository = DemoSystemConfigRepository(),
     diagnosticLogger = NoOpDiagnosticLogger,
     demoStatement = DemoStatementFileSource(auditScenarios = true),
-)
+    ).withAssistant { DemoAssistantSession(finance) }
 }

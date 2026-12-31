@@ -241,8 +241,6 @@ private fun shellState(
         sizeClass = sizeClass,
         cashLedgerReloadRevision = 0,
         onNavigate = onNavigate,
-        canNavigateBack = false,
-        onNavigateBack = {},
         onNavigateBackOr = {},
         onCloseSecondaryPage = {},
         onSessionUpdated = {},

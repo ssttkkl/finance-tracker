@@ -228,15 +228,38 @@ class CashLedgerDisplayTest {
         assertEquals("2026-09-25T10:00:00Z", cashCurrentRecordOccurredAt(member, null))
     }
 
+    @Test fun undatedRowsLeadTheListAndTheirOwnMonthGroup() {
+        val rows = listOf(
+            projection(amount = "-1", occurredAt = "2026-10-02T09:00:00Z", id = "october"),
+            projection(amount = "-2", occurredAt = null, id = "undated"),
+            projection(amount = "-3", occurredAt = "2026-09-30T09:00:00Z", id = "september"),
+        )
+
+        val groups = cashProjectionMonthGroups(rows, emptyList())
+
+        assertEquals(listOf(UNKNOWN_MONTH_KEY, "2026-10", "2026-09"), groups.map { it.month })
+        assertEquals(listOf("undated"), groups.first().items.map { it.projectionId })
+    }
+
+    @Test fun monthGroupUsesTheSameLocalMonthAsTheRowDate() {
+        // 分组键必须与行内日期使用同一本地时区，跨月边界的瞬间不会落进上一个月。
+        val instant = "2026-09-30T17:00:00Z"
+        val rows = listOf(projection(amount = "-1", occurredAt = instant, id = "edge"))
+
+        assertEquals(localMonthKey(instant), cashProjectionMonthGroups(rows, emptyList()).single().month)
+    }
+
     private fun projection(
         amount: String,
         category: CashCategory? = null,
         economicType: String = "expense",
         businessLabel: String? = null,
         transfer: CashTransfer? = null,
+        occurredAt: String? = "2026-09-25T09:00:00Z",
+        id: String = "projection-1",
     ) = CashProjection(
-        projectionId = "projection-1",
-        occurredAt = "2026-09-25T09:00:00Z",
+        projectionId = id,
+        occurredAt = occurredAt,
         account = Account(1, "银行卡", "cash"),
         category = category,
         amount = amount,

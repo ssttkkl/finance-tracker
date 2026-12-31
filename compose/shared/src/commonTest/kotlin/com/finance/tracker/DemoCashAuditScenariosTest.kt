@@ -29,6 +29,23 @@ class DemoCashAuditScenariosTest {
         assertEquals("0", salary.monthlySummaries.single().currencies.single().expense)
     }
 
+    @Test fun demoStatementPayloadUsesReadableColumnsWithoutInternalEnums() = runTest {
+        val maintenance = createDemoFinanceTrackerGraph().cashMaintenanceRepository
+        val payloads = listOf("audit-single", "audit-september", "audit-joint", "audit-usd-income").mapNotNull { id ->
+            maintenance.record(id).fields.fields["source_payload"] as? StructuredObject
+        }
+
+        assertEquals(4, payloads.size)
+        for (payload in payloads) {
+            for ((key, value) in payload.fields) {
+                assertFalse("_" in key, "字段名不应是 snake_case: $key")
+                val text = (value as? StructuredText)?.value.orEmpty()
+                assertNotEquals("not_applicable", text)
+                assertFalse(text in setOf("consumption", "income", "refund", "transfer_reversal"), "枚举值不应直接展示: $text")
+            }
+        }
+    }
+
     @Test fun suggestionsHaveCompleteMembersAndCommitOnlyAfterReview() = runTest {
         val graph = createDemoFinanceTrackerGraph(); val repo = graph.cashMaintenanceRepository
         for ((id, candidates, joint) in listOf(Triple("audit-single", 1, false), Triple("audit-multiple", 2, false), Triple("audit-joint", 1, true))) {

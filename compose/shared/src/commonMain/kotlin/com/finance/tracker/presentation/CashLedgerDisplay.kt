@@ -4,6 +4,8 @@ import androidx.compose.runtime.Composable
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
 
+internal const val UNKNOWN_MONTH_KEY = "unknown"
+
 internal data class CashProjectionMonthGroup(
     val month: String,
     val items: List<CashProjection>,
@@ -37,7 +39,8 @@ internal fun cashProjectionMonthGroups(
         .sortedByDescending { localDateTimeSortKey(it.occurredAt) }
         .groupBy { localMonthKey(it.occurredAt) }
         .entries
-        .sortedByDescending { if (it.key == "unknown") "" else it.key }
+        // 缺少发生时间的分组没有可比较月份，固定排在最前；其余按月份倒序。
+        .sortedWith(compareBy<Map.Entry<String, List<CashProjection>>> { it.key != UNKNOWN_MONTH_KEY }.thenByDescending { it.key })
         .map { (month, rows) -> CashProjectionMonthGroup(month, rows, summaries[month]) }
 }
 

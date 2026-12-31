@@ -357,7 +357,6 @@ private fun AuthFormContent(
             ),
             modifier = Modifier.fillMaxWidth().testTag(SemanticIds.authSubmit)
                 .then(if (busy) Modifier.semantics { disabled() } else Modifier),
-            shape = MaterialTheme.shapes.small,
         ) {
             BusyButtonLabel(busy, if (registering) localizedText("copy_da0e5f8dc9") else localizedText("copy_21f1e88275"))
         }
@@ -821,7 +820,6 @@ private fun FirstUseWorkspaceCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(SemanticIds.workspaceCreate),
-                shape = RoundedCornerShape(8.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,

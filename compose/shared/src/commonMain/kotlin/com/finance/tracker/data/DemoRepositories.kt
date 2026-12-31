@@ -269,7 +269,14 @@ class DemoFinanceRepository : FinanceRepository {
             val displayedAmount = view.amount
             val amountVisible = !filters.hideZeroAmount || displayedAmount == null || compareDemoDecimals(displayedAmount, "0") != 0
             amountVisible && projectionMembers(row.id).any { recordMatches(effectiveRecord(findRecord(it)), normalized) }
-        }.sortedWith(compareByDescending<CashRecord> { it.occurredAt }.thenByDescending { it.id })
+        }.map { it to projection(it) }
+            // 缺少发生时间的流水没有可比较日期，与线上排序一致固定排在最前。
+            .sortedWith(
+                compareBy<Pair<CashRecord, CashProjection>> { it.second.occurredAt != null }
+                    .thenByDescending { it.second.occurredAt.orEmpty() }
+                    .thenByDescending { it.first.id },
+            )
+            .map { it.first }
         if (projectionVersion != null && projectionVersion != this.projectionVersion) {
             throw demoFailure("read_snapshot_changed", 409)
         }

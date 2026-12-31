@@ -61,6 +61,8 @@ internal fun SecondaryPageContainer(
             usePlatformDefaultWidth = false,
             dismissOnBackPress = !isWebPlatform && escapeEnabled,
             dismissOnClickOutside = sizeClass != WindowSizeClass.COMPACT,
+            // 全屏对话框要铺到系统栏之后，否则系统栏区域会透出主窗口内容。
+            decorFitsSystemWindows = false,
         ),
     ) {
         if (sizeClass == WindowSizeClass.COMPACT) {

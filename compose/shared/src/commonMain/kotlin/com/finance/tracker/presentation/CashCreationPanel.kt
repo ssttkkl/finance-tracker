@@ -46,9 +46,13 @@ internal fun CashCreationPanel(state: CashCreationState, accounts: List<Account>
     LaunchedEffect(allFieldErrors, saveAttempt) { dismissedErrorFields = emptySet() }
     LaunchedEffect(draft.mode) { dismissedErrorFields = emptySet(); localFieldErrors = emptyList() }
     LaunchedEffect(state.savedRevision) { localFieldErrors = emptyList() }
-    val fieldErrors = allFieldErrors
-        .filterNot { it.field in dismissedErrorFields }
-        .associate { it.field to localizedText(it.messageKey) }
+    val visibleFieldErrors = allFieldErrors.filterNot { it.field in dismissedErrorFields }
+    val fieldErrors = visibleFieldErrors.associate { it.field to localizedText(it.messageKey) }
+    // 能归属到输入框的错误只在字段下方显示；顶部横幅只留无法归属的表单级错误。
+    val splitAllocation = draft.mode == CashCreationMode.ORDINARY && draft.ordinary.values["cash_granularity"] == "aggregate"
+    val formLevelError = state.errorCode?.takeIf {
+        cashFieldErrorKeyFor(it, transfer = draft.mode == CashCreationMode.TRANSFER, split = splitAllocation) == null
+    }
     LaunchedEffect(state.errorCode, saveAttempt) {
         if (state.errorCode != null) formScroll.animateScrollTo(0)
     }
@@ -162,8 +166,9 @@ internal fun CashCreationPanel(state: CashCreationState, accounts: List<Account>
                 }
                 if (!state.busy && state.unknown) StateMessage(localizedText(if (state.canResumeSave) "cash_continue_pending_save" else "cash_create_unknown"),
                     isError = true, modifier = Modifier.testTag("cash.create.unknown"))
-                else state.errorCode?.let { code ->
+                else formLevelError?.let { code ->
                     StateMessage(when (code) {
+                        "cash_amount_required" -> localizedText("cash_amount_required")
                         "invalid_datetime" -> localizedText("cash_invalid_local_time")
                         "invalid_amount" -> localizedText("cash_create_invalid_amount")
                         "cash_amount_out_of_range" -> localizedText("cash_create_amount_out_of_range")
@@ -183,12 +188,6 @@ internal fun CashCreationPanel(state: CashCreationState, accounts: List<Account>
                     fieldErrors["record_type"]?.let { error ->
                         Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.testTag("cash.create.record-type.error"))
-                    }
-                    val summary = fieldErrors.values.distinct()
-                    if (summary.isNotEmpty()) {
-                        Text(summary.joinToString("；"), color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.testTag("cash.create.field-errors"))
                     }
                     CashRecordFieldInputs(draft.ordinary.values, cashOrdinaryFields.filter { it !in setOf("record_type", "record_subtype") }, accounts, categories, options, sizeClass,
                         locked, "cash.create", fieldErrors = fieldErrors, errorRevision = saveAttempt,

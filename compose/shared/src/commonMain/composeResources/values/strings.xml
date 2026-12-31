@@ -540,6 +540,7 @@
     <string name="finance_table_asset_change">资产变化</string>
     <string name="account_panel_label">账号与工作区</string>
     <string name="account_workspaces_heading">工作区</string>
+    <string name="account_sign_out_confirm">退出后需要重新登录才能查看这个工作区的账本。</string>
     <string name="account_workspace_current">当前</string>
     <string name="account_workspace_switching">正在切换工作区</string>
     <string name="navigation_rail_expand">展开导航</string>
@@ -698,6 +699,7 @@
     <string name="cash_create_unknown">暂时无法确认这笔收支是否已保存。请返回收支账本确认，避免重复记账。</string>
     <string name="cash_create_amount_out_of_range">金额整数最多 20 位，小数最多 18 位。</string>
     <string name="cash_create_choose_account_again">请重新选择账户和币种。</string>
+    <string name="cash_amount_required">请输入金额。</string>
     <string name="cash_create_invalid_amount">金额不能为负数，转账金额须大于零。</string>
     <string name="cash_transfer_out">转出</string>
     <string name="cash_transfer_in">转入</string>

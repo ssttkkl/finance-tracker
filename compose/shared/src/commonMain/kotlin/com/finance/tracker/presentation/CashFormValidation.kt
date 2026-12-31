@@ -11,11 +11,21 @@ data class CashFormError(val field: String, val messageKey: String, val allocati
 
 private fun amountError(value: String, positive: Boolean): String? {
     val amount = value.removePrefix("+")
-    if (amount.isEmpty() || !Regex("\\d+(?:\\.\\d+)?").matches(amount) || positive && amount.none { it in '1'..'9' }) {
+    if (amount.isEmpty()) return "cash_amount_required"
+    if (!Regex("\\d+(?:\\.\\d+)?").matches(amount) || positive && amount.none { it in '1'..'9' }) {
         return "invalid_amount"
     }
     return if (CashAmount.parseOrNull(amount) == null) "cash_amount_out_of_range" else null
 }
+
+/** 把金额错误码换成对应文案键：缺项与格式/范围错误分别是不同提示。 */
+private fun amountMessage(value: String, positive: Boolean, malformed: String, outOfRange: String): String? =
+    when (amountError(value, positive)) {
+        null -> null
+        "cash_amount_required" -> "cash_amount_required"
+        "invalid_amount" -> malformed
+        else -> outOfRange
+    }
 
 private fun signedAmountError(value: String): String? =
     if (!isExactDecimalString(value)) "copy_d9ea7affdf"
@@ -33,8 +43,8 @@ private fun account(value: String, accounts: List<Account>): Account? =
 internal fun validateCashOrdinaryCreation(input: CashOrdinaryInput, accounts: List<Account>, timeZoneId: String): List<CashFormError> {
     val values = input.values
     val errors = mutableListOf<CashFormError>()
-    amountError(values["amount"].orEmpty(), positive = false)?.let {
-        errors += CashFormError("amount", if (it == "invalid_amount") "copy_d9ea7affdf" else "cash_create_amount_out_of_range")
+    amountMessage(values["amount"].orEmpty(), positive = false, "copy_d9ea7affdf", "cash_create_amount_out_of_range")?.let {
+        errors += CashFormError("amount", it)
     }
     val account = account(values["account_id"].orEmpty(), accounts)
     currencyError(values["currency"].orEmpty(), account)?.let { errors += CashFormError("currency", it) }
@@ -59,12 +69,12 @@ internal fun validateCashTransferCreation(input: CashTransferInput, accounts: Li
     }
     currencyError(input.fromCurrency, from)?.let { errors += CashFormError("transfer", it) }
     currencyError(input.toCurrency, to)?.let { errors += CashFormError("transfer", it) }
-    amountError(input.amount, positive = true)?.let {
-        errors += CashFormError("transfer", if (it == "invalid_amount") "cash_create_invalid_amount" else "cash_create_amount_out_of_range")
+    amountMessage(input.amount, positive = true, "cash_create_invalid_amount", "cash_create_amount_out_of_range")?.let {
+        errors += CashFormError("transfer", it)
     }
     if (input.fromCurrency != input.toCurrency) {
-        amountError(input.toAmount, positive = true)?.let {
-            errors += CashFormError("transfer", if (it == "invalid_amount") "cash_create_invalid_amount" else "cash_create_amount_out_of_range")
+        amountMessage(input.toAmount, positive = true, "cash_create_invalid_amount", "cash_create_amount_out_of_range")?.let {
+            errors += CashFormError("transfer", it)
         }
     }
     val investmentOnly = from?.type in setOf("security", "crypto") && to?.type in setOf("security", "crypto")
@@ -110,8 +120,8 @@ internal fun validateCashAllocation(parts: List<CashDraftAllocation>): CashFormE
 internal fun validateCashTransferSides(outgoing: Map<String, String>, incoming: Map<String, String>, timeZoneId: String): List<CashFormError> {
     val errors = mutableListOf<CashFormError>()
     for (side in listOf(outgoing, incoming)) {
-        amountError(side["amount"].orEmpty(), positive = true)?.let {
-            errors += CashFormError("transfer", if (it == "invalid_amount") "cash_create_invalid_amount" else "cash_create_amount_out_of_range")
+        amountMessage(side["amount"].orEmpty(), positive = true, "cash_create_invalid_amount", "cash_create_amount_out_of_range")?.let {
+            errors += CashFormError("transfer", it)
         }
         if (side["account_id"].isNullOrEmpty()) errors += CashFormError("transfer", "invalid_account")
         currencyError(side["currency"].orEmpty(), null)?.let { errors += CashFormError("transfer", it) }

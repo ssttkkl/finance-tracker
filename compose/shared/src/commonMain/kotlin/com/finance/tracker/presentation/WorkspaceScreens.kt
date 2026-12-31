@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -338,44 +340,51 @@ internal fun WorkspaceManagementScreen(
                     }
                     if (current.members.none { !it.isSelf }) Text(localizedText("copy_a72c953809"))
                     current.members.forEachIndexed { memberIndex, member ->
-                        val controls: @Composable () -> Unit = {
-                            if (isAdmin && !member.isSelf) {
-                                ChoicePicker(
-                                    label = localizedText("copy_560165a6d7"),
-                                    value = member.role.name.lowercase(),
-                                    options = listOf("admin" to localizedText("copy_ef84e765e0"), "editor" to localizedText("copy_bff55f2cd9"), "viewer" to localizedText("copy_16df9ebf26")),
-                                    modifier = Modifier.widthIn(max = 220.dp),
-                                    enabled = canSubmit && busyMember == null,
-                                    semanticId = SemanticIds.workspaceManagementMemberRole,
-                                    onSelected = { selection ->
-                                        val role = WorkspaceRole.valueOf(selection.uppercase())
-                                        if (role != member.role) {
-                                            if (role == WorkspaceRole.ADMIN) memberDecision = member to role
-                                            else viewModel.updateMember(member.userId, role, canSubmit)
-                                        }
-                                    },
-                                )
-                                TextButton(onClick = { memberDecision = member to null }, enabled = canSubmit && busyMember == null,
-                                    colors = if (canSubmit && busyMember == null) ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                                    else ButtonDefaults.textButtonColors(),
-                                    modifier = Modifier.testTag("workspace-management.remove-member.${member.userId}")) { Text(localizedText("copy_2f752c005e")) }
-                            } else {
-                                Text(workspaceRoleLabel(member.role), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        if (sizeClass != WindowSizeClass.WIDE) {
-                            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(if (member.isSelf) localizedText("copy_5630b886f9") else member.email, style = MaterialTheme.typography.bodyLarge)
-                                if (member.isSelf) Text(member.email, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                controls()
-                            }
-                        } else {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(if (member.isSelf) localizedText("copy_5630b886f9") else member.email, style = MaterialTheme.typography.bodyLarge)
-                                    if (member.isSelf) Text(member.email, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val roleLabel = workspaceRoleLabel(member.role)
+                        val canRemove = isAdmin && !member.isSelf && canSubmit && busyMember == null
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                MemberAvatar(member.email, Modifier.size(36.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(member.email, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        if (member.isSelf) "$roleLabel · " + localizedText("copy_5630b886f9") else roleLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
-                                controls()
+                                if (isAdmin && !member.isSelf) {
+                                    ChoicePicker(
+                                        label = localizedText("copy_560165a6d7"),
+                                        value = member.role.name.lowercase(),
+                                        options = listOf("admin" to localizedText("copy_ef84e765e0"), "editor" to localizedText("copy_bff55f2cd9"), "viewer" to localizedText("copy_16df9ebf26")),
+                                        modifier = Modifier.widthIn(max = 220.dp),
+                                        enabled = canSubmit && busyMember == null,
+                                        semanticId = SemanticIds.workspaceManagementMemberRole,
+                                        onSelected = { selection ->
+                                            val role = WorkspaceRole.valueOf(selection.uppercase())
+                                            if (role != member.role) {
+                                                if (role == WorkspaceRole.ADMIN) memberDecision = member to role
+                                                else viewModel.updateMember(member.userId, role, canSubmit)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            // 移除是独立动作行：与身份信息分开，避免被读成校验错误。
+                            if (isAdmin && !member.isSelf) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    TextButton(
+                                        onClick = { memberDecision = member to null },
+                                        enabled = canRemove,
+                                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                        modifier = Modifier.testTag("workspace-management.remove-member.${member.userId}"),
+                                    ) { Text(localizedText("copy_2f752c005e")) }
+                                }
                             }
                         }
                         if (busyMember == member.userId) TaskProgressIndicator()

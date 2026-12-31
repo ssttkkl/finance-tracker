@@ -549,6 +549,8 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     } else {
         Dialog(onDismissRequest = { requestExit(onBack) }, properties = DialogProperties(
             usePlatformDefaultWidth = false, dismissOnBackPress = !isWebPlatform, dismissOnClickOutside = false,
+            // 全屏对话框必须铺到系统栏之后，否则系统栏区域会透出主窗口（壳层抽屉页脚）。
+            decorFitsSystemWindows = false,
         )) { importContent() }
     }
     if (processingOpen && state.plan != null) CashImportProcessingPanel(

@@ -1,5 +1,6 @@
 package com.finance.tracker
 
+import com.finance.tracker.app.createCashRecoveryStores
 import com.finance.tracker.app.createDemoFinanceTrackerGraph
 import com.finance.tracker.data.DemoFinanceRepository
 import com.finance.tracker.domain.CashRecordWrite
@@ -45,6 +46,27 @@ class ComposeDemoModeTest {
 
         assertTrue(currentRows.any { it.id == created.record.id && it.amount == "-12.50" })
         assertFalse(restartedRows.any { it.amount == "-12.50" && it.counterparty == "演示测试" })
+    }
+
+    @Test
+    fun demoRecoveryStoresDoNotDependOnTheBuildApiOrigin() = runTest {
+        // README 的演示命令不设置 FT_API_ORIGIN，原生端拿到空串；演示恢复存储必须照常构建。
+        val session = createDemoFinanceTrackerGraph().sessionRepository.restoreSession()
+
+        val stores = createCashRecoveryStores("", session, demo = true)
+
+        assertNull(stores.imports.load())
+    }
+
+    @Test
+    fun demoPagePutsUndatedRowsFirstWithTheirOwnMonthPosition() = runTest {
+        val repository = createDemoFinanceTrackerGraph().financeRepository as DemoFinanceRepository
+
+        val page = repository.fetchCashPage(CashFilters(), startIndex = 0, limit = 1)
+
+        assertEquals("unknown", page.monthPositions.first().month)
+        assertEquals(0, page.monthPositions.first().startIndex)
+        assertNull(page.items.single().occurredAt)
     }
 
     @Test

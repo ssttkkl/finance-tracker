@@ -181,7 +181,6 @@ internal fun CompactAppShell(
         ModalBottomSheet(
             onDismissRequest = { accountSheetOpen = false },
             sheetState = sheetState,
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
             containerColor = colors.surface,
             contentColor = colors.foreground,
             tonalElevation = 0.dp,
@@ -812,12 +811,32 @@ private fun AccountPanelContent(
             semanticId = SemanticIds.accountManageWorkspaces,
             onClick = onManageWorkspaces,
         )
+        var confirmSignOut by remember(session.user.email) { mutableStateOf(false) }
+        if (confirmSignOut) {
+            FinanceAlertDialog(
+                onDismissRequest = { confirmSignOut = false },
+                title = { Text(localizedText("copy_094774b4a7")) },
+                text = { Text(localizedText("account_sign_out_confirm")) },
+                confirmButton = {
+                    TextButton(onClick = { confirmSignOut = false; onSignOut() },
+                        modifier = Modifier.testTag("account.sign-out-confirm")) {
+                        Text(localizedText("copy_094774b4a7"), color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmSignOut = false }, modifier = Modifier.testTag("account.sign-out-cancel")) {
+                        Text(localizedText("copy_4d0b4688c7"))
+                    }
+                },
+            )
+        }
         AccountAction(
             label = localizedText("copy_094774b4a7"),
             icon = NavigationGlyphKind.SIGN_OUT,
             enabled = !busy,
             semanticId = SemanticIds.workspaceLogout,
-            onClick = onSignOut,
+            destructive = true,
+            onClick = { confirmSignOut = true },
         )
     }
 }
@@ -848,6 +867,9 @@ private fun AccountWorkspaceOption(
         colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
             containerColor = if (current) colors.field else Color.Transparent,
             contentColor = colors.foreground,
+            // 当前项不可切换，但标题不能因此变灰、让副标题看起来更重。
+            disabledContainerColor = if (current) colors.field else Color.Transparent,
+            disabledContentColor = colors.foreground,
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -901,8 +923,10 @@ private fun AccountAction(
     enabled: Boolean,
     semanticId: String,
     onClick: () -> Unit,
+    destructive: Boolean = false,
 ) {
     val colors = LocalFinanceColorRoles.current
+    val content = if (destructive) MaterialTheme.colorScheme.error else colors.foreground
     val shape = RoundedCornerShape(8.dp)
     val interactions = remember { MutableInteractionSource() }
     val hovered by interactions.collectIsHoveredAsState()
@@ -913,7 +937,8 @@ private fun AccountAction(
         contentPadding = PaddingValues(0.dp),
         colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
             containerColor = if (hovered) colors.field else Color.Transparent,
-            contentColor = colors.foreground,
+            contentColor = content,
+            disabledContentColor = content,
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -933,7 +958,7 @@ private fun AccountAction(
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RailGlyph(icon, colors.mutedForShell(), Modifier.size(20.dp))
+            RailGlyph(icon, if (destructive) MaterialTheme.colorScheme.error else colors.mutedForShell(), Modifier.size(20.dp))
             Text(label, modifier = Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyMedium)
         }
     }
@@ -1073,9 +1098,6 @@ internal fun DestinationScaffold(
                         ) {
                             Icon(painterResource(Res.drawable.ic_checklist), localizedText("management_open_directory"))
                         }
-                    }
-                    if (state.canNavigateBack) {
-                        TextButton(onClick = state.onNavigateBack) { Text(localizedText("copy_11d0241540")) }
                     }
                 },
             )
