@@ -1094,9 +1094,10 @@ with tempfile.TemporaryDirectory() as temp:
     workspace,account=previous
     cli("workspace","use",workspace)
 
-    # PostgreSQL 显式插入的测试编号不会推进自增序列。
+    # 预置流水和付款分项时都显式指定了编号，PostgreSQL 的自增序列需要分别跟上。
     if pg:
-        sql("SELECT setval(pg_get_serial_sequence('cash_transactions','id'), max(id)) FROM cash_transactions")
+        for table in ("cash_transactions", "cash_transaction_components"):
+            sql(f"SELECT setval(pg_get_serial_sequence('{table}','id'), max(id)) FROM {table}")
 
     # 使用实际命令分别覆盖交易类型、商品说明、账户以及超时转账。
     def import_rows(name, rows, chosen):
@@ -2845,3 +2846,33 @@ with tempfile.TemporaryDirectory() as temp:
     apply(off)
     assert suggested("关闭配对") == "1", "关闭自动配对时应保留已有建议"
     print("转账更正、提现尾号、原确认保留和终端脱敏通过")
+
+    # 多笔全退各自成组，单笔依据只包含本组的消费和退款。
+    def check_refund_evidence():
+        cli("workspace", "create", "--name", "退款依据")
+        wallet = str(cli("account", "create", "--name", "零钱")["id"])
+        count = 3500
+        rows = []
+        for i in range(1, count + 1):
+            rows.extend([
+                f"2026-06-01 08:00:00,商户消费,店铺{i},购物,支出,{i},零钱,已支付,P{i},M{i},",
+                f"2026-06-02 08:00:00,退款,店铺{i},退款,收入,{i},零钱,退款成功,R{i},M{i},",
+            ])
+        # 后一批要查前面各批的抵扣。每次导入和单笔详情都受现有的命令超时约束。
+        for start in range(0, len(rows), 1000):
+            import_rows("evidence", rows[start:start + 1000], wallet)
+        page = cli("cash", "list", "--start-index", "0", "--limit", "1", "--hide-zero-amount", "false", "--json")["page"]
+        assert page["total_count"] == count
+        item, = page["items"]
+        started = time.monotonic()
+        view = cli("cash", "show", item["projection_id"], "--json")["evidence"]
+        assert view["projection"]["amount"] == item["amount"] == "0"
+        assert all(len(m["components"]) == 1 and m["counterparty"] == item["counterparty"] for m in view["members"])
+        relation, = view["accepted_relations"]
+        assert relation["kind"] == "refund_offset" and not view["inactive_relation_hints"]
+        assert sorted(m["id"] for m in view["members"]) == sorted([
+            relation["primary_record"]["id"], relation["secondary_record"]["id"],
+        ])
+        print(count, "组全退中查询单笔依据耗时 ms", round((time.monotonic() - started) * 1000, 2))
+
+    check_refund_evidence()

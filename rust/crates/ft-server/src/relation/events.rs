@@ -272,6 +272,22 @@ pub(super) async fn previous_expenses(
     };
     let changed = super::changed_ids(tx, 5);
     let retained = super::retained("r");
+    // SQLite 对两列直接用 OR 时可能为每笔消费重扫工作区。分别查两端的组合索引。
+    let touches = |relation: &str, transaction: &str| {
+        match tx {
+            WorkspaceTx::Sqlite(_) => format!(
+                "{relation}.id IN (
+                    SELECT id FROM transaction_relations WHERE workspace_id=$1 AND primary_transaction_id={transaction}
+                    UNION ALL
+                    SELECT id FROM transaction_relations WHERE workspace_id=$1 AND secondary_transaction_id={transaction})"
+            ),
+            WorkspaceTx::Postgres(_) => format!(
+                "({relation}.primary_transaction_id={transaction} OR {relation}.secondary_transaction_id={transaction})"
+            ),
+        }
+    };
+    let expense_link = touches("r", "t.id");
+    let refund_link = touches("m", "r.secondary_transaction_id");
     // 两端都要计入出现次数。分组抵扣只读取能对应同笔退款的完整成员。
     let sql = format!("WITH changed AS ({changed}) SELECT {FIELDS}, {MISSING_REFERENCE},
         CASE WHEN r.kind='payment_mirror' AND r.state IN ('draft','ignored')
@@ -292,11 +308,9 @@ pub(super) async fn previous_expenses(
                      WHEN 1 THEN MIN(m.primary_transaction_id) END
              FROM transaction_relations m WHERE m.workspace_id=r.workspace_id
              AND m.active AND (m.state='confirmed' OR (m.state='draft' AND m.decision_group_id IS NOT NULL)) AND m.kind='payment_mirror'
-             AND m.secondary_role='refund' AND (m.secondary_transaction_id=r.secondary_transaction_id
-                  OR m.primary_transaction_id=r.secondary_transaction_id))
+             AND m.secondary_role='refund' AND {refund_link})
             ELSE r.secondary_transaction_id END AS BIGINT) AS refund_event
-        {SOURCE} JOIN transaction_relations r ON r.workspace_id=t.workspace_id
-            AND (r.primary_transaction_id=t.id OR r.secondary_transaction_id=t.id)
+        {SOURCE} JOIN transaction_relations r ON r.workspace_id=t.workspace_id AND {expense_link}
         {POSTED} AND {range} AND t.account_id IN ({ids}) AND t.record_type='consumption'
         AND r.active AND (r.state IN ('draft','confirmed') OR (r.state='ignored' AND r.kind='payment_mirror'))
         AND {retained}");
