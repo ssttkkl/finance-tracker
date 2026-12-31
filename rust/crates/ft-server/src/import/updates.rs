@@ -8,6 +8,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum AccountChange {
+    Missing,
+    Protected,
+    Apply,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Update {
     pub transaction: i64,
@@ -19,6 +26,8 @@ pub(super) struct Update {
     standalone: Standalone,
     pub changes: Vec<OnlineSourceChange>,
     pub can_defer: bool,
+    pub party_supplied: bool,
+    account: AccountChange,
     issue_key: String,
 }
 
@@ -30,15 +39,34 @@ fn changed() -> FtError {
     FtError::conflict("plan_changed")
 }
 
-fn adopt(fields: &mut Standalone, manual: &str, row: &ParsedRow) -> FtResult<()> {
+fn adopt(
+    fields: &mut Standalone,
+    manual: &str,
+    row: &ParsedRow,
+    party_supplied: bool,
+    account: AccountChange,
+) -> FtResult<AccountChange> {
     let protected: BTreeSet<String> = serde_json::from_str(manual).map_err(|_| invalid())?;
     if !protected.contains("note") {
         fields.note.clone_from(&row.note);
     }
-    if !protected.contains("counterparty") {
+    if party_supplied && !protected.contains("counterparty") {
         fields.counterparty.clone_from(&row.counterparty);
     }
-    Ok(())
+    if matches!(account, AccountChange::Apply) {
+        if protected.contains("counterparty_account")
+            || protected.contains("counterparty_account_attrs")
+        {
+            return Ok(AccountChange::Protected);
+        }
+        fields
+            .counterparty_account
+            .clone_from(&row.counterparty_account);
+        fields
+            .counterparty_account_attrs
+            .clone_from(&row.counterparty_account_attrs);
+    }
+    Ok(account)
 }
 
 type Cells = BTreeMap<String, String>;
@@ -50,10 +78,16 @@ fn changes(
     effective: &Standalone,
     before: &Cells,
     after: &Cells,
+    account: Option<&str>,
 ) -> Vec<OnlineSourceChange> {
     let mut result = Vec::new();
     for (field, old, new) in [
         ("note", &current.note, &effective.note),
+        (
+            "counterparty_account",
+            &current.counterparty_account,
+            &effective.counterparty_account,
+        ),
         (
             "counterparty",
             &current.counterparty,
@@ -69,24 +103,32 @@ fn changes(
             });
         }
     }
-    let header = before.keys().cloned().collect::<Vec<_>>();
+    let header = after.keys().cloned().collect::<Vec<_>>();
     let (party, note) = ft_import::tabular::display_columns(&header, source);
-    for (field, old) in before {
-        let new = &after[field];
+    for (field, new) in after {
+        let old = before.get(field).map_or("", String::as_str);
         if old != new
             && !result.iter().any(|c| {
                 let column = match c.field.as_str() {
                     "counterparty" => party,
+                    "counterparty_account" => account,
                     "note" => note,
                     _ => None,
                 };
-                column == Some(field.as_str()) && c.before == *old && c.after == *new
+                if column != Some(field.as_str()) {
+                    return false;
+                }
+                // 只有账号变化的到账卡、账号户名合列只列一次。银行或户名也改变时保留原文差异。
+                (c.before == old && c.after == *new)
+                    || (c.field == "counterparty_account"
+                        && !c.before.is_empty()
+                        && old.replacen(&c.before, &c.after, 1) == *new)
             })
         {
             result.push(OnlineSourceChange {
                 field: "source_payload".into(),
                 source_field: Some(field.clone()),
-                before: old.clone(),
+                before: old.to_owned(),
                 after: new.clone(),
             });
         }
@@ -124,7 +166,15 @@ pub(super) async fn prepare(
     if before == after {
         return Ok(Outcome::Existing);
     }
-    if !before.keys().eq(after.keys()) || revision == i64::MAX {
+    let aliases = ft_import::tabular::account_names(source, row.record_type == "withdrawal_out");
+    let header: Vec<_> = after.keys().cloned().collect();
+    let account_column =
+        ft_import::tabular::column(&header, aliases).map(|index| header[index].as_str());
+    let fixed = |key: &&String| !ft_import::tabular::named(key, aliases);
+    if !before.keys().filter(fixed).eq(after.keys().filter(fixed)) {
+        return Ok(Outcome::ExistingConflict);
+    }
+    if revision == i64::MAX {
         return Ok(Outcome::ExistingConflict);
     }
     let issue_key = format!(
@@ -192,12 +242,30 @@ pub(super) async fn prepare(
         counterparty_account_attrs: serde_json::from_str(&attrs).map_err(|_| invalid())?,
     };
     let mut standalone: Standalone = serde_json::from_str(&saved).map_err(|_| invalid())?;
-    adopt(&mut standalone, &flags, row)?;
+    let party_supplied = ft_import::tabular::display_columns(&header, source)
+        .0
+        .is_some();
+    let account = if account_column.is_some() {
+        AccountChange::Apply
+    } else {
+        AccountChange::Missing
+    };
+    let account = adopt(&mut standalone, &flags, row, party_supplied, account)?;
     let mut effective = current.clone();
     if root == id {
-        adopt(&mut effective, &manual, row)?;
+        adopt(&mut effective, &manual, row, party_supplied, account)?;
     }
-    let diffs = changes(source, &current, &effective, &before, &after);
+    let diffs = changes(
+        source,
+        &current,
+        &effective,
+        &before,
+        &after,
+        account_column,
+    );
+    if diffs.is_empty() {
+        return Ok(Outcome::Existing);
+    }
     planned.metadata = Some(ft_import::effects::reimport(
         source,
         row,
@@ -213,23 +281,39 @@ pub(super) async fn prepare(
         standalone,
         changes: diffs,
         can_defer,
+        party_supplied,
+        account,
         issue_key,
     }));
     Ok(Outcome::Updated)
 }
 
 impl Update {
-    pub fn cli_changes(&self) -> Value {
+    pub fn cli_changes(&self, source: &str, original: &ft_import::OriginalRow) -> FtResult<Value> {
+        let hidden = |value: &str| -> FtResult<bool> {
+            Ok(ft_import::tabular::cli_counterparty(source, value, original)? != value)
+        };
         let mut changes = json!({});
         for field in &self.changes {
-            let diff = json!({"before":field.before, "after":field.after});
+            let sensitive = field.field == "counterparty_account"
+                || field
+                    .source_field
+                    .as_deref()
+                    .is_some_and(ft_import::tabular::sensitive_column)
+                || (field.field == "counterparty"
+                    && (hidden(&field.before)? || hidden(&field.after)?));
+            let diff = if sensitive {
+                json!({"changed":true})
+            } else {
+                json!({"before":field.before, "after":field.after})
+            };
             if let Some(key) = &field.source_field {
                 changes["source_payload"][key] = diff;
             } else {
                 changes[&field.field] = diff;
             }
         }
-        changes
+        Ok(changes)
     }
 
     pub(super) async fn save(
@@ -253,29 +337,51 @@ impl Update {
             }};
         }
         if matches!(entry.plan.outcomes[planned.index], Outcome::Later) {
-            let fields = json!({"_source_payload_present":true, "note": row.note, "counterparty":row.counterparty}).to_string();
+            let mut fields = json!({"_source_payload_present":true, "note": row.note});
+            if self.party_supplied {
+                fields["counterparty"] = json!(row.counterparty);
+            }
+            if !matches!(self.account, AccountChange::Missing) {
+                fields["counterparty_account"] = json!(row.counterparty_account);
+                fields["counterparty_account_attrs"] = json!(row.counterparty_account_attrs);
+            }
+            let fields = fields.to_string();
             let n = write!("INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,pending_source_payload,origin,created_at,updated_at)
             SELECT ?1,?2,?3,'source_update_pending',?4,?5,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
             FROM cash_transactions WHERE workspace_id=?1 AND id=?2 AND row_revision=?6 AND deleted_at IS NULL
-            ON CONFLICT(workspace_id,transaction_id,issue_key) DO UPDATE SET updated_at=excluded.updated_at
-            WHERE cash_transaction_issues.code=excluded.code",
+            ON CONFLICT(workspace_id,transaction_id,issue_key) DO UPDATE SET pending_fields=excluded.pending_fields,
+                revision=cash_transaction_issues.revision+CASE WHEN CAST(cash_transaction_issues.pending_fields AS TEXT)=CAST(excluded.pending_fields AS TEXT) THEN 0 ELSE 1 END,
+                updated_at=excluded.updated_at
+            WHERE cash_transaction_issues.code=excluded.code AND (cash_transaction_issues.revision<9223372036854775807
+                OR CAST(cash_transaction_issues.pending_fields AS TEXT)=CAST(excluded.pending_fields AS TEXT))",
             "INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,pending_source_payload,origin,created_at,updated_at)
             SELECT $1,$2,$3,'source_update_pending',$4::json,$5::json,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
             FROM cash_transactions WHERE workspace_id=$1 AND id=$2 AND row_revision=$6 AND deleted_at IS NULL
-            ON CONFLICT(workspace_id,transaction_id,issue_key) DO UPDATE SET updated_at=excluded.updated_at
-            WHERE cash_transaction_issues.code=excluded.code",w,id,key,fields,raw,rev);
+            ON CONFLICT(workspace_id,transaction_id,issue_key) DO UPDATE SET pending_fields=excluded.pending_fields,
+                revision=cash_transaction_issues.revision+CASE WHEN CAST(cash_transaction_issues.pending_fields AS TEXT)=CAST(excluded.pending_fields AS TEXT) THEN 0 ELSE 1 END,
+                updated_at=excluded.updated_at
+            WHERE cash_transaction_issues.code=excluded.code AND (cash_transaction_issues.revision<9223372036854775807
+                OR CAST(cash_transaction_issues.pending_fields AS TEXT)=CAST(excluded.pending_fields AS TEXT))",w,id,key,fields,raw,rev);
             if n == 0 {
                 return Err(changed());
             }
             return Ok(());
         }
-        crate::relation::retire_suggestions(tx, w, id).await?;
+        if !entry.plan.relations.disabled {
+            crate::relation::retire_suggestions(tx, w, id).await?;
+        }
         let metadata = planned.metadata()?;
-        let n = write!("UPDATE cash_transactions SET source_payload=?4,relation_metadata=?5,note=?6,counterparty=?7,row_revision=row_revision+1
+        let apply = matches!(self.account, AccountChange::Apply);
+        let account = apply.then_some(&row.counterparty_account);
+        let attrs = apply.then(|| json!(row.counterparty_account_attrs).to_string());
+        let party = self.party_supplied.then_some(&row.counterparty);
+        let n = write!("UPDATE cash_transactions SET source_payload=?4,relation_metadata=?5,note=?6,counterparty=COALESCE(?7,counterparty),
+        counterparty_account=COALESCE(?8,counterparty_account),counterparty_account_attrs=COALESCE(?9,counterparty_account_attrs),row_revision=row_revision+1
         WHERE workspace_id=?1 AND id=?2 AND row_revision=?3 AND state='posted' AND deleted_at IS NULL",
-        "UPDATE cash_transactions SET source_payload=$4::json,relation_metadata=$5::json,note=$6,counterparty=$7,row_revision=row_revision+1
+        "UPDATE cash_transactions SET source_payload=$4::json,relation_metadata=$5::json,note=$6,counterparty=COALESCE($7,counterparty),
+        counterparty_account=COALESCE($8,counterparty_account),counterparty_account_attrs=COALESCE($9::json,counterparty_account_attrs),row_revision=row_revision+1
         WHERE workspace_id=$1 AND id=$2 AND row_revision=$3 AND state='posted' AND deleted_at IS NULL",
-        w,id,rev,raw,metadata,&row.note,&row.counterparty);
+        w,id,rev,raw,metadata,&row.note,party,account,attrs);
         if n != 1 {
             return Err(changed());
         }
@@ -293,13 +399,15 @@ impl Update {
         }
         if self.root == id {
             let n = write!(
-                "UPDATE cash_entries SET revision=revision+1,note=?4,counterparty=?5 WHERE workspace_id=?1 AND id=?2 AND root_transaction_id=?3 AND revision<9223372036854775807",
-                "UPDATE cash_entries SET revision=revision+1,note=$4,counterparty=$5 WHERE workspace_id=$1 AND id=$2 AND root_transaction_id=$3 AND revision<9223372036854775807",
+                "UPDATE cash_entries SET revision=revision+1,note=?4,counterparty=?5,counterparty_account=?6,counterparty_account_attrs=?7 WHERE workspace_id=?1 AND id=?2 AND root_transaction_id=?3 AND revision<9223372036854775807",
+                "UPDATE cash_entries SET revision=revision+1,note=$4,counterparty=$5,counterparty_account=$6,counterparty_account_attrs=$7::json WHERE workspace_id=$1 AND id=$2 AND root_transaction_id=$3 AND revision<9223372036854775807",
                 w,
                 &self.entry,
                 id,
                 &self.effective.note,
-                &self.effective.counterparty
+                &self.effective.counterparty,
+                &self.effective.counterparty_account,
+                json!(self.effective.counterparty_account_attrs).to_string()
             );
             if n != 1 {
                 return Err(changed());

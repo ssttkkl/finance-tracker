@@ -142,12 +142,19 @@ pub(super) async fn prepare(
             continue;
         }
         let (source, row) = entry.row(&entry.data.scan.lines[index]);
-        let fields = edits.get(&index).map(|edit| &edit.fields);
+        let fields = edits
+            .get(&index)
+            .map(|edit| &edit.fields)
+            .or_else(|| planned.update.as_ref().map(|update| &update.effective));
         let incoming = Incoming {
             index,
             identity: &planned.identity,
             account,
             row,
+            party_supplied: planned
+                .update
+                .as_ref()
+                .is_none_or(|update| update.party_supplied),
             source,
             occurred: &planned.occurred_at_utc,
             metadata: planned.metadata()?,

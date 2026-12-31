@@ -88,6 +88,15 @@ class CashRecordTaskViewModelTest {
         assertTrue(repo.commits.isEmpty())
     } }
 
+    @Test fun statementPreviewLoadsTheTransferPeerBeforeAdoption() = runTest { task { vm, repo, _ ->
+        repo.grouped = true; repo.paged = true; repo.removedTransfer = true
+        vm.open("12"); advanceUntilIdle()
+        vm.resolveIssue("31", "apply_source"); advanceUntilIdle()
+        assertTrue(repo.commits.isEmpty())
+        assertEquals(setOf("12", "22"), vm.state.value.affectedRecords.keys)
+        assertNotNull(vm.state.value.plan)
+    } }
+
     @Test fun failedStatementDetailsDoNotPublishAnEmptyPreview() = runTest { task { vm, repo, _ ->
         repo.grouped = true; repo.emptyEffects = true; repo.paged = true; repo.detailFailure = true
         vm.open("12"); advanceUntilIdle()
@@ -399,6 +408,7 @@ private class DetailRepo : CashMaintenanceRepository {
     override suspend fun sources(projectionId: String): CashSourceEvidence = error("unused")
     var joint = false
     var effectReference = "11"
+    var removedTransfer = false
     var candidateMembers = false; var failedCandidate = false; var invalidateRelation = false
     var missingEffects = false; var emergingConflict = false; var latestChoices = emptyList<CashRelationDecision>(); var emptyEffects = false; var paged = false; var detailFailure = false; val itemPages = mutableListOf<String?>()
     var delayRead: CompletableDeferred<Unit>? = null; var ignoreReadCancellation = false; val reads = mutableListOf<String>()
@@ -423,7 +433,7 @@ private class DetailRepo : CashMaintenanceRepository {
     override suspend fun preview(input: CashMaintenanceRequest): CashMaintenancePlan {
         delayPreview?.await()
         previews += input; latestChoices = input.relationChoices; previewFailure?.let { throw it }; if (input.intent == "save_draft") draftPatch = input.patch
-        return CashMaintenancePlan("mp_one", "context", 2, "2099-01-01T00:00:00Z", emptyMap(), emptyMap(), true, emptyList(), if (paged) "second" else null, if (invalidateRelation) listOf(ImportInvalidatedChoice("relation", "group", "choice_invalid")) else emptyList(), additionalEffects = if (missingEffects) null else if (emergingConflict) (if (latestChoices.any { it.action == "accept" && it.commonFields == null }) listOf(CashAdditionalEffect("choice_changed", "group")) else emptyList()) else if (input.intent == "save_draft" || emptyEffects) emptyList() else listOf(CashAdditionalEffect("new_attention", effectReference)))
+        return CashMaintenancePlan("mp_one", "context", 2, "2099-01-01T00:00:00Z", emptyMap(), emptyMap(), true, emptyList(), if (paged) "second" else null, if (invalidateRelation) listOf(ImportInvalidatedChoice("relation", "group", "choice_invalid")) else emptyList(), additionalEffects = if (removedTransfer) listOf(CashAdditionalEffect("relation_changed", "72")) else if (missingEffects) null else if (emergingConflict) (if (latestChoices.any { it.action == "accept" && it.commonFields == null }) listOf(CashAdditionalEffect("choice_changed", "group")) else emptyList()) else if (input.intent == "save_draft" || emptyEffects) emptyList() else listOf(CashAdditionalEffect("new_attention", effectReference)))
     }
     override suspend fun plan(planId: String) = error("unused")
     override suspend fun currentPlan(contextId: String) = error("unused")
@@ -431,6 +441,8 @@ private class DetailRepo : CashMaintenanceRepository {
     override suspend fun item(planId: String, itemId: String): ImportItemDetail { if (detailFailure) error("unavailable"); val detail = ImportItemDetail(itemId, listOf(ImportMemberDetail(null, "12", "duplicate", StructuredObject(emptyMap()), emptyList(), emptyList(), 3)), emptyList(), emptyList(), if (candidateMembers) listOf(ImportPairOption("group", "payment_mirror", "defer", null,
             listOf(ImportPairCandidate("candidate", null, listOf(ImportMemberRef(null, "21"), ImportMemberRef(null, "22")), null)),
             listOf(ImportMemberRef(null, "11")), listOf("accept", "defer", "ignore"), null)) else if (emergingConflict) listOf(ImportPairOption("group", "payment_mirror", if (latestChoices.any { it.action == "accept" && it.commonFields != null }) "accept" else "defer", null, emptyList(), listOf(ImportMemberRef(null, "11"), ImportMemberRef(null, "12")), listOf("accept", "defer", "ignore"), null, commonFieldConflicts = if (latestChoices.isNotEmpty()) mapOf("note" to listOf(StructuredText("甲备注"), StructuredText("乙备注"))) else emptyMap())) else emptyList(), emptyList())
+        if (removedTransfer) return detail.copy(relationEffects = listOf(ImportPairEffect("72", "transfer_pair", "removed",
+            listOf(ImportMemberRef(null, "12"), ImportMemberRef(null, "22")), null)))
         return if (!joint) detail else detail.copy(relationChoices = detail.relationChoices.map { option -> option.copy(relations = listOf(
             ImportPairRelation("payment_mirror", option.members), ImportPairRelation("refund_offset", option.members))) })
     }

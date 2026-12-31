@@ -5,7 +5,9 @@ use std::io::{Cursor, Read};
 use calamine::{Data, DataRef, Reader, SheetType};
 use ft_core::error::{FtError, FtResult};
 
-use crate::tabular::{detect, unrecognized, Columns, SourceTable, HEADER_BYTES, HEADER_ROWS};
+use crate::tabular::{
+    detect, unrecognized, CellInfo, Columns, SourceTable, HEADER_BYTES, HEADER_ROWS,
+};
 use crate::{ParsedDocument, SourcePosition, SourceType};
 
 /// 声明和实际解压量共用同一预算。
@@ -132,7 +134,7 @@ fn imprecise(cell: &impl calamine::DataType, text: &str) -> bool {
     seconds % 60.0 == 0.0 || seconds / 86_400.0 != days
 }
 
-type Row = (usize, Vec<String>, Vec<usize>);
+type Row = (usize, Vec<String>, CellInfo);
 
 /// 逐行读取，不能按工作表声明的最大坐标分配整张矩形表。
 fn rows<'a>(
@@ -145,16 +147,17 @@ fn rows<'a>(
             Err(error) => return Some(Err(error)),
         };
         let mut row = Vec::new();
-        let mut coarse_columns = Vec::new();
+        let mut info = CellInfo::default();
         let mut cell = (col, value, coarse);
         loop {
             let (col, value, coarse) = cell;
             if coarse {
-                coarse_columns.push(col);
+                info.imprecise.push(col);
             }
             if col >= 16_384 || col < row.len() {
                 return Some(Err(invalid()));
             }
+            info.missing.extend(row.len()..col);
             row.resize(col, String::new());
             row.push(value);
             match cells.next_if(|next| matches!(next, Ok((n, ..)) if *n == line)) {
@@ -162,7 +165,7 @@ fn rows<'a>(
                 _ => break,
             }
         }
-        Some(Ok((line, row, coarse_columns)))
+        Some(Ok((line, row, info)))
     })
 }
 
@@ -220,12 +223,15 @@ pub fn parse_xls(bytes: &[u8]) -> FtResult<ParsedDocument> {
     let start = range.start().ok_or_else(invalid)?.0 as usize;
     let sheet = range.rows().enumerate().map(|(i, row)| {
         let text: Vec<_> = row.iter().map(cell_text).collect();
-        let coarse = row
-            .iter()
-            .enumerate()
-            .filter_map(|(col, cell)| imprecise(cell, &text[col]).then_some(col))
-            .collect();
-        Ok((start + i, text, coarse))
+        let mut info = CellInfo::default();
+        for (col, cell) in row.iter().enumerate() {
+            if matches!(cell, Data::Empty) {
+                info.missing.push(col);
+            } else if imprecise(cell, &text[col]) {
+                info.imprecise.push(col);
+            }
+        }
+        Ok((start + i, text, info))
     });
     parse_sheet(sheet, line, source)
 }
@@ -302,18 +308,12 @@ fn parse_sheet(
     };
     let mut last = line;
     for record in sheet {
-        let (index, row, coarse) = record?;
+        let (index, row, info) = record?;
         if index <= last {
             return Err(invalid());
         }
         last = index;
-        table.push(
-            &mut document,
-            index - start + 1,
-            &row,
-            first_column,
-            &coarse,
-        )?;
+        table.push(&mut document, index - start + 1, &row, first_column, &info)?;
     }
     crate::classify_rows(source, &mut document);
     crate::split_ccb_counterparty(source, &mut document);

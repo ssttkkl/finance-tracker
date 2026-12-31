@@ -2487,17 +2487,17 @@ with tempfile.TemporaryDirectory() as temp:
     assert pending_batch(receipt)["total_count"] == 0
     def check_statement_changes():
         payload = bill.read_text().replace("mixed01","amend-source").replace("余额&花呗","余额")
-        def start(text):
+        def start(text, selected=account):
             session = import_call("batches", {})["batch_id"]
             upload = add_file("amend",session=session,payload=text.encode())
             source, = upload["source_accounts"]
             return import_call("plans",dict(session_id=session,expected_session_revision=upload["session_revision"],
-                account_selections=[target(source,account)]))
-        def later(preview):
+                account_selections=[target(source,selected)]))
+        def later(preview, selected=account):
             choice = dict(row_ref=only_detail(preview)["item"]["row_ref"],action="defer",patch={})
             source, = import_call("context",dict(session_id=preview["session_id"]))["source_accounts"]
             return import_call("plans",dict(session_id=preview["session_id"],expected_session_revision=preview["session_revision"],
-                previous_plan_id=preview["plan_id"],account_selections=[target(source,account)],row_choices=[choice]))
+                previous_plan_id=preview["plan_id"],account_selections=[target(source,selected)],row_choices=[choice]))
         tid = results(submit(start(payload),"amend-first"))["items"][0]["transaction_id"]
         sql(f"""UPDATE cash_entries SET manual_fields='["note"]',note='手填' WHERE root_transaction_id={tid}""")
         incoming = payload.replace("商户,组合","咖啡店,咖啡两杯")
@@ -2527,6 +2527,188 @@ with tempfile.TemporaryDirectory() as temp:
         assert sql(f"SELECT note FROM cash_entries WHERE root_transaction_id={tid}") == "手填"
         assert sql(f"SELECT count(*) FROM cash_transaction_issues WHERE transaction_id={tid}") == "0"
         assert summary(start(incoming))["duplicate_count"] == 1
+
+        # 到账卡只有尾号，付款侧始终是零钱。空单元格和缺失单元格是两次不同的决定。
+        def withdrawal(method, item="提现", identity="WX-out", column="支付方式"):
+            header = "交易时间,交易类型,交易对方,商品,收/支,金额(元),当前状态,交易单号"
+            row = f"2027-05-11 11:01:00,零钱提现,本人,{item},支出,142,提现已到账,{identity}"
+            if column:
+                header += "," + column
+            if method is not None:
+                row += "," + method
+            return header+"\n"+row+"\n"
+
+        def check_pair(target_id, value, attrs):
+            current = record(target_id)
+            member = json.loads(sql(f"SELECT CAST(standalone_values AS TEXT) FROM cash_entry_members WHERE transaction_id={target_id}"))
+            for level in (current["fields"], current["entry"]["fields"], member):
+                assert (level["counterparty_account"],level["counterparty_account_attrs"]) == (value,attrs)
+            assert current["fields"]["record_type"] == "withdrawal_out"
+            return current
+
+        def review(target_id, decision):
+            current = record(target_id)
+            issue, = current["issues"]
+            return mutation("plans",dict(intent="resolve_issue",transaction_id=target_id,expected_revision=current["row_revision"],
+                patch={},issue_resolutions=[dict(issue_id=issue["issue_id"],expected_issue_revision=issue["revision"],
+                                                resolution=decision)]))
+
+        def resolve(target_id, decision, key):
+            plan = review(target_id, decision)
+            commit = dict(expected_plan_revision=plan["plan_revision"])
+            result = mutation("plans/"+plan["plan_id"]+"/commit",commit,key)
+            assert result == mutation("plans/"+plan["plan_id"]+"/commit",commit,key)
+            return result
+
+        original_card = withdrawal("工商银行(0123)")
+        first = submit(start(original_card),"wallet-card")
+        target_id = results(first)["items"][0]["transaction_id"]
+        check_pair(target_id,"0123",["tail"])
+        card_update = withdrawal("建行储蓄卡(9876)")
+        changed = start(card_update)
+        change = only_detail(changed)
+        assert change["entry"]["counterparty_account"] == "9876"
+        assert dict(field="counterparty_account",source_field=None,before="0123",after="9876") in change["changes"]
+        assert {d["source_field"] for d in change["changes"]} == {None, "支付方式"}
+        only_tail = only_detail(start(withdrawal("工商银行(9781)")))
+        assert only_tail["changes"] == [dict(field="counterparty_account",source_field=None,before="0123",after="9781")]
+        postponed = later(changed)
+        assert only_detail(postponed)["entry"]["counterparty_account"] == "0123"
+        submit(postponed,"wallet-later")
+        issue_before, = record(target_id)["issues"]
+        # 模拟旧版本暂缓的同一原文。再次暂缓应补齐问题里的来源字段，使旧计划失效。
+        old_fields = json.dumps({k:v for k,v in issue_before["pending_fields"].items() if not k.startswith("counterparty_account")})
+        sql(f"UPDATE cash_transaction_issues SET pending_fields='{old_fields}' WHERE transaction_id={target_id}")
+        submit(later(start(card_update)),"wallet-later-again")
+        refreshed, = record(target_id)["issues"]
+        assert refreshed["issue_id"] == issue_before["issue_id"]
+        assert refreshed["revision"] == issue_before["revision"] + 1
+        submit(later(start(card_update)),"wallet-later-identical")
+        waiting = check_pair(target_id,"0123",["tail"])
+        pending, = waiting["issues"]
+        assert pending["revision"] == refreshed["revision"]
+        assert pending["pending_fields"]["counterparty_account"] == "9876"
+        assert pending["pending_fields"]["counterparty_account_attrs"] == ["tail"]
+        resolve(target_id,"apply_source","wallet-use-card")
+        assert not check_pair(target_id,"9876",["tail"])["issues"]
+        assert summary(start(card_update))["duplicate_count"] == 1
+
+        for missing_column in (None, "支付方式"):
+            assert summary(start(withdrawal(None,column=missing_column)))["duplicate_count"] == 1
+        missing = withdrawal(None,item="补充说明",column=None)
+        change = start(missing)
+        assert only_detail(change)["entry"]["counterparty_account"] == "9876"
+        submit(change,"wallet-missing-method")
+        saved = check_pair(target_id,"9876",["tail"])
+        assert saved["entry"]["fields"]["note"] == "补充说明"
+        assert "支付方式" not in saved["fields"]["source_payload"]
+        empty = withdrawal("",item="补充说明")
+        clear = start(empty)
+        assert only_detail(clear)["entry"]["counterparty_account_attrs"] == []
+        assert only_detail(clear)["changes"] == [dict(field="counterparty_account",source_field=None,before="9876",after="")]
+        assert submit(clear,"wallet-empty")["updated_count"] == 1
+        check_pair(target_id,"",[])
+        submit(start(original_card),"wallet-return")
+        submit(later(start(empty)),"wallet-keep")
+        resolve(target_id,"keep_existing","keep-wallet-card")
+        assert not check_pair(target_id,"0123",["tail"])["issues"]
+        invalid = withdrawal("工商银行(12 34)")
+        submit(start(invalid),"wallet-no-proof")
+        check_pair(target_id,"",[])
+        assert summary(start(withdrawal("",column="未识别列")))["updated_count"] == 0
+
+        # 只手填属性时，新的数字也不能自动替换。延后期间的人工选择按采用时的状态保护。
+        pending_id = results(submit(start(withdrawal("工行(0012)", identity="attrs")),"attrs-first"))["items"][0]["transaction_id"]
+        submit(later(start(withdrawal("建行(2211)",identity="attrs"))),"attrs-defer")
+        initial = record(pending_id)
+        entry = initial["entry"]
+        edited = mutation("plans",dict(intent="edit_entry",transaction_id=pending_id,expected_revision=initial["row_revision"],
+            entry_id=entry["entry_id"],expected_entry_revision=entry["revision"],patch=dict(counterparty_account_attrs=["full"])))
+        mutation("plans/"+edited["plan_id"]+"/commit",dict(expected_plan_revision=edited["plan_revision"]),"only-attrs")
+        resolve(pending_id,"apply_source","attrs-apply")
+        for expected in ("建行(2211)","工行(8901)"):
+            if expected != "建行(2211)":
+                direct = start(withdrawal(expected,identity="attrs"))
+                assert [c["field"] for c in only_detail(direct)["changes"]] == ["source_payload"]
+                submit(direct,"protected-attrs")
+            result = record(pending_id)
+            assert result["fields"]["source_payload"]["支付方式"] == expected
+            member = json.loads(sql(f"SELECT CAST(standalone_values AS TEXT) FROM cash_entry_members WHERE transaction_id={pending_id}"))
+            assert result["entry"]["manual_fields"] == ["counterparty_account_attrs"]
+            for level in (result["entry"]["fields"], member):
+                assert (level["counterparty_account"],level["counterparty_account_attrs"])==("0012",["full"])
+
+        # 详情只核对现有转账建议。仍指向同一账户时，旧建议在新修订上仍可核实。
+        bank = str(cli("account","create","--name","提现核对账户")["id"])
+        def register(tail):
+            sql(f"""INSERT INTO account_aliases(workspace_id,account_id,alias_type,alias_value,created_at,updated_at)
+                VALUES('{workspace}',{bank},'card_tail','{tail}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        register("7415")
+        register("7416")
+        def evidence(tail):
+            return start(withdrawal(f"工行({tail})",identity="deferred-transfer").replace("支出,142","支出,178.26"))
+        txid = results(submit(evidence("7415"),"transfer-1"))["items"][0]["transaction_id"]
+        file = Path(temp) / "deferred-transfer.csv"
+        file.write_text("卡号：1234567812345678\n序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n"
+                        "1,转账,人民币,钞,2027-05-17,178.26,888,网银,本人\n")
+        cli("import","run",str(file),"--account-id",bank)
+        rel = f"FROM transaction_relations WHERE workspace_id='{workspace}' AND primary_transaction_id={txid} AND kind='transfer_pair' AND active AND state='draft'"
+        relation = sql(f"SELECT id {rel}")
+        peer = sql(f"SELECT secondary_transaction_id {rel}")
+        def current_proof():
+            return sql(f"""SELECT count(*) FROM cash_relation_candidates c JOIN cash_transactions t ON
+                t.workspace_id=c.workspace_id AND t.id=c.candidate_transaction_id AND t.row_revision=c.expected_row_revision
+                WHERE c.workspace_id='{workspace}' AND c.relation_id={relation} AND c.validity='valid'""")
+        assert current_proof() == "2"
+        submit(later(evidence("7416")),"transfer-2")
+        assert review(txid,"apply_source")["additional_effects"] == []
+        resolve(txid,"apply_source","transfer-adopt")
+        assert sql(f"SELECT id {rel}") == relation and current_proof() == "2"
+        submit(later(evidence("7417")),"transfer-3")
+        assert review(txid,"keep_existing")["additional_effects"] == []
+        outdated = review(txid,"apply_source")
+        assert current_proof() == "2" and sql(f"SELECT id {rel}") == relation
+        effect, = outdated["additional_effects"]
+        assert effect["kind"] == "relation_changed" and effect["reference"] == relation
+        detail = mutation("plans/"+outdated["plan_id"]+"/items/"+txid)
+        removed, = detail["relation_effects"]
+        assert removed["relation_id"] == relation and removed["effect"] == "removed"
+        assert {x["transaction_id"] for x in removed["member_refs"]} == {txid,peer}
+        assert not any(x["code"]=="relation_pending" for x in detail["issues"])
+        sql(f"""UPDATE cash_relation_candidates SET evidence='{{"test_changed":true}}' WHERE relation_id={relation} AND candidate_transaction_id={peer}""")
+        commit = dict(expected_plan_revision=outdated["plan_revision"])
+        mutation("plans/"+outdated["plan_id"]+"/commit",commit,"transfer-different-proof",409)
+        outdated = review(txid,"apply_source")
+        sql(f"UPDATE cash_transactions SET row_revision=row_revision+1 WHERE id={peer}")
+        mutation("plans/"+outdated["plan_id"]+"/commit",dict(expected_plan_revision=outdated["plan_revision"]),"transfer-stale",409)
+        check_pair(txid,"7416",["tail"])
+        sql(f"UPDATE cash_relation_candidates SET expected_row_revision=expected_row_revision+1 WHERE relation_id={relation} AND candidate_transaction_id={peer}")
+        receipt = resolve(txid,"apply_source","transfer-remove")
+        assert receipt["pending_item_count"] == receipt["needs_attention_count"] == 0
+        assert sql(f"SELECT count(*) {rel}") == current_proof() == "0"
+        check_pair(txid,"7417",["tail"])
+        assert sql(f"SELECT outcome FROM cash_mutation_results WHERE receipt_id='{receipt['receipt_id']}' AND relation_id='{relation}'")=="removed"
+
+        # 采用转入侧的账单更正时，也必须使用转出侧实际生效的账号。
+        second_wallet = withdrawal("工行(7415)",identity="transfer-peer").replace("支出,142","支出,179.25")
+        outbound = results(submit(start(second_wallet),"peer-wallet"))["items"][0]["transaction_id"]
+        peer_bill = ("卡号：1234567812345678\n序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名,交易流水号\n"
+                     "1,转账,人民币,钞,2027-05-17,179.25,990,网银,2211/本人,peer-bank\n")
+        inbound = results(submit(start(peer_bill,bank),"peer-bank"))["items"][0]["transaction_id"]
+        submit(later(start(peer_bill.replace("2211/","8822/"),bank),bank),"peer-later")
+        prepared = review(inbound, "apply_source")
+        assert not prepared["additional_effects"]
+        out = record(outbound)
+        edit = mutation("plans",dict(intent="edit_entry",transaction_id=outbound,expected_revision=out["row_revision"],
+            entry_id=out["entry"]["entry_id"],expected_entry_revision=out["entry"]["revision"],
+            patch=dict(counterparty_account="",counterparty_account_attrs=[])))
+        mutation("plans/"+edit["plan_id"]+"/commit",dict(expected_plan_revision=edit["plan_revision"]),"clear-peer-card")
+        mutation("plans/"+prepared["plan_id"]+"/commit",dict(expected_plan_revision=prepared["plan_revision"]),"prior-peer",409)
+        changed, = review(inbound,"apply_source")["additional_effects"]
+        assert changed["kind"] == "relation_changed"
+        assert resolve(inbound,"apply_source","peer-apply")["summary"]["relations_removed"] == 1
+        assert record(outbound)["entry"]["fields"]["counterparty_account"] == ""
+        assert record(inbound)["entry"]["fields"]["counterparty_account"] == "8822"
     check_statement_changes()
     def check_alipay_components():
         data = """交易时间,交易分类,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号

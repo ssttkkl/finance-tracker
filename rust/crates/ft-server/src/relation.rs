@@ -46,7 +46,8 @@ const FIELDS: &str = "CAST(t.id AS BIGINT), t.row_revision, t.record_type, t.rec
     CAST(c.id AS BIGINT), CAST(c.account_id AS BIGINT), c.currency, CAST(c.amount AS TEXT), t.source_type,
       CASE WHEN t.record_type IN ('refund','consumption','transfer_reversal')
           OR (t.record_type='transfer_out' AND t.source_type='wechat') THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
-      t.counterparty_account, CAST(t.counterparty_account_attrs AS TEXT), t.record_id";
+      COALESCE(own.counterparty_account,t.counterparty_account),
+      COALESCE(CAST(own.counterparty_account_attrs AS TEXT),CAST(t.counterparty_account_attrs AS TEXT)), t.record_id";
 // 旧版只保存标准商户单号。仅为缺号的平台消费和退款核对原文，不从原文补造订单或时间。
 const MISSING_REFERENCE: &str = "CASE WHEN t.source_type IN ('alipay','wechat')
     AND t.record_type IN ('consumption','refund')
@@ -54,9 +55,13 @@ const MISSING_REFERENCE: &str = "CASE WHEN t.source_type IN ('alipay','wechat')
          OR LENGTH(t.relation_metadata ->> 'merchant_order_id') > 512)
     AND (t.relation_metadata ->> 'payment_merchant_alias') IS NULL
     THEN COALESCE(CAST(t.source_payload AS TEXT),'null') END AS original_payment";
+// 转出侧优先用独立收支上的有效账号。详情手填或清空不会改写原始来源流水。
 const SOURCE: &str = "FROM cash_transactions t JOIN cash_transaction_components c
       ON c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.ordinal=0
-    JOIN accounts a ON a.workspace_id=t.workspace_id AND a.id=t.account_id AND a.active";
+    JOIN accounts a ON a.workspace_id=t.workspace_id AND a.id=t.account_id AND a.active
+    LEFT JOIN cash_entry_members member ON member.workspace_id=t.workspace_id AND member.transaction_id=t.id
+      AND t.record_type IN ('transfer_out','withdrawal_out','fx_out','repayment')
+    LEFT JOIN cash_entries own ON own.workspace_id=member.workspace_id AND own.id=member.entry_id AND own.root_transaction_id=t.id";
 const POSTED: &str = "WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND t.record_origin='import'
       AND t.state='posted' AND t.cash_granularity='atomic' AND t.account_id=c.account_id
       AND upper(c.currency)=upper(t.currency) AND t.amount IS NOT NULL AND c.amount IS NOT NULL
@@ -102,15 +107,21 @@ fn decode(row: Row, update: Option<&Incoming<'_>>) -> FtResult<Option<Side>> {
         account_attrs,
         record_id,
     ) = row;
-    let (revision, counterparty, meta) = match update {
+    let (revision, counterparty, meta, account_number, account_attrs) = match update {
         Some(change) => (
             revision
                 .checked_add(1)
                 .ok_or_else(|| FtError::conflict("plan_changed"))?,
-            change.row.counterparty.clone(),
+            if change.party_supplied {
+                change.row.counterparty.clone()
+            } else {
+                counterparty
+            },
             Some(change.metadata.to_owned()),
+            change.account_number.to_owned(),
+            json!(change.attrs).to_string(),
         ),
-        None => (revision, counterparty, meta),
+        None => (revision, counterparty, meta, account_number, account_attrs),
     };
     let amount = Amount::from_fact(&raw)?;
     if amount.is_zero()
@@ -264,6 +275,7 @@ pub(crate) struct Incoming<'a> {
     pub identity: &'a str,
     pub account: i64,
     pub row: &'a ft_import::ParsedRow,
+    pub party_supplied: bool,
     pub occurred: &'a str,
     pub source: &'a str,
     pub metadata: &'a str,
@@ -304,11 +316,16 @@ impl Incoming<'_> {
     }
 }
 
+enum Selection<'a> {
+    Available { replacing: &'a [i64] },
+    ExistingTransfer,
+}
+
 async fn stored(
     tx: &mut WorkspaceTx,
     workspace: &str,
     ids: &[i64],
-    replacing: &[i64],
+    selection: Selection<'_>,
 ) -> FtResult<Vec<Row>> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -320,7 +337,10 @@ async fn stored(
         }
     };
     let changed = changed_ids(tx, 3);
-    let available = available("");
+    let (available, replacing) = match selection {
+        Selection::Available { replacing } => (available(""), replacing),
+        Selection::ExistingTransfer => ("TRUE".to_owned(), &[] as &[i64]),
+    };
     let sql = format!(
         "WITH changed AS ({changed}) SELECT {FIELDS} {SOURCE} {POSTED}
         AND {available} AND {filter} ORDER BY t.id"
@@ -653,22 +673,66 @@ pub(crate) async fn retire_suggestions(
         WorkspaceTx::Postgres(db) => suggestions!(db),
     };
     for id in ids {
-        let id = id.to_string();
-        let changed = tx.execute(
+        retire_suggestion(tx, workspace, id).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn retire_suggestion(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    id: i64,
+) -> FtResult<()> {
+    let id = id.to_string();
+    let changed = tx.execute(
             "UPDATE transaction_relations SET active=false,row_revision=row_revision+1
-             WHERE workspace_id=$1 AND id=CAST(CAST($2 AS TEXT) AS BIGINT) AND row_revision<9223372036854775807",
+             WHERE workspace_id=$1 AND id=CAST(CAST($2 AS TEXT) AS BIGINT) AND row_revision<9223372036854775807
+             AND active AND state='draft' AND created_by='matcher' AND decision_source='rule' AND decision_group_id IS NULL",
             &[workspace, &id],
         ).await?;
-        if changed != 1 {
-            return Err(FtError::conflict("plan_changed"));
-        }
-        tx.execute(
+    if changed != 1 {
+        return Err(FtError::conflict("plan_changed"));
+    }
+    tx.execute(
             "UPDATE cash_relation_candidates SET validity='stale'
              WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",
             &[workspace, &id],
         ).await?;
-    }
     Ok(())
+}
+
+/// 详情采用来源时仅核对已有的两个端点，不能搜索新对侧或改为自动确认。
+pub(crate) async fn transfer_still_matches(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    outgoing: i64,
+    incoming: i64,
+    updated_outgoing: Option<(&str, &str, Option<&str>)>,
+) -> FtResult<bool> {
+    let mut transfers = transfers::Transfers::default();
+    for row in stored(tx, w, &[outgoing, incoming], Selection::ExistingTransfer).await? {
+        if let Some(mut side) = decode(row, None)? {
+            if let Some((account, attrs, metadata)) =
+                updated_outgoing.filter(|_| side.part.parent == outgoing)
+            {
+                account.clone_into(&mut side.account_number);
+                attrs.clone_into(&mut side.account_attrs);
+                if let Some(raw) = metadata {
+                    let metadata = serde_json::from_str(raw)
+                        .map_err(|_| FtError::internal("import_source_invalid"))?;
+                    side.order = orders::Order::read(&metadata);
+                }
+            }
+            if side.key().is_some_and(|k| k.kind == Kind::TransferPair) {
+                transfers.batch(side);
+            }
+        }
+    }
+    Ok(transfers
+        .suggest(tx, w)
+        .await?
+        .iter()
+        .any(|pair| pair.primary.transaction == outgoing && pair.secondary.transaction == incoming))
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -910,7 +974,14 @@ pub(crate) async fn preview(
             sides.push(side);
         }
     }
-    for row in stored(tx, workspace, &ids, &ids).await? {
+    for row in stored(
+        tx,
+        workspace,
+        &ids,
+        Selection::Available { replacing: &ids },
+    )
+    .await?
+    {
         let change = updates
             .get(&row.0)
             .ok_or_else(|| FtError::conflict("plan_changed"))?;
@@ -991,7 +1062,7 @@ pub(crate) async fn commit(
     let mut sides = Vec::new();
     let mut bindings = BTreeMap::new();
     let mut selected = std::collections::BTreeSet::new();
-    for row in stored(tx, workspace, ids, &[]).await? {
+    for row in stored(tx, workspace, ids, Selection::Available { replacing: &[] }).await? {
         let Some(mut side) = decode(row, None)? else {
             continue;
         };

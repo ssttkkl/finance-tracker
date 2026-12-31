@@ -248,6 +248,11 @@ class OnlineCashLedgerTest {
         val changes = """[{"field":"counterparty","source_field":null,"before":"","after":"店"}]"""
         val changed = update.replace(""""changes":[]""", """"changes":$changes""")
         assertEquals("店", read(changed).changes.single().after)
+        val accountChange = changed.replace(""""field":"counterparty"""", """"field":"counterparty_account"""")
+            .replace(""""before":"","after":"店"""", """"before":"0123","after":""""")
+        assertEquals("0123", read(accountChange).changes.single().before)
+        assertFailsWith<ClientOperationFailure> { read(accountChange.replace(""""source_field":null""", """"source_field":"支付方式"""")) }
+        assertFailsWith<ClientOperationFailure> { read(accountChange.replace(""""field":"counterparty_account"""", """"field":"unrelated"""")) }
         val currentOffset = changed.replace("confirmed","pending")
             .replace(""""issue_codes":[]""", """"issue_codes":["relation_pending"]""")
             .replace(""""relations":[]""", """"relations":[$returnedPeer]""")

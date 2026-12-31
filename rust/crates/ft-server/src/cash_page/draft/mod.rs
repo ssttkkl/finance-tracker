@@ -268,6 +268,13 @@ async fn entry_preview(
         "preview_item_id":command.transaction_id,"issues":item["attention_reasons"],
         "relation_choices":[],"relation_effects":[],"field_diffs":updated.diffs,"members":members
     }));
+    if let Some(transfer) = updated.transfer.as_ref().filter(|t| t.remove) {
+        let reference = transfer.relation.to_string();
+        additional.push(json!({"kind":"relation_changed","reference":reference}));
+        let detail = detail.as_mut().ok_or_else(incomplete)?;
+        detail["relation_effects"] = json!([{"kind":"transfer_pair","relation_id":reference,"effect":"removed",
+            "member_refs":[{"transaction_id":command.transaction_id},{"transaction_id":transfer.peer.to_string()}]}]);
+    }
     if let (Some(detail), true) = (&mut detail, command.adopting()) {
         detail["entry"] = json!({"fields":updated.entry.fields()?, "editable_fields":[]});
     }

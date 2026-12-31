@@ -657,6 +657,7 @@
     <string name="cash_statement_changed">账单修改了%1$s</string>
     <string name="cash_statement_blank">未填写</string>
     <string name="cash_statement_keep">不更新</string>
+    <string name="cash_statement_transfer_removed">更新后将撤下与下方流水的转账建议。两笔流水都会保留。</string>
     <string name="cash_statement_apply">使用账单信息</string>
     <string name="cash_statement_apply_field">更新%1$s</string>
     <string name="cash_statement_unchanged">收支信息不变</string>

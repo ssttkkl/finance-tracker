@@ -124,7 +124,7 @@ impl ParsedRow {
         }
     }
 
-    /// 仅接收银行表格明确标为对方账号的单元格。
+    /// 只接收来源直接提供的对方账号或已核实的到账卡尾号。
     pub(crate) fn read_counterparty_account(&mut self, value: &str) {
         let value = value.trim();
         if value.is_empty() || value.len() > 512 {
@@ -361,6 +361,15 @@ mod tests {
     }
 }
 
+fn bank_name_part(name: &str) -> &str {
+    let name = name.trim();
+    if name.chars().all(|ch| ch.is_ascii_digit() || ch == '*') {
+        ""
+    } else {
+        name
+    }
+}
+
 /// 建行组合列只把明确的户名用于展示，原值保留在来源行。
 pub fn split_ccb_counterparty(source: SourceType, document: &mut ParsedDocument) {
     if source != SourceType::CcbDebit {
@@ -368,12 +377,8 @@ pub fn split_ccb_counterparty(source: SourceType, document: &mut ParsedDocument)
     }
     for row in &mut document.rows {
         let value = row.counterparty.trim();
-        let name = value
-            .rsplit_once('/')
-            .map_or(value, |(_, name)| name.trim());
-        if name.chars().all(|ch| ch.is_ascii_digit() || ch == '*') {
-            row.counterparty.clear();
-        } else if name != row.counterparty {
+        let name = bank_name_part(value.rsplit_once('/').map_or(value, |(_, name)| name));
+        if name != row.counterparty {
             row.counterparty = name.to_string();
         }
     }

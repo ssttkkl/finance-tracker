@@ -3,11 +3,19 @@
 use crate::{parse_amount, OriginalRow, ParsedRow, RowIssue, SourceType};
 use ft_core::{FtError, FtResult};
 
+/// 按工作表的实际列号记录，避免补齐空串时丢失单元格是否存在的信息。
+#[derive(Default)]
+pub(crate) struct CellInfo {
+    pub imprecise: Vec<usize>,
+    pub missing: Vec<usize>,
+}
+
 pub(crate) struct SourceTable<'a> {
     header: &'a [String],
     source: SourceType,
     columns: Columns,
     order_columns: Vec<usize>,
+    account_columns: Vec<usize>,
     currency: Option<usize>,
     remaining: u64,
 }
@@ -39,6 +47,10 @@ impl<'a> SourceTable<'a> {
             source,
             columns,
             order_columns,
+            account_columns: account_names(source.as_str(), true)
+                .iter()
+                .filter_map(|name| exact_column(header, name))
+                .collect(),
             currency: match source {
                 SourceType::IcbcCredit => Some(
                     exact_column(header, "入账币种")
@@ -58,7 +70,7 @@ impl<'a> SourceTable<'a> {
         line: usize,
         row: &[String],
         first_column: usize,
-        imprecise_columns: &[usize],
+        info: &CellInfo,
     ) -> FtResult<()> {
         if row.iter().all(|cell| ft_core::cash::trim(cell).is_empty()) {
             return Ok(());
@@ -70,10 +82,12 @@ impl<'a> SourceTable<'a> {
             self.parse_row(line, cells)
                 .unwrap_or_else(|issue| ParsedRow::rejected(line, issue))
         };
-        if imprecise_columns.contains(&(first_column + self.columns.time)) {
+        if info.imprecise.contains(&(first_column + self.columns.time)) {
             row.exact_second = false;
         }
-        document.rows.push(self.capture(row, cells)?);
+        document
+            .rows
+            .push(self.capture(row, cells, first_column, info)?);
         Ok(())
     }
 
@@ -96,13 +110,6 @@ impl<'a> SourceTable<'a> {
             .columns
             .row(line, cells, id.unwrap_or_default(), self.source)?;
         if self.source.is_bank() {
-            if let Some(col) = exact_column(self.header, "对方账号") {
-                row.read_counterparty_account(field(Some(col)));
-            } else if let Some(col) = exact_column(self.header, "对方账号与户名") {
-                if let Some((number, _)) = field(Some(col)).split_once('/') {
-                    row.read_counterparty_account(number);
-                }
-            }
             row.currency = crate::bank_currency(field(self.currency))
                 .unwrap_or_default()
                 .to_owned();
@@ -110,12 +117,56 @@ impl<'a> SourceTable<'a> {
         Ok(row)
     }
 
-    fn capture(&mut self, mut row: ParsedRow, cells: &[String]) -> FtResult<ParsedRow> {
+    fn capture(
+        &mut self,
+        mut row: ParsedRow,
+        cells: &[String],
+        first_column: usize,
+        info: &CellInfo,
+    ) -> FtResult<ParsedRow> {
+        // 缺格不能作为明确清空账号的证据。其他列沿用来源快照的空值约定。
+        let present = |i: usize| i < cells.len() && !info.missing.contains(&(first_column + i));
+        let account_columns = if self.source.is_bank()
+            || (self.source == SourceType::Wechat
+                && row.record_type.trim() == crate::record_type::WECHAT_WITHDRAWAL)
+        {
+            self.account_columns.as_slice()
+        } else {
+            &[]
+        };
+        // 有编号时可按实际提供的列更新户名。无编号银行流水的原有户名参与去重。
+        if !row.provider_id.is_empty()
+            && self
+                .columns
+                .counterparty
+                .is_some_and(|i| account_columns.contains(&i) && !present(i))
+        {
+            if let Some(index) = BANK_PARTIES
+                .iter()
+                .filter_map(|k| exact_column(self.header, k))
+                .find(|&i| present(i))
+            {
+                cells[index].trim().clone_into(&mut row.counterparty);
+            }
+        }
+        if let Some(&index) = account_columns.iter().find(|&&i| present(i)) {
+            let value = &cells[index];
+            if self.source == SourceType::Wechat {
+                value.trim().clone_into(&mut row.payment_method);
+            } else if label(&self.header[index]) == COMBINED {
+                if let Some((number, _)) = value.split_once('/') {
+                    row.read_counterparty_account(number);
+                }
+            } else {
+                row.read_counterparty_account(value);
+            }
+        }
         let cell = |index| cells.get(index).cloned().unwrap_or_default();
         row.original = OriginalRow::from_fields(
             self.header
                 .iter()
                 .enumerate()
+                .filter(|(i, _)| !account_columns.contains(i) || present(*i))
                 .map(|(i, name)| (name.clone(), cell(i))),
         );
         self.remaining = self
@@ -190,10 +241,77 @@ fn display_indices(header: &[String], source: &str) -> (Option<usize>, Option<us
             exact_column(header, "商品说明"),
         ),
         _ => (
-            column(header, &["对方户名", "交易对方", "对方账号与户名", "对方"]),
+            column(header, BANK_PARTIES),
             // 银行无编号时备注参与身份。分类单独读取摘要，保持历史备注列的优先级。
             column(header, &["商品说明", "商品", "摘要", "备注"]),
         ),
+    }
+}
+
+const COMBINED: &str = "对方账号与户名";
+const BANK_PARTIES: &[&str] = &["对方户名", "交易对方", COMBINED, "对方"];
+const BANK_ACCOUNTS: &[&str] = &["对方账号", COMBINED];
+
+/// 终端变化摘要须遮盖所有敏感列，包括未选中的别名。
+pub fn sensitive_column(name: &str) -> bool {
+    let key = label(name);
+    [BANK_ACCOUNTS, ALIPAY_METHOD, WECHAT_METHOD]
+        .iter()
+        .any(|keys| keys.contains(&key.as_str()))
+        || matches!(key.as_str(), "账号" | "卡号" | "交易卡号" | "对方账户")
+}
+
+/// 仅清理终端展示。银行合列中的账号不得经由交易对方回显，原文和无编号流水身份保持原样。
+pub fn cli_counterparty<'a>(
+    source: &str,
+    value: &'a str,
+    original: &OriginalRow,
+) -> FtResult<&'a str> {
+    if !matches!(source, "icbc_credit" | "icbc_debit" | "ccb_debit") {
+        return Ok(value);
+    }
+    let (account, name) = value.split_once(['/', '／']).unwrap_or((value, ""));
+    let account = account.trim().trim_start_matches('\'');
+    let has_digit = account.chars().any(char::is_numeric);
+    if !account.is_empty()
+        && account.chars().all(|c| {
+            c.is_numeric()
+                || c.is_whitespace()
+                || matches!(c, '*' | '＊' | '-')
+                || (has_digit && matches!(c, 'X' | 'x' | 'Ｘ' | 'ｘ'))
+        })
+    {
+        // 只核对像账号的值。独立户名和工行信用卡的交易场所也可能以数字和斜杠开头。
+        let cells: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(original.json()?)
+                .map_err(|_| FtError::internal("import_source_invalid"))?;
+        let header: Vec<_> = cells.keys().cloned().collect();
+        let party = display_columns(&header, source).0;
+        let declared = match party {
+            Some("对方户名") if source == "icbc_credit" && cells["对方户名"].is_empty() => {
+                cells.get("交易场所")
+            }
+            Some(key) if label(key) != COMBINED => cells.get(key),
+            _ => None,
+        };
+        if declared.is_some_and(|v| v.trim() == value.trim()) {
+            return Ok(value);
+        }
+        return Ok(crate::bank_name_part(name));
+    }
+    Ok(value)
+}
+
+pub fn named(cell: &str, aliases: &[&str]) -> bool {
+    aliases.contains(&label(cell).as_str())
+}
+
+/// 只有零钱提现的支付方式指向到账侧。其他平台付款列不能用来更新对方账号。
+pub fn account_names(source: &str, withdrawal: bool) -> &'static [&'static str] {
+    match source {
+        "wechat" if withdrawal => WECHAT_METHOD,
+        "ccb_debit" | "icbc_debit" | "icbc_credit" => BANK_ACCOUNTS,
+        _ => &[],
     }
 }
 

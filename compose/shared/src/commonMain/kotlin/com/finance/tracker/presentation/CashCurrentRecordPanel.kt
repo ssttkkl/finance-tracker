@@ -154,7 +154,7 @@ internal fun CashCurrentRecordPanel(
             }
             if (waitingForProjection) CashSourceReadStatus(sourceError, state.canReloadRecord, onLoadSources)
             if (statement != null && record != null) {
-                CashStatementChanges(record, projection, statement, changes, accounts, categories, options)
+                CashStatementChanges(record, projection, statement, changes, accounts, categories, options, state)
                 return@Column
             }
             if (record != null) {

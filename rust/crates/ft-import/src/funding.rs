@@ -117,23 +117,8 @@ fn normalize_method(text: &str) -> Option<String> {
     }
 }
 
-/// 平台支付方式必须明确银行和卡尾号。用户选中的内部账户不能替代银行账单的本方身份。
-pub fn matches_payment_card(method: &str, source: &str, owner: &str) -> bool {
-    let Some(label) = normalize_method(method) else {
-        return false;
-    };
-    let Some((bank, tail)) = label
-        .strip_suffix(')')
-        .and_then(|label| label.rsplit_once('('))
-    else {
-        return false;
-    };
-    let Some(number) = card_number(owner) else {
-        return false;
-    };
-    if !number.ends_with(tail) {
-        return false;
-    }
+fn card_parts(label: &str) -> Option<(&str, &str, Option<bool>)> {
+    let (bank, tail) = label.strip_suffix(')')?.rsplit_once('(')?;
     let (name, credit) = if let Some(name) = bank.strip_suffix("信用卡") {
         (name, Some(true))
     } else if let Some(name) = bank
@@ -144,6 +129,35 @@ pub fn matches_payment_card(method: &str, source: &str, owner: &str) -> bool {
     } else {
         (bank, None)
     };
+    (!name.ends_with('卡')).then_some((name, tail, credit))
+}
+
+/// 提现的到账卡只作为对方证据。账户名称归一化可以去空格，不能借此拼出尾号。
+pub(crate) fn withdrawal_tail(method: &str) -> Option<String> {
+    let label = normalize_method(method)?;
+    let (bank, tail, _) = card_parts(&label)?;
+    // 账户标签接受较宽的中文名称。提现取证还须排除连写的银行名或卡种。
+    let stem = bank.strip_suffix('行')?;
+    if stem.contains(['行', '卡']) || method.matches("云闪付-").count() > 1 {
+        return None;
+    }
+    method.contains(tail).then(|| tail.to_owned())
+}
+
+/// 平台支付方式必须明确银行和卡尾号。用户选中的内部账户不能替代银行账单的本方身份。
+pub fn matches_payment_card(method: &str, source: &str, owner: &str) -> bool {
+    let Some(label) = normalize_method(method) else {
+        return false;
+    };
+    let Some((name, tail, credit)) = card_parts(&label) else {
+        return false;
+    };
+    let Some(number) = card_number(owner) else {
+        return false;
+    };
+    if !number.ends_with(tail) {
+        return false;
+    }
     match source {
         "ccb_debit" => matches!(name, "建设银行" | "建行") && credit != Some(true),
         "icbc_debit" => matches!(name, "工商银行" | "工行") && credit != Some(true),

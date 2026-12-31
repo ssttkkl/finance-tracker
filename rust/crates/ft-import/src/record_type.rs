@@ -370,6 +370,11 @@ pub fn classify_document(source: SourceType, document: &mut crate::ParsedDocumen
         if outflow && !negative && row.amount != "0" {
             row.amount.insert(0, '-');
         }
+        if source == SourceType::Wechat && classification.record_type == "withdrawal_out" {
+            if let Some(tail) = crate::funding::withdrawal_tail(&row.payment_method) {
+                row.read_counterparty_account(&tail);
+            }
+        }
         row.record_type = classification.record_type.to_string();
         row.record_subtype = classification.record_subtype.to_string();
     }

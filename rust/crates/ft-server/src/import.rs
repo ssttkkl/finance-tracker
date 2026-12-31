@@ -290,7 +290,7 @@ pub async fn mapping(
     }
     let mut items = Vec::with_capacity(lines.len());
     for (index, (line, identity)) in entry.identified().enumerate() {
-        let (_, row) = entry.row(line);
+        let (source, row) = entry.row(line);
         let account = if row.issue.is_some() || entry.accounts.is_empty() {
             None
         } else {
@@ -301,7 +301,7 @@ pub async fn mapping(
             "identity": identity,
             "account_id": account,
             "category": (!row.category.trim().is_empty()).then_some(&row.category),
-            "counterparty": row.counterparty,
+            "counterparty": ft_import::tabular::cli_counterparty(source, &row.counterparty, &row.original)?,
             "amount": row.amount,
             "occurred_at": row.occurred_at,
         }));
@@ -1012,7 +1012,7 @@ pub async fn processing(
         let (source, row) = entry.row(line);
         let (state, issue) = entry.plan.outcomes[index].describe();
         let mut item = json!({"index":index, "file":line.file+1, "line":entry.source_line(line), "source_type":source,
-            "occurred_at":row.occurred_at, "amount":row.amount, "counterparty":row.counterparty, "state":state, "issue":issue});
+            "occurred_at":row.occurred_at, "amount":row.amount, "counterparty":ft_import::tabular::cli_counterparty(source, &row.counterparty, &row.original)?, "state":state, "issue":issue});
         if row.issue.is_none() {
             add_accounts(&mut item, &allocation(&entry, line)?);
         }
@@ -1213,16 +1213,20 @@ fn page(
         let line = &entry.data.scan.lines[planned.index];
         let (source, row) = entry.row(line);
         let assigned = &planned.assigned;
+        let (party, note) = planned
+            .update
+            .as_ref()
+            .map_or((&row.counterparty, &row.note), |u| {
+                (&u.effective.counterparty, &u.effective.note)
+            });
         let mut item = json!({
             "index":index, "line":entry.source_line(line), "source_type":source, "identity":planned.identity,
-            "occurred_at":row.occurred_at,"amount":row.amount,"currency":row.currency,"counterparty":row.counterparty,"note":row.note,
+            "occurred_at":row.occurred_at,"amount":row.amount,"currency":row.currency,"counterparty":ft_import::tabular::cli_counterparty(source, party, &row.original)?,"note":note,
             "state":assigned.state(),
         });
         if let Some(update) = &planned.update {
-            item["changes"] = update.cli_changes();
+            item["changes"] = update.cli_changes(source, &row.original)?;
             item["transaction_id"] = json!(update.transaction.to_string());
-            item["note"] = json!(update.effective.note);
-            item["counterparty"] = json!(update.effective.counterparty);
         }
         pairing::describe(entry, session, planned, &mut item)?;
         add_accounts(&mut item, assigned);

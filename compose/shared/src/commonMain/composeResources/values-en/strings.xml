@@ -657,6 +657,7 @@
     <string name="cash_statement_changed">Updated %1$s from statement</string>
     <string name="cash_statement_blank">Not entered</string>
     <string name="cash_statement_keep">Keep current</string>
+    <string name="cash_statement_transfer_removed">Updating will withdraw the transfer suggestion for the transaction below. Both transactions will be kept.</string>
     <string name="cash_statement_apply">Use statement</string>
     <string name="cash_statement_apply_field">Update %1$s</string>
     <string name="cash_statement_unchanged">The entry will stay the same.</string>

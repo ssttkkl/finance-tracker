@@ -2658,3 +2658,144 @@ with tempfile.TemporaryDirectory() as temp:
     assert suggested("跨币种转出")=="1" and suggested("已知不符")=="0"
     assert sql("SELECT count(*) FROM transaction_relations WHERE CAST(evidence AS TEXT) LIKE '%1234567812345678%'")=="0"
     print("短窗口异名、唯一账号跨币种和已登记不匹配通过")
+
+    # 已登记完整账号不等于登记了尾号。提现只可使用显式登记的到账卡尾号。
+    def cash_out(label, value, method):
+        path = Path(temp) / f"account-{label}.csv"
+        path.write_text("微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号\n"
+                        f"2027-12-01 09:00:00,零钱提现,{label},提现,支出,{value},{method},提现已到账,wx-{value}\n")
+        return preview_files(path)
+
+    def apply(plan):
+        return cli("import","confirm",plan["batch_id"])
+
+    apply(cash_out("只登记全号",181,"工行(5678)"))
+    bank_import("only-full",["1,转账,人民币,钞,2027-12-02,181,800,网银,本人"],card)
+    assert suggested("只登记全号") == "0"
+    assert register_alias("card_tail","0026")["created"]
+    bank_import("in-tail",["1,转账,人民币,钞,2027-12-07,182,982,网银,本人"],card)
+    first = cash_out("更新后匹配",182,"建设银行储蓄卡(9081)")
+    assert not first["items"][0]["relations"]
+    apply(first)
+    latest = cash_out("更新后匹配",182,"工行(0026)")
+    links = latest["items"][0]["relations"]
+    assert [(p["kind"],p["action"]) for p in links] == [("transfer_pair","defer")], links
+    assert all(tail not in json.dumps(latest["items"][0]["changes"]) for tail in ("0026","9081"))
+    apply(latest)
+    assert suggested("更新后匹配") == "1"
+    remove = cash_out("更新后匹配",182,"/")
+    assert not remove["items"][0]["relations"]
+    apply(remove)
+    assert suggested("更新后匹配") == "0"
+    assert sql(f"SELECT count(*) FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='更新后匹配' AND counterparty_account=''")=="1"
+    assert sql(f"SELECT count(*) FROM account_aliases WHERE workspace_id='{workspace}' AND alias_type='card_tail'")=="1"
+
+    # 复导更正后按新完整账号评估 7 天窗口。确认后来源移除账号不会拆开已确认转账。
+    bank_import("receive-correction",["1,转账,人民币,钞,2027-12-07,183,1165,网银,本人"],card)
+    def correction(number):
+        path = Path(temp) / "bank-correction.csv"
+        path.write_text("卡号：6222020012345678\n" + bank_header.rstrip() + ",交易流水号\n"
+                        f"1,转账,人民币,钞,2027-12-01,-183,300,网银,{number}/更正收款方,bank-out-183\n")
+        return preview_files(path)
+
+    apply(correction("0000"))
+    changed = correction("1234567812345678")
+    pair, = changed["items"][0]["relations"]
+    assert pair["kind"] == "transfer_pair" and "1234567812345678" not in json.dumps(changed)
+    scoped = f"WHERE workspace_id='{workspace}' AND counterparty='更正收款方'"
+    apply(cli("import","preview","--batch-id",changed["batch_id"],"--decide",pair["suggestion_id"]+"=accept"))
+    assert sql(f"SELECT counterparty_account FROM cash_transactions {scoped}")=="1234567812345678"
+    assert json.loads(sql(f"SELECT counterparty_account_attrs FROM cash_transactions {scoped}")) == ["full"]
+    saved = f"""FROM transaction_relations WHERE workspace_id='{workspace}' AND state='confirmed' AND active
+        AND kind='transfer_pair' AND primary_transaction_id IN (SELECT id FROM cash_transactions {scoped})"""
+    revision = sql(f"SELECT id||'-'||row_revision {saved}")
+    apply(correction(""))
+    assert sql(f"SELECT count(*) {saved}") == "1"
+    assert sql(f"SELECT id||'-'||row_revision {saved}") == revision
+    assert sql(f"SELECT counterparty_account FROM cash_transactions {scoped}")==""
+    # 用户在收支详情清空过到账账号。原文仍含原卡，后续账单不能用它选中 7 天窗口的转入。
+    apply(cash_out("手动清空到账卡",184,"工行(0026)"))
+    cleared_id = sql(f"SELECT id FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='手动清空到账卡'")
+    record = cli("cash","record",cleared_id,"--json")["record"]
+    edit = dict(intent="edit_entry",transaction_id=cleared_id,expected_revision=int(record["row_revision"]),
+                entry_id=record["entry"]["entry_id"],expected_entry_revision=int(record["entry"]["revision"]),
+                patch=dict(counterparty_account="",counterparty_account_attrs=[]))
+    save(preview(edit),"clear-wallet-card")
+    bank_import("after-manual",["1,转账,人民币,钞,2027-12-07,184,1422,网银,本人"],card)
+    assert suggested("手动清空到账卡") == "0"
+    replaced = cash_out("手动清空到账卡",184,"建设银行(0026)")
+    assert not replaced["items"][0]["relations"]
+    apply(replaced)
+    after = cli("cash","record",cleared_id,"--json")["record"]
+    assert after["entry"]["fields"]["counterparty_account"] == ""
+    assert after["entry"]["fields"]["counterparty_account_attrs"] == []
+    assert after["fields"]["source_payload"]["支付方式"] == "建设银行(0026)"
+
+    def updated_csv(header, row):
+        path = Path(temp) / "account-fields.csv"
+        path.write_text(header + "\n" + row + "\n")
+        return preview_files(path)
+
+    combined = "卡号：6222020012345678\n" + bank_header.replace("对方账号与户名\n","交易流水号,对方账号与户名")
+    prefix = "1,转账,人民币,钞,2027-12-01,-185,166,网银,bank-out-185"
+    apply(updated_csv(combined, prefix + ",0123/保留户名"))
+    missing = updated_csv(combined, prefix)
+    assert not missing["items"] or "changes" not in missing["items"][0], "缺少合列不应清空户名"
+    partial = updated_csv(combined, prefix.replace("网银","柜面"))
+    assert partial["items"][0]["counterparty"] == "保留户名"
+    apply(partial)
+    assert sql(f"SELECT counterparty_account FROM cash_transactions WHERE workspace_id='{workspace}' AND counterparty='保留户名'")=="0123"
+
+    # 户名备用列与缺失合列同时出现。原列未提供，不能清空已有户名。
+    extra_name = combined.replace("交易流水号,对方账号与户名","交易流水号,对方,对方账号与户名")
+    extra_row = prefix.replace("-185","-190")+",备用户名"
+    apply(updated_csv(extra_name,extra_row+",0123/备用户名"))
+    assert not updated_csv(extra_name,extra_row)["items"]
+
+    protected = ["1122334455667788","2122334455667788","3122334455667788","4122334455667788"]
+    for header, template in [
+        ("入账日期,交易卡号,收支,入账币种,入账金额,账户余额,对方账号与户名,摘要,交易流水号",
+         "2027-12-01 09:00:00,6222020012345678,借,人民币,186,800,{}/测试户名,消费,privacy-1"),
+        ("入账日期,交易卡号,收支,入账币种,入账金额,账户余额,对方账号,对方账号与户名,摘要,交易流水号",
+         "2027-12-01 09:00:00,6222020012345678,借,人民币,187,613,{},{}/测试户名,消费,privacy-2"),
+        ("交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,收/付款方式",
+         "2027-12-01 09:00:00,零钱提现,测试户名,提现,支出,188,工行({}),提现已到账,privacy-3,建行({})"),
+    ]:
+        for i in (0,2):
+            plan = updated_csv(header, template.format(*protected[i:]))
+            item, = plan["items"]
+            assert all(digits not in json.dumps(plan) for digits in protected), template
+            assert item["counterparty"] == "测试户名"
+            if i:
+                assert item["changes"], template
+            apply(plan)
+
+    protected = ("６２２２０３００１２３４５６７８", "62XXXXXX3377")
+    for value in protected:
+        plan = updated_csv(
+            "入账日期,交易卡号,收支,入账币种,入账金额,账户余额,对方账号与户名,摘要,交易流水号",
+            f"2027-12-01 09:00:00,6222020012345678,借,人民币,191,800,{value}／测试户名,消费,privacy-4")
+        payload = json.dumps(plan, ensure_ascii=False)
+        assert all(number not in payload for number in protected)
+        assert plan["items"][0]["counterparty"] == "测试户名"
+        apply(plan)
+
+    for name in ("X1/东店", "X1"):
+        plan = updated_csv(
+            "入账日期,交易卡号,收支,入账币种,入账金额,账户余额,对方户名,摘要,交易流水号",
+            f"2027-12-01 09:00:00,6222020012345678,借,人民币,192,800,{name},消费,privacy-5")
+        assert plan["items"][0]["counterparty"] == name
+        apply(plan)
+
+    # 预览时关闭导入自动配对，确认前重新打开，仍不撤回既有转账建议。
+    apply(cash_out("关闭配对",189,"工行(0026)"))
+    bank_import("disabled",["1,转账,人民币,钞,2027-12-07,189,1611,网银,本人"],card)
+    assert suggested("关闭配对") == "1"
+    for enabled in (False, True):
+        sql(f"UPDATE workspace_memberships SET import_auto_pairing={enabled},import_pairing_revision=import_pairing_revision+1 WHERE workspace_id='{workspace}'")
+        if not enabled:
+            off = cash_out("关闭配对",189,"工行(7777)")
+            assert not off["items"][0]["relations"]
+    apply(off)
+    assert suggested("关闭配对") == "1", "关闭自动配对时应保留已有建议"
+    print("转账更正、提现尾号、原确认保留和终端脱敏通过")

@@ -63,10 +63,9 @@ async function prepareWorkspace(page: Page) {
   return { workspace, headers: { ...headers, "X-FT-Workspace-ID": workspace } };
 }
 
-async function prepareRelationReview(page: Page) {
+async function prepareRelationReview(page: Page, accountName = "日常信用卡") {
   await page.setViewportSize({ width: 1440, height: 1180 });
   const { workspace, headers } = await prepareWorkspace(page);
-  const accountName = "日常信用卡";
   const account = await page.request.post("/api/v1/accounts", {
     headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
     data: { name: accountName, type: "cash", currencies: ["CNY"] },
@@ -93,7 +92,7 @@ async function prepareRelationReview(page: Page) {
   ].join("\n");
   const tagged = (id: string) => page.locator(`[id="${id}"]:visible`).last();
   const click = (id: string) => clickStableComposeTarget(page, tagged(id));
-  async function upload(files: Record<string, string>) {
+  async function upload(files: Record<string, string>, targetAccount = accountName) {
     await page.goto(`/w/${workspace}/cash-import`);
     const chooser = page.waitForEvent("filechooser");
     await click("cash.import.add-files");
@@ -105,11 +104,11 @@ async function prepareRelationReview(page: Page) {
     await expect(groups.first()).toBeVisible();
     for (const group of await groups.all()) {
       const picker = group.locator('[id^="cash.import.account-"]:visible').last();
-      if ((await picker.textContent())?.includes(accountName)) continue;
+      if ((await picker.textContent())?.includes(targetAccount)) continue;
       await clickStableComposeTarget(page, picker);
-      const option = tagged("choice-overlay-menu").getByRole("button", { name: accountName, exact: true }).last();
+      const option = tagged("choice-overlay-menu").getByRole("button", { name: targetAccount, exact: true }).last();
       await clickStableComposeTarget(page, option);
-      await expect(picker).toContainText(accountName);
+      await expect(picker).toContainText(targetAccount);
     }
     const summary = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/summary"));
     const pending = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/items"));
@@ -122,8 +121,100 @@ async function prepareRelationReview(page: Page) {
     expect((await saved).ok()).toBe(true);
     await expect(tagged("cash.import.result")).toBeVisible();
   }
-  return { platform, bank, upload, confirm, click, tagged, errors };
+  return { platform, bank, upload, confirm, click, tagged, errors, headers };
 }
+
+test("导入核对提现到账尾号的更正与稍后处理", async ({ page }, info) => {
+  const { upload, confirm, click, tagged, errors, headers } = await prepareRelationReview(page, "微信零钱");
+  const account = await page.request.post("/api/v1/accounts", {
+    headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
+    data: { name: "到账储蓄卡", type: "cash", currencies: ["CNY"] },
+  });
+  expect(account.ok()).toBe(true);
+  const registered = await page.request.post("/api/v1/relations/aliases", {
+    headers, data: { account_id: Number((await account.json()).account_id), alias_type: "card_tail", alias_value: "0123" },
+  });
+  expect(registered.ok()).toBe(true);
+  const withdrawal = (method: string) => ({
+    "微信零钱提现.csv": [
+      "微信支付账单明细",
+      "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号",
+      "2026-08-12 09:30:00,零钱提现,本人,提现到银行卡,支出,200," + method + ",提现已到账,SYNTHETIC-CASH-OUT",
+    ].join("\n"),
+  });
+  await upload(withdrawal("工商银行储蓄卡(0123)"));
+  await confirm();
+  await click("cash.import.return");
+  await expect(tagged("cash.import.close")).toHaveCount(0);
+  const deposit = [
+    "卡号：1234567812340123",
+    "序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名",
+    "1,转账,人民币,钞,2026-08-18,200,888,网银,提现到账",
+  ].join("\n");
+  await upload({ "提现到账.csv": deposit }, "到账储蓄卡");
+  await confirm();
+  await click("cash.import.return");
+  await expect(tagged("cash.import.close")).toHaveCount(0);
+  const updated = await upload(withdrawal("工商银行储蓄卡(4290)"));
+  expect(updated.summary).toMatchObject({ updated_count: 1, posted_count: 0 });
+  const row = page.locator('[id^="ledger.record-import-"]:visible').first();
+  await clickStableComposeTarget(page, row);
+  const changes = tagged("cash.import.changes");
+  await expect(changes).toContainText("对方账户");
+  await expect(changes).not.toContainText("支付方式");
+  await expect(changes).toContainText("0123");
+  await expect(changes).toContainText("4290");
+  await expect(tagged("cash.import.update-choice")).toContainText("稍后处理");
+  await waitForCanvasToSettle(page);
+  await page.screenshot({ path: info.outputPath("account-change.png") });
+  const plan = page.waitForResponse(r => r.url().endsWith("/cash-import/plans"));
+  await click("cash.import.update-choice");
+  expect((await plan).ok()).toBe(true);
+  await expect(row).toContainText("稍后处理");
+  await clickStableComposeTarget(page, row);
+  await expect(tagged("cash.import.update-choice")).toContainText("随导入更新");
+  await waitForCanvasToSettle(page);
+  await page.screenshot({ path: info.outputPath("account-later.png") });
+  await click("ledger.record-panel.close");
+  const receipt = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/confirm"));
+  await confirm();
+  expect(await (await receipt).json()).toMatchObject({ posted_count: 0, updated_count: 0, deferred_count: 1 });
+  const pending = page.waitForResponse(r => r.url().endsWith("/cash-ledger/page") &&
+    !!r.request().postDataJSON().filters.import_receipt_id);
+  await click("cash.import.review-pending");
+  expect((await pending).ok()).toBe(true);
+  const saved = page.getByRole("button", { name: /微信零钱.*-200 CNY/ });
+  await expect(saved).toHaveCount(1);
+  await clickStableComposeTarget(page, saved);
+  const process = page.locator('[id^="cash.current.process-"]:visible').first();
+  await clickStableComposeTarget(page, process);
+  const statement = tagged("cash.statement.changes");
+  await expect(statement).toContainText("撤下");
+  await expect(statement).toContainText("提现到账");
+  await expect(statement).toContainText("到账储蓄卡");
+  async function buttonOrder() {
+    const update = await tagged("cash.statement.update").boundingBox();
+    const keep = await tagged("cash.statement.keep").boundingBox();
+    expect(update).not.toBeNull();
+    expect(keep).not.toBeNull();
+    return update!.x - keep!.x;
+  }
+  expect(await buttonOrder()).toBeLessThan(0);
+  await expect(statement).toContainText("4290");
+  await waitForCanvasToSettle(page);
+  await page.screenshot({ path: info.outputPath("account-adopt.png") });
+  await page.setViewportSize({ width: 412, height: 860 });
+  await expect(tagged("cash.statement.update")).toBeVisible();
+  await waitForCanvasToSettle(page);
+  await expect(statement).toContainText("到账储蓄卡");
+  expect(await buttonOrder()).toBeGreaterThan(0);
+  await page.screenshot({ path: info.outputPath("account-compact.png") });
+  const commit = page.waitForResponse(r => r.url().endsWith("/commit"));
+  await click("cash.statement.update");
+  expect(await (await commit).json()).toMatchObject({ committed: true, needs_attention_count: 0, summary: { relations_removed: 1 } });
+  await expect(tagged("cash.statement.update")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
 
 test("导入核对保留已合并的原文和独立待确认的关联", async ({ page }, info) => {
   const { platform, bank, upload, confirm, click, tagged, errors } = await prepareRelationReview(page);

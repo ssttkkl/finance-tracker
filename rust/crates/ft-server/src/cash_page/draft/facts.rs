@@ -102,6 +102,7 @@ pub(super) struct Prepared {
     pub diffs: Vec<Value>,
     pub write_common: bool,
     pub source_update: Option<SourceUpdate>,
+    pub transfer: Option<suggestion::TransferReview>,
     pub pair: Option<pair::Pair>,
     common_changed: bool,
     pub members: Option<Value>,
@@ -153,6 +154,9 @@ impl Prepared {
                 "resolved_issues"
             };
             counts.insert(key, command.issue_resolutions.len());
+        }
+        if self.transfer.as_ref().is_some_and(|t| t.remove) {
+            counts.insert("relations_removed", 1);
         }
         json!(counts)
     }
@@ -391,8 +395,13 @@ async fn load(tx: &mut WorkspaceTx, w: &str, change: &Change) -> FtResult<Prepar
             transaction_patch.remove(field);
         }
     }
+    let protected_account = source::ACCOUNT
+        .iter()
+        .any(|k| standalone_flags.contains(*k));
     for (field, value) in &automatic {
-        if !standalone_flags.contains(field) {
+        if !standalone_flags.contains(field)
+            && !(protected_account && source::ACCOUNT.contains(&field.as_str()))
+        {
             standalone.insert(field.clone(), to_raw_value(value).map_err(|_| invalid())?);
         }
     }
@@ -706,7 +715,19 @@ async fn load(tx: &mut WorkspaceTx, w: &str, change: &Change) -> FtResult<Prepar
             "fields":fields,"editable_fields":[],"allowed_actions":[]}]),
         );
     }
+    let transfer = if posted_issue
+        && !multi
+        && change.adopting()
+        && write_common
+        && source::ACCOUNT.iter().all(|k| incoming.contains_key(*k))
+        && relations.iter().any(|r| r.2)
+    {
+        suggestion::review_transfer(tx, w, tid, &entry, source_update.as_ref()).await?
+    } else {
+        None
+    };
     let signature = canonical_digest(&json!([
+        transfer,
         original,
         before,
         issues,
@@ -749,12 +770,17 @@ async fn load(tx: &mut WorkspaceTx, w: &str, change: &Change) -> FtResult<Prepar
         .filter(|i| !cleared.contains(&i.0))
         .map(|i| i.7.to_string())
         .collect();
-    attention.extend(relations.iter().filter(|r| r.2).map(|r| r.3.to_string()));
+    let pending = relations.iter().filter(|r| {
+        r.2 && !transfer
+            .as_ref()
+            .is_some_and(|t| t.remove && t.relation == r.0)
+    });
+    attention.extend(pending.clone().map(|r| r.3.to_string()));
     let mut reasons:Vec<Value>=issues.iter().filter(|(id,..)|!cleared.contains(id)).map(|(_,_,code,field,..)|{
         let (message,next)=ft_contracts::cash_ledger::cash_issue_reason(code);
         json!({"code":code,"message":message,"field_path":field,"blocking_scope":"row","next_action":next})
     }).collect();
-    if relations.iter().any(|r| r.2) && !reasons.iter().any(|r| r["code"] == "relation_pending") {
+    if pending.count() > 0 && !reasons.iter().any(|r| r["code"] == "relation_pending") {
         let code = "relation_pending";
         let (message, next) = ft_contracts::cash_ledger::cash_issue_reason(code);
         reasons.push(json!({"code":code,"message":message,"field_path":null,"blocking_scope":"row","next_action":next}));
@@ -769,6 +795,7 @@ async fn load(tx: &mut WorkspaceTx, w: &str, change: &Change) -> FtResult<Prepar
         diffs,
         write_common,
         source_update,
+        transfer,
         members,
         pair,
         common_changed: !effective.is_empty(),

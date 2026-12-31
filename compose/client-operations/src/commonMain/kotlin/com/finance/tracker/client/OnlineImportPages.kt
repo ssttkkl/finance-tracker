@@ -220,7 +220,7 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
         detail.changes.distinctBy { it.field to it.sourceField }.size != detail.changes.size ||
         detail.changes.any { change ->
             change.before == change.after || when (change.field) {
-                "note", "counterparty" -> change.sourceField != null
+                "note", "counterparty", "counterparty_account" -> change.sourceField != null
                 "source_payload" -> change.sourceField.isNullOrBlank()
                 else -> true
             }
