@@ -10,8 +10,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.semantics.clearAndSetSemantics
 
-internal class WebOverlayEntry(val key: Any, val content: @Composable () -> Unit)
+internal class WebOverlayEntry(val key: Any, val modal: Boolean, val content: @Composable () -> Unit)
 
 internal class WebOverlayController {
     val entries = mutableStateListOf<WebOverlayEntry>()
@@ -23,12 +25,12 @@ internal val LocalWebOverlayController = compositionLocalOf<WebOverlayController
 
 /** 把 Web 弹层放到应用根节点，避免导入/管理页面的约束裁剪。 */
 @Composable
-internal fun WebRootOverlay(content: @Composable () -> Unit) {
+internal fun WebRootOverlay(modal: Boolean = false, content: @Composable () -> Unit) {
     val controller = LocalWebOverlayController.current ?: return
     val key = remember { Any() }
     val latest = rememberUpdatedState(content)
-    DisposableEffect(controller, key) {
-        val entry = WebOverlayEntry(key) { latest.value() }
+    DisposableEffect(controller, key, modal) {
+        val entry = WebOverlayEntry(key, modal) { latest.value() }
         controller.add(entry)
         onDispose { controller.remove(entry) }
     }
@@ -38,7 +40,10 @@ internal fun WebRootOverlay(content: @Composable () -> Unit) {
 internal fun WebOverlayHost(controller: WebOverlayController, content: @Composable () -> Unit) {
     androidx.compose.runtime.CompositionLocalProvider(LocalWebOverlayController provides controller) {
         Box(Modifier.fillMaxSize()) {
-            content()
+            val background = if (controller.entries.any { it.modal }) {
+                Modifier.clearAndSetSemantics { }.focusProperties { canFocus = false }
+            } else Modifier
+            Box(background, propagateMinConstraints = true) { content() }
             for (entry in controller.entries) {
                 key(entry.key) { entry.content() }
             }

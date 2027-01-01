@@ -115,9 +115,7 @@ test("金额筛选拒绝超限输入，重置只改草稿", async ({ page, reque
   });
   await page.goto(`/w/${workspace}/`);
   await expect.poll(() => queries.length).toBeGreaterThan(0);
-  const trigger = await stableComposeBounds(page, byId(page, "ledger.more-filters"));
-  // 弹窗销毁后，画布的筛选按钮位置不变，Web 语义节点可能尚未恢复。
-  const openFilters = () => page.mouse.click(trigger.x + trigger.width / 2, trigger.y + trigger.height / 2);
+  const openFilters = () => clickStableComposeTarget(page, byId(page, "ledger.more-filters"));
   await openFilters();
   const before = queries.length;
   const field = '[id="ledger.filter.amount-minimum"]';
@@ -135,13 +133,13 @@ test("金额筛选拒绝超限输入，重置只改草稿", async ({ page, reque
   expect((await applied).status()).toBe(200);
   expect(queries.at(-1)).toMatchObject({ amount_min: "9".repeat(20) });
   const count = queries.length;
-  await page.waitForTimeout(350); // 等待对话框退出动画释放画布点击。
+  await expect(byId(page, "ledger.filter.details")).toHaveCount(0);
   await openFilters();
   await expect(byId(page, "ledger.filter.amount-minimum")).toContainText("9".repeat(20));
   await click(page, "ledger.filter.reset");
   await expect(byId(page, "ledger.filter.amount-minimum")).toHaveText("");
   await click(page, "ledger.filter.close");
-  await page.waitForTimeout(350); // 等待对话框退出动画释放画布点击。
+  await expect(byId(page, "ledger.filter.details")).toHaveCount(0);
   await openFilters();
   expect(queries).toHaveLength(count);
   await expect(byId(page, "ledger.filter.amount-minimum")).toContainText("9".repeat(20));
@@ -1395,3 +1393,60 @@ test("手机长按切换顶栏，取消后保留位置并可打开二级详情",
   await click(page, "ledger.record-panel.close");
   await expect(byId(page, "ledger.add")).toBeVisible();
 });
+
+for (const width of [390, 1280]) {
+  test(`筛选覆盖页面且关闭后能反复打开 ${width}`, async ({ page }) => {
+    const height = 844;
+    await page.setViewportSize({ width, height });
+    await installComposeApiFixtures(page);
+    await page.goto("/w/workspace-1/");
+    const trigger = byId(page, "ledger.more-filters");
+    const sheet = byId(page, "ledger.filter.details");
+    const apply = byId(page, "ledger.filter.apply");
+    await clickStableComposeTarget(page, trigger);
+    await expect(apply).toBeVisible();
+    const bounds = await stableComposeBounds(page, sheet);
+    await expect(trigger).toHaveCount(0);
+    if (width < 600) {
+      expect(bounds.x).toBeCloseTo(0, 0);
+      expect(bounds.width).toBeCloseTo(width, 0);
+      expect(Math.abs(bounds.y + bounds.height - height)).toBeLessThanOrEqual(1);
+    } else {
+      expect(bounds.width).toBeLessThanOrEqual(560);
+      expect(bounds.x + bounds.width / 2).toBeCloseTo(width / 2, 0);
+    }
+    if (width < 600) {
+      const handleY = bounds.y - 24;
+      await page.mouse.move(width / 2, handleY);
+      await page.mouse.down();
+      await page.mouse.move(width / 2, height - 28, { steps: 18 });
+      await page.mouse.up();
+      await expect(trigger).toBeVisible();
+      await clickStableComposeTarget(page, trigger);
+      await stableComposeBounds(page, sheet);
+      await page.mouse.click(width / 2, handleY);
+      await expect(trigger).toBeVisible();
+      await clickStableComposeTarget(page, trigger);
+      await stableComposeBounds(page, sheet);
+    }
+    await page.mouse.click(24, 28);
+    await expect(sheet).toHaveCount(0);
+    await expect(byId(page, "ledger.screen")).toBeVisible();
+    await clickStableComposeTarget(page, trigger);
+    await clickStableComposeTarget(page, apply);
+    await expect(sheet).toHaveCount(0);
+    await clickStableComposeTarget(page, trigger);
+    await expect(apply).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await expect(trigger).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(apply).toBeInViewport();
+    await clickStableComposeTarget(page, byId(page, "ledger.filter.currency"));
+    const menu = byId(page, "choice-overlay-menu");
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(apply).toBeVisible();
+  });
+}

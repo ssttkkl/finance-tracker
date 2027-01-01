@@ -9,8 +9,10 @@ import com.finance.tracker.resources.ic_keyboard_arrow_down
 import com.finance.tracker.resources.ic_label
 import com.finance.tracker.resources.ic_search
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -29,48 +32,47 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.background
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.BasicAlertDialog
+import androidx.compose.material3.BottomSheet
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ProvideTextStyle
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -78,34 +80,39 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
-import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.dialog
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -113,14 +120,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.compose.material3.OutlinedTextField
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
@@ -130,7 +134,7 @@ import org.jetbrains.compose.resources.painterResource
 
 @Composable
 internal fun CashLedgerTaskOverlay(content: @Composable () -> Unit) {
-    if (isWebPlatform) WebRootOverlay(content) else content()
+    if (isWebPlatform) WebRootOverlay(content = content) else content()
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -948,13 +952,18 @@ private fun CashSummaryLine(currency: String, income: String, expense: String, s
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val label = MaterialTheme.typography.labelMedium
     val amountStyle = if (short) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
-    val amount = if (header) label else amountStyle.withTabularNumbers()
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.Token2), verticalAlignment = Alignment.CenterVertically) {
         Text(currency, Modifier.weight(0.72f), textAlign = TextAlign.End, style = label, color = muted)
-        Text(income, Modifier.weight(1f), textAlign = TextAlign.End, style = amount, fontWeight = FontWeight.Medium,
-            color = if (header) muted else MaterialTheme.colorScheme.primary)
-        Text(expense, Modifier.weight(1f), textAlign = TextAlign.End, style = amount, fontWeight = FontWeight.Medium,
-            color = if (header) muted else MaterialTheme.colorScheme.error)
+        val amountColumn = Modifier.weight(1f)
+        if (header) {
+            Text(income, amountColumn, textAlign = TextAlign.End, style = label, color = muted)
+            Text(expense, amountColumn, textAlign = TextAlign.End, style = label, color = muted)
+        } else {
+            ProvideTextStyle(amountStyle.copy(fontWeight = FontWeight.Medium)) {
+                FinanceAmount(income, amountColumn, negative = false, textAlign = TextAlign.End)
+                FinanceAmount(expense, amountColumn, negative = true, textAlign = TextAlign.End)
+            }
+        }
     }
 }
 
@@ -981,21 +990,25 @@ private fun CashQuickFilter(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Surface(
+    FilterChip(
         selected = selected,
         onClick = onClick,
         modifier = modifier.testTag(tag),
-        shape = MaterialTheme.shapes.small,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-    ) {
-        Text(
-            label, Modifier.padding(horizontal = if (compactLabel) Space.Token1 else 6.dp, vertical = Space.Token2),
-            style = if (compactLabel) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            textAlign = TextAlign.Center,
-        )
-    }
+        label = {
+            Text(
+                label,
+                style = if (compactLabel) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            )
+        },
+        horizontalArrangement = Arrangement.Center,
+        contentPadding = PaddingValues(horizontal = if (compactLabel) Space.Token1 else 6.dp),
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        ),
+        border = null,
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -1015,16 +1028,27 @@ private fun CashFilterPanel(
     val compact = sizeClass == WindowSizeClass.COMPACT
     var detailedVisible by remember { mutableStateOf(false) }
     val detailedFiltersLabel = localizedText("copy_dcce9a144a")
-    val filterSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val triggerFocus = remember { FocusRequester() }
     val selectedType = when {
         value.economicType.isNullOrEmpty() && !value.businessLabel.isNullOrEmpty() -> "internal_transfer"
         else -> value.economicType.orEmpty()
     }
     val orderedTypes = cashQuickEconomicTypes(typeOptions)
     var draft by remember { mutableStateOf(value) }
-    val closeDetailedFilters: () -> Unit = { detailedVisible = false }
+    var restoreTriggerFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(restoreTriggerFocus, detailedVisible) {
+        if (restoreTriggerFocus && !detailedVisible) {
+            androidx.compose.runtime.withFrameNanos { }
+            triggerFocus.requestFocus()
+            restoreTriggerFocus = false
+        }
+    }
+    val closeDetailedFilters: () -> Unit = {
+        detailedVisible = false
+        restoreTriggerFocus = isWebPlatform
+    }
     val openDetailedFilters: () -> Unit = { draft = value; detailedVisible = true }
-    val applyDetailedFilters: () -> Unit = { onChange(draft); detailedVisible = false }
+    val applyDetailedFilters: () -> Unit = { onChange(draft); closeDetailedFilters() }
 
     val search: @Composable (Modifier, Dp) -> Unit = { modifier, availableWidth ->
         val label = localizedText("ledger_search_counterparty")
@@ -1081,7 +1105,7 @@ private fun CashFilterPanel(
             }
             TextButton(
                 onClick = openDetailedFilters,
-                modifier = Modifier.testTag(SemanticIds.ledgerMoreFilters),
+                modifier = Modifier.focusRequester(triggerFocus).testTag(SemanticIds.ledgerMoreFilters),
                 contentPadding = PaddingValues(horizontal = Space.Token1),
             ) {
                 Text(detailedFiltersLabel)
@@ -1115,9 +1139,8 @@ private fun CashFilterPanel(
         }
     }
 
-    if (detailedVisible && compact) {
-        PlatformModalEscapeHandler(enabled = isWebPlatform, onEscape = closeDetailedFilters)
-        val filters: @Composable (Modifier) -> Unit = { modifier ->
+    if (detailedVisible) {
+        CashFilterDialog(compact, detailedFiltersLabel, closeDetailedFilters) {
             CashDetailedFilters(
                 value = draft,
                 sizeClass = sizeClass,
@@ -1130,80 +1153,88 @@ private fun CashFilterPanel(
                 onClose = closeDetailedFilters,
                 onApply = applyDetailedFilters,
                 onInvalidAmount = onInvalidAmount,
-                modifier = modifier,
+                modifier = if (compact) Modifier.heightIn(max = 700.dp) else Modifier,
             )
         }
-        if (isWebPlatform) {
-            Box(
-                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f))
-                    .clickable(interactionSource = null, indication = null, onClick = closeDetailedFilters),
-                contentAlignment = Alignment.BottomCenter,
-            ) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 700.dp)
-                        .clickable(interactionSource = null, indication = null) {},
-                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        BottomSheetDefaults.DragHandle()
-                        filters(Modifier.fillMaxWidth().heightIn(max = 700.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CashFilterDialog(
+    compact: Boolean,
+    title: String,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    PlatformModalEscapeHandler(enabled = isWebPlatform, onEscape = onDismiss)
+    val sheet = if (compact) rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    ) else null
+    val panel: @Composable () -> Unit = {
+        Surface(
+            modifier = Modifier.widthIn(min = 280.dp, max = 560.dp).fillMaxWidth().semantics { paneTitle = title },
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = AlertDialogDefaults.TonalElevation,
+            content = content,
+        )
+    }
+    val dialogInsets = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(Space.Token6)
+    if (isWebPlatform) {
+        // 独立 Dialog 关闭后 Compose Web 不会恢复主页面的语义树。保留原画布，使用 M3 内嵌底部弹层。
+        WebRootOverlay(modal = true) {
+            CompositionLocalProvider(LocalWebFormMenus provides true) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.matchParentSize().background(BottomSheetDefaults.ScrimColor)
+                            .focusProperties { canFocus = false }.clearAndSetSemantics { }
+                            .clickable(interactionSource = null, indication = null, onClick = onDismiss),
+                    )
+                    val focus = remember { FocusRequester() }
+                    val modal = Modifier.semantics { dialog() }.focusRequester(focus).focusGroup()
+                    LaunchedEffect(sheet) {
+                        sheet?.show()
+                        focus.requestFocus()
+                    }
+                    if (sheet != null) {
+                        BottomSheet(
+                            modifier = Modifier.align(Alignment.TopCenter).then(modal),
+                            state = sheet,
+                            onDismissRequest = onDismiss,
+                            // Web 默认手柄的 Tooltip 会打开独立窗口，拖动关闭后无法恢复账本语义。
+                            dragHandle = null,
+                            backHandlerEnabled = false,
+                            tonalElevation = 0.dp,
+                        ) {
+                            BottomSheetDefaults.DragHandle(
+                                Modifier.align(Alignment.CenterHorizontally)
+                                    .size(48.dp)
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = localizedText("copy_6c14bd7f6f"),
+                                        onClick = onDismiss,
+                                    )
+                                    .wrapContentSize(),
+                            )
+                            content()
+                        }
+                    } else {
+                        Box(dialogInsets.then(modal)) { panel() }
                     }
                 }
             }
-        } else {
-            ModalBottomSheet(
-                onDismissRequest = closeDetailedFilters,
-                sheetState = filterSheetState,
-                dragHandle = { BottomSheetDefaults.DragHandle() },
-                properties = ModalBottomSheetProperties(
-                    shouldDismissOnBackPress = !isWebPlatform,
-                    shouldDismissOnClickOutside = true,
-                ),
-            ) {
-                filters(Modifier.fillMaxWidth().heightIn(max = 700.dp))
-            }
         }
-    } else if (detailedVisible) {
-        PlatformModalEscapeHandler(enabled = isWebPlatform, onEscape = closeDetailedFilters)
-        Dialog(
-            onDismissRequest = closeDetailedFilters,
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                dismissOnBackPress = !isWebPlatform,
-                dismissOnClickOutside = true,
-            ),
-        ) {
-            BoxWithConstraints(
-                Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 24.dp, vertical = 24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    modifier = Modifier.widthIn(min = 280.dp, max = 560.dp)
-                        .fillMaxWidth()
-                        .heightIn(max = maxHeight)
-                        .semantics { paneTitle = detailedFiltersLabel },
-                    shape = MaterialTheme.shapes.extraLarge,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = AlertDialogDefaults.TonalElevation,
-                ) {
-                    CashDetailedFilters(
-                        value = draft,
-                        sizeClass = sizeClass,
-                        onChange = { draft = it },
-                        accounts = accounts,
-                        categories = categories,
-                        currencies = currencies,
-                        typeOptions = typeOptions,
-                        onReset = { draft = CashFilters() },
-                        onClose = closeDetailedFilters,
-                onApply = applyDetailedFilters,
-                        onInvalidAmount = onInvalidAmount,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
+    } else if (sheet != null) {
+        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) { content() }
+    } else {
+        BasicAlertDialog(
+            onDismissRequest = onDismiss,
+            modifier = dialogInsets,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            content = panel,
+        )
     }
 }
 
@@ -1339,40 +1370,62 @@ private fun CashDetailedFilters(
             singleLine = true,
         )
     }
-    Column(
+    ModalScaffold(
         modifier = modifier.fillMaxWidth()
             .then(if (compact) Modifier.fillMaxHeight() else Modifier.wrapContentHeight())
             .testTag(SemanticIds.ledgerFilterDetails),
-    ) {
-        if (compact) {
+        contentFill = false,
+        header = {
+            if (compact) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)
+                        .testTag("ledger.filter.header"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        localizedText("copy_dcce9a144a"),
+                        modifier = Modifier.testTag("ledger.filter.title"),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+            } else {
+                ModalHeader(
+                    variant = ModalHeaderVariant.BasicDialog,
+                    onClose = onClose,
+                    headerTestTag = "ledger.filter.header",
+                    closeTestTag = "ledger.filter.close",
+                ) {
+                    Text(
+                        localizedText("copy_dcce9a144a"),
+                        modifier = Modifier.testTag("ledger.filter.title"),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+            }
+        },
+        footer = {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)
-                    .testTag("ledger.filter.header"),
+                modifier = Modifier.fillMaxWidth().padding(
+                    start = if (compact) 20.dp else 24.dp,
+                    top = if (compact) 8.dp else 0.dp,
+                    end = if (compact) 20.dp else 24.dp,
+                    bottom = if (compact) 8.dp else 24.dp,
+                ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    localizedText("copy_dcce9a144a"),
-                    modifier = Modifier.testTag("ledger.filter.title"),
-                    style = MaterialTheme.typography.titleLarge,
-                )
+                if (!compact) Spacer(Modifier.weight(1f))
+                TextButton(onClick = onReset, modifier = Modifier.testTag("ledger.filter.reset")) {
+                    Text(localizedText("copy_7b15e5e8e7"))
+                }
+                Spacer(if (compact) Modifier.weight(1f) else Modifier.width(Space.Token2))
+                Button(onClick = onApply,
+                    enabled = listOfNotNull(value.amountMin, value.amountMax).all(::isFilterAmount),
+                    modifier = Modifier.testTag("ledger.filter.apply")) { Text(localizedText("ledger_category_apply")) }
             }
-        } else {
-            ModalHeader(
-                variant = ModalHeaderVariant.BasicDialog,
-                onClose = onClose,
-                headerTestTag = "ledger.filter.header",
-                closeTestTag = "ledger.filter.close",
-            ) {
-                Text(
-                    localizedText("copy_dcce9a144a"),
-                    modifier = Modifier.testTag("ledger.filter.title"),
-                    style = MaterialTheme.typography.titleLarge,
-                )
-            }
-        }
-        HorizontalDivider()
+        },
+    ) {
         Column(
-            modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
+            modifier = Modifier.fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(
                     start = if (compact) 20.dp else 24.dp,
@@ -1452,24 +1505,6 @@ private fun CashDetailedFilters(
                     compositionFilter(Modifier.fillMaxWidth())
                 }
             }
-        }
-        HorizontalDivider()
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(
-                start = if (compact) 20.dp else 24.dp,
-                top = if (compact) 8.dp else 0.dp,
-                end = if (compact) 20.dp else 24.dp,
-                bottom = if (compact) 8.dp else 24.dp,
-            ),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (compact) TextButton(onClick = onReset, modifier = Modifier.testTag("ledger.filter.reset")) { Text(localizedText("copy_7b15e5e8e7")) }
-            Spacer(Modifier.weight(1f))
-            if (!compact) TextButton(onClick = onReset, modifier = Modifier.testTag("ledger.filter.reset")) { Text(localizedText("copy_7b15e5e8e7")) }
-            if (!compact) Spacer(Modifier.width(8.dp))
-            Button(onClick = onApply,
-                enabled = listOfNotNull(value.amountMin, value.amountMax).all(::isFilterAmount),
-                modifier = Modifier.testTag("ledger.filter.apply")) { Text(localizedText("ledger_category_apply")) }
         }
     }
 }
