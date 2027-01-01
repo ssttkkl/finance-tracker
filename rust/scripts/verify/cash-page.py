@@ -5804,6 +5804,28 @@ COMMIT;
         assert res.status == status, (res.status, payload)
         return json.loads(payload)
 
+    def check_empty_account_currencies():
+        body = dict(name="待识别币种", type="cash", currencies=[])
+        account_call(dict(body, currencies=None), key="null-currency", status=400)
+        account_call(dict(name=body["name"], type="cash"), key="missing-currency", status=400)
+        created = account_call(body, key="empty-currency-create")
+        ref = created["account_id"]
+        assert created["currencies"] == [] and created["account_revision"] == 1
+        assert account_call(body, key="empty-currency-create") == created
+        assert account_call(account_id=ref)["currencies"] == []
+        payment = dict(account_name=body["name"], amount="-8", currency="HKD",
+                       occurred_at="2026-11-19T12:00:00Z", record_type="consumption")
+        blocked = manual(payment, key="empty-not-supported", selected=ref)
+        assert blocked["status"] == "failed" and not blocked["commit_outcome"]["has_business_writes"]
+        result = currencies([dict(account_id=ref, expected_revision=1,
+                                  currencies=["HKD"], idempotency_key="empty-add-hkd")])
+        assert result["results"][0]["account"]["currencies"] == ["HKD"]
+        assert manual(payment, key="now-supported", selected=ref)["status"] == "success"
+        assert account_call(body, key="empty-currency-create") == created
+        assert account_call(account_id=ref)["currencies"] == ["HKD"]
+
+    check_empty_account_currencies()
+
     savings_id = account_call(dict(loan, name="另一个账户"), key="multi")["account_id"]
     stale_id = account_call(dict(loan, name="过期账户"), key="stale-account")["account_id"]
     version = page(start_index=0)["projection_version"]

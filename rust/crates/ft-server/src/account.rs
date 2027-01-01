@@ -184,10 +184,7 @@ pub async fn create(
     input: CreateCashAccount,
 ) -> FtResult<Value> {
     let digest = canonical_digest(&json!(input));
-    if !matches!(input.r#type.as_str(), "cash" | "loan" | "lend")
-        || input.currencies.is_empty()
-        || input.currencies.len() > 100
-    {
+    if !matches!(input.r#type.as_str(), "cash" | "loan" | "lend") || input.currencies.len() > 100 {
         return Err(invalid());
     }
     let w = &access.workspace;
