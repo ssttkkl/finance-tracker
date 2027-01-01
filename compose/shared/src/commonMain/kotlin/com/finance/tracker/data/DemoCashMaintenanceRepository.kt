@@ -198,16 +198,38 @@ class DemoCashMaintenanceRepository(private val finance: DemoFinanceRepository) 
             else -> null
         }
     }
+    private fun ImportPairOption.singlePayment(): Set<String>? {
+        val relation = candidates.singleOrNull()?.relations?.singleOrNull() ?: return null
+        if (relation.kind != "payment_mirror") return null
+        return relation.members.mapNotNull { it.transactionId }.toSet().takeIf { it.size == 2 }
+    }
+
+    private fun suggestionFor(id: String) = finance.auditSuggestions[id]
+        ?: finance.auditSuggestions.values.singleOrNull { it.singlePayment()?.contains(id) == true }
+
+    private fun CashMaintenanceRequest.replaces(group: ImportPairOption): Boolean {
+        val pair = group.singlePayment() ?: return false
+        return relationAdditions.any {
+            it.kind == "payment_mirror" && setOf(transactionId, it.targetTransactionId) == pair
+        }
+    }
+
     private suspend fun previewRelations(input: CashMaintenanceRequest, current: CashCurrentRecord): CashMaintenancePlan {
         if (current.rowRevision != input.expectedRevision) failure("record_changed", 409)
         if (current.recordOrigin != "import" || current.state != "posted" || input.patch.fields.isNotEmpty() || input.memberPatches.isNotEmpty()) failure("choice_invalid", 422)
-        val suggestion = finance.auditSuggestions[input.transactionId]
+        val suggestion = suggestionFor(input.transactionId)
+        if (input.relationAdditions.size > 1 || input.relationChoices.size > 1) failure("choice_invalid", 422)
+        val choice = input.relationChoices.singleOrNull()
+        val addition = input.relationAdditions.singleOrNull()
+        if (choice != null && addition != null && (choice.action != "ignore" || suggestion?.kind != addition.kind)) {
+            failure("choice_invalid", 422)
+        }
+        val replaced = suggestion?.takeIf { choice == null && input.replaces(it) }
         val existing = finance.auditRelations.filter { it.active && it.state == "confirmed" && input.transactionId in it.members }
-        val groups = listOfNotNull(suggestion) + existing.map { relation ->
+        val groups = listOfNotNull(suggestion?.takeUnless { it == replaced }) + existing.map { relation ->
             ImportPairOption(relation.id, relation.kind, "keep", null, emptyList(), relation.members.map { ImportMemberRef(null, it) },
                 listOf("remove"), null, relationIds = listOf(relation.id), relations = listOf(ImportPairRelation(relation.kind, relation.members.map { ImportMemberRef(null, it) })))
         }
-        if (input.relationChoices.map { it.suggestionId }.distinct().size != input.relationChoices.size) failure("choice_invalid", 422)
         val selected = input.relationChoices.map { decision ->
             val group = groups.singleOrNull { it.suggestionId == decision.suggestionId } ?: failure("choice_invalid", 422)
             if (decision.action !in group.allowedActions || decision.commonFields != null) failure("choice_invalid", 422)
@@ -230,12 +252,18 @@ class DemoCashMaintenanceRepository(private val finance: DemoFinanceRepository) 
             associationReason(first, second, relation.kind)?.let { failure(it, 422) }
         }
         val members = (finance.projectionMembers(input.transactionId) + proposedRelations.flatMap { it.members.mapNotNull { ref -> ref.transactionId } }).distinct()
-        val pending = suggestion != null && input.relationChoices.none { it.suggestionId == suggestion.suggestionId }
+        val resolved = input.relationChoices.map { it.suggestionId } + listOfNotNull(replaced?.suggestionId)
+        val pending = finance.auditRelations.any {
+            it.active && it.state == "draft" && it.suggestionId !in resolved && it.members.any(members::contains)
+        }
         val old = input.previousPlanId?.let { plan(it) }
         if (old != null && (old.revision != input.expectedPlanRevision || old.editContextId != input.editContextId)) failure("plan_changed", 409)
         val context = old?.editContextId ?: "demo-relations-${++counter}".padEnd(43, 'x')
         val id = "mp_$context." + (++counter).toString().padEnd(16, 'x')
-        fun value(key: String) = (current.fields.fields[key] as? StructuredText)?.value
+        val representative = if (proposedRelations.singleOrNull()?.kind == "payment_mirror") {
+            record(finance.auditMembers(input.transactionId, members).first())
+        } else current
+        fun value(key: String) = (representative.fields.fields[key] as? StructuredText)?.value
         val proposedRefunds = proposedRelations.filter { it.kind == "refund_offset" && it.members.first().transactionId == input.transactionId }
         val previewAmount = if (proposedRefunds.isNotEmpty()) {
             val remainder = allocationBalance(value("amount")!!, proposedRefunds.map { relation ->
@@ -252,7 +280,7 @@ class DemoCashMaintenanceRepository(private val finance: DemoFinanceRepository) 
         relationDetails[id] = ImportItemDetail(item.itemId, details, emptyList(), emptyList(), groups.map { group ->
             input.relationChoices.firstOrNull { it.suggestionId == group.suggestionId }?.let { group.copy(action = it.action, candidateId = it.candidateId) } ?: group
         }, proposedRelations.mapIndexed { index, relation -> ImportPairEffect("proposed-$index", relation.kind, "confirm", relation.members, null) },
-            ImportEntryFields(current.entry!!.fields, emptyList()))
+            ImportEntryFields(representative.entry!!.fields, emptyList()))
         plans[id] = result; requests[id] = input
         return result
     }
@@ -261,24 +289,31 @@ class DemoCashMaintenanceRepository(private val finance: DemoFinanceRepository) 
         // Revalidate every referenced revision before any process-local mutation.
         relationDetails.getValue(command.planId).members.forEach { if (record(it.transactionId!!).rowRevision != it.rowRevision) failure("record_changed", 409) }
         input.relationAdditions.forEach { associationReason(current, record(it.targetTransactionId), it.kind)?.let { failure(it, 422) } }
-        input.relationChoices.forEach { decision ->
-            if (decision.action == "remove") {
-                finance.auditRelations.filter { it.id == decision.suggestionId && it.active }.forEach { it.active = false; it.revision++ }
-            } else {
-                val suggestion = finance.auditSuggestions.getValue(input.transactionId)
-                finance.auditRelations.filter { it.suggestionId == decision.suggestionId }.forEach { it.active = false; it.revision++ }
-                if (decision.action == "accept") suggestion.candidates.single { it.candidateId == decision.candidateId }.relations.forEachIndexed { index, relation ->
-                    finance.auditRelations += DemoAuditRelation("accepted-${++counter}-$index", relation.kind, relation.members.map { it.transactionId!! }, null, "confirmed")
-                }
-                finance.auditSuggestions.remove(input.transactionId)
-            }
+        val suggestion = suggestionFor(input.transactionId)
+        val decision = input.relationChoices.singleOrNull()
+        val resolvesSuggestion = decision != null && decision.action != "remove"
+        if (resolvesSuggestion && suggestion?.suggestionId != decision?.suggestionId) failure("record_changed", 409)
+        val accepted = if (decision?.action == "accept") {
+            suggestion?.candidates?.singleOrNull { it.candidateId == decision.candidateId } ?: failure("record_changed", 409)
+        } else null
+        if (suggestion != null && (resolvesSuggestion || input.replaces(suggestion))) {
+            finance.auditRelations.filter { it.active && it.state == "draft" && it.suggestionId == suggestion.suggestionId }
+                .forEach { it.active = false; it.revision++ }
+            finance.auditSuggestions.values.remove(suggestion)
+        }
+        if (decision?.action == "remove") {
+            finance.auditRelations.filter { it.id == decision.suggestionId && it.active }.forEach { it.active = false; it.revision++ }
+        }
+        accepted?.relations?.forEachIndexed { index, relation ->
+            finance.auditRelations += DemoAuditRelation("accepted-${++counter}-$index", relation.kind, relation.members.map { it.transactionId!! }, null, "confirmed")
         }
         input.relationAdditions.forEach { addition -> finance.auditRelations += DemoAuditRelation("added-${++counter}", addition.kind,
             listOf(input.transactionId, addition.targetTransactionId), null, "confirmed") }
         relationDetails.getValue(command.planId).members.forEach { revisions[it.transactionId!!] = it.rowRevision!! + 1 }
         finance.auditRelationsChanged()
+        val pending = plan.itemCounts.getValue("pending")
         val receipt = ImportReceipt("demo-receipt-${++counter}", command.planId, "mutation", true, "2026-10-30T00:00:00Z", "completed",
-            mapOf("updated_posted" to 1L), 0, 0, finance.fetchCashPage(CashFilters()).projectionVersion, input.transactionId, null, null, null)
+            mapOf("updated_posted" to 1L), pending, pending, finance.fetchCashPage(CashFilters()).projectionVersion, input.transactionId, null, null, null)
         receipts[command.idempotencyKey] = receipt
         plans.remove(command.planId); requests.remove(command.planId); relationDetails.remove(command.planId)
         return receipt

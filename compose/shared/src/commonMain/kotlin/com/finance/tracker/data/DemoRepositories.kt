@@ -185,8 +185,8 @@ class DemoFinanceRepository : FinanceRepository {
     internal val auditRelations = mutableListOf<DemoAuditRelation>()
     internal val auditSuggestions = mutableMapOf<String, ImportPairOption>()
     internal val auditLabels = mutableMapOf<String, String>()
-    internal fun auditMembers(id: String): List<String> {
-        val connected = mutableSetOf(id)
+    internal fun auditMembers(id: String, proposed: Collection<String> = emptyList()): List<String> {
+        val connected = mutableSetOf(id).apply { addAll(proposed) }
         do {
             val oldSize = connected.size
             auditRelations.filter { it.active && it.state == "confirmed" && it.members.any(connected::contains) }

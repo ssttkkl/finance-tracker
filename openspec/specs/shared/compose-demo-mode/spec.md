@@ -96,3 +96,19 @@ The demo import flow MUST provide a built-in synthetic statement and complete fi
 - **WHEN** the operator cancels or retries the demo import flow
 - **THEN** the import screen MUST keep its production cancellation, retry, loading, error, and success semantics
 - **AND** it MUST not read or upload an external file
+
+### Requirement: 演示同笔支付预览与保存一致
+
+演示模式 MUST 沿用收支账本的同笔支付展示和确认规则。关联预览与确认后详情 MUST 展示同一发生时间、金额和币种，来源流水各自保留原值。尚未确认的预览 MUST NOT 改动账本。
+
+#### Scenario: 从银行卡流水手动关联对应的微信支付
+
+- **WHEN** 演示账本中微信与银行卡的两笔同额流水已有一条同笔支付建议，用户从银行卡一侧手动选择微信流水并确认
+- **THEN** 预览、保存及重新打开的详情 MUST 使用相同的微信发生时间，账本只显示一笔支出
+- **AND** 两端都 MUST 不再显示这条已解决的建议，其他独立建议保持不变
+
+#### Scenario: 接受建议或返回
+
+- **WHEN** 直接接受同一对流水的建议并确认
+- **THEN** 演示的时间、金额、币种和待确认状态 MUST 与手动关联的结果一致，重复提交同一个确认只生效一次
+- **AND** 仅查看预览后返回 MUST 仍保留两笔未合并的收支与原建议

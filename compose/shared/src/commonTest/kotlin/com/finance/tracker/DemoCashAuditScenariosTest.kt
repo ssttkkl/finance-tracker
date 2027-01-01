@@ -70,6 +70,119 @@ class DemoCashAuditScenariosTest {
         }
     }
 
+    @Test fun manualPaymentFromCardUsesPlatformTime() = runTest {
+        verifyPaymentMirror("audit-single-card", manual = true)
+    }
+
+    @Test fun manualPaymentFromPlatformResolvesOnlyMatchingSuggestion() = runTest {
+        verifyPaymentMirror("audit-single", manual = true)
+    }
+
+    @Test fun acceptedSuggestionAndManualPaymentHaveTheSameResult() = runTest {
+        verifyPaymentMirror("audit-single", manual = false)
+        verifyPaymentMirror("audit-single-card", manual = false)
+    }
+
+    @Test fun replaceSuggestionThroughSearchFromEitherMember() = runTest {
+        verifyPaymentMirror("audit-single", manual = true, replace = true)
+        verifyPaymentMirror("audit-single-card", manual = true, replace = true)
+    }
+
+    @Test fun paymentCannotBeAddedTwiceInOneConfirmation() = runTest {
+        val repo = createDemoFinanceTrackerGraph().cashMaintenanceRepository
+        val source = repo.record("audit-single")
+        val card = repo.record("audit-single-card")
+        val addition = CashRelationAddition(card.transactionId, card.rowRevision, "part-audit-single", "part-audit-single-card", "payment_mirror")
+        val request = CashMaintenanceRequest("maintain_relations", source.transactionId, source.rowRevision)
+        val initial = repo.preview(request)
+        val group = repo.item(initial.planId, initial.items.single().itemId).relationChoices.single()
+        val accept = CashRelationDecision(group.suggestionId, "accept", group.candidates.single().candidateId)
+        for (invalid in listOf(
+            request.copy(relationAdditions = listOf(addition, addition)),
+            request.copy(relationChoices = listOf(accept), relationAdditions = listOf(addition)),
+        )) {
+            assertEquals("choice_invalid", assertFailsWith<DomainFailure> { repo.preview(invalid) }.code)
+        }
+        assertEquals(source, repo.record(source.transactionId))
+        assertEquals(card, repo.record(card.transactionId))
+    }
+
+    @Test fun staleConfirmationCannotReviveAnIgnoredSuggestion() = runTest {
+        val repo = createDemoFinanceTrackerGraph().cashMaintenanceRepository
+        val card = repo.record("audit-single-card")
+        val platform = repo.record("audit-single")
+        val input = CashMaintenanceRequest("maintain_relations", platform.transactionId, platform.rowRevision)
+        val initial = repo.preview(input)
+        val group = repo.item(initial.planId, initial.items.single().itemId).relationChoices.single()
+        val ignored = repo.preview(input.copy(relationChoices = listOf(CashRelationDecision(group.suggestionId, "ignore"))))
+        val accept = CashRelationDecision(group.suggestionId, "accept", group.candidates.single().candidateId)
+        val stale = repo.preview(input.copy(transactionId = card.transactionId, expectedRevision = card.rowRevision, relationChoices = listOf(accept)))
+        repo.commit(ImportFrozenCommand(ignored.planId, ignored.revision, "ignore-platform"))
+        val failure = assertFailsWith<DomainFailure> { repo.commit(ImportFrozenCommand(stale.planId, stale.revision, "accept-stale")) }
+        assertEquals("record_changed", failure.code)
+        for (member in listOf(card, platform)) assertFalse(repo.record(member.transactionId).relations.any { it.active })
+    }
+
+    private suspend fun verifyPaymentMirror(anchor: String, manual: Boolean, replace: Boolean = false) {
+        val graph = createDemoFinanceTrackerGraph()
+        val repo = graph.cashMaintenanceRepository
+        val times = mapOf("audit-single" to "2026-10-29T04:30:00Z", "audit-single-card" to "2026-10-29T04:31:00Z")
+        val target = times.keys.single { it != anchor }
+        val before = times.keys.associateWith { repo.record(it) }
+        val untouched = listOf("audit-multiple", "audit-joint").associateWith { repo.record(it).relations }
+        val filters = CashFilters(importTransactionIds = times.keys)
+        val originalPage = graph.financeRepository.fetchCashPage(filters)
+        assertEquals(2, originalPage.items.size)
+        val request = CashMaintenanceRequest("maintain_relations", anchor, before.getValue(anchor).rowRevision)
+        val initial = repo.preview(request)
+        val suggestion = repo.item(initial.planId, initial.items.single().itemId).relationChoices.single()
+        val candidate = suggestion.candidates.single()
+        val chosen = if (manual) {
+            val addition = CashRelationAddition(target, before.getValue(target).rowRevision, "part-$anchor", "part-$target", "payment_mirror")
+            val choices = if (replace) listOf(CashRelationDecision(suggestion.suggestionId, "ignore")) else emptyList()
+            request.copy(relationAdditions = listOf(addition), relationChoices = choices)
+        } else {
+            request.copy(relationChoices = listOf(CashRelationDecision(suggestion.suggestionId, "accept", candidate.candidateId)))
+        }
+        val plan = repo.preview(chosen)
+        val preview = plan.items.single()
+        assertEquals(times.getValue("audit-single"), preview.display.occurredAt)
+        assertEquals("-28.00", preview.display.amount)
+        assertEquals("CNY", preview.display.currency)
+        assertEquals("confirmed", preview.confirmationStatus)
+        assertEquals(0L, plan.itemCounts["pending"])
+        assertTrue(repo.item(plan.planId, preview.itemId).relationChoices.none { it.action == "defer" })
+        // 退出预览再回来，两笔流水和原建议都应保留。
+        assertEquals(originalPage, graph.financeRepository.fetchCashPage(filters))
+        for ((id, row) in before) assertEquals(row, repo.record(id))
+        val reopened = repo.preview(chosen)
+        val command = ImportFrozenCommand(reopened.planId, reopened.revision, "mirror-$anchor-$manual")
+        val receipt = repo.commit(command)
+        assertEquals(receipt, repo.commit(command))
+        assertEquals(receipt, repo.resolve(command).receipt)
+        val page = graph.financeRepository.fetchCashPage(filters)
+        assertEquals(0L, page.pendingItemCount)
+        assertEquals("28.00", page.monthlySummaries.single().currencies.single().expense)
+        val saved = page.items.single()
+        assertEquals(preview.display.occurredAt, saved.occurredAt)
+        assertEquals(preview.display.amount, saved.amount)
+        assertEquals(preview.display.currency, saved.currency)
+        assertEquals("confirmed", saved.confirmationStatus)
+        assertEquals(0L, saved.attentionCount)
+        val evidence = repo.sources(saved.projectionId)
+        assertEquals(times, evidence.members.associate { it.transactionId to it.occurredAt })
+        assertEquals(saved.occurredAt, evidence.projection.occurredAt)
+        for (member in evidence.members) {
+            val row = repo.record(member.transactionId)
+            assertEquals(before.getValue(member.transactionId).fields.fields["source_payload"], member.sourcePayload)
+            assertEquals("confirmed", row.confirmationStatus)
+            assertEquals("confirmed", row.relations.single { it.active }.state)
+            val next = repo.preview(CashMaintenanceRequest("maintain_relations", member.transactionId, row.rowRevision))
+            assertTrue(repo.item(next.planId, next.items.single().itemId).relationChoices.none { it.suggestionId == suggestion.suggestionId })
+        }
+        for ((id, relations) in untouched) assertEquals(relations, repo.record(id).relations)
+    }
+
     @Test fun associationSearchIncludesOnlyEligibleRowsAndExactDayAmount() = runTest {
         val repo = createDemoFinanceTrackerGraph().cashMaintenanceRepository
         val page = repo.associationTargets("audit-single", CashAssociationSearch(query = "山海咖啡", kind = "payment_mirror"))
