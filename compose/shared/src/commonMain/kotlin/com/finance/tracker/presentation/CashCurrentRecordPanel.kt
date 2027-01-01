@@ -175,10 +175,10 @@ internal fun CashCurrentRecordPanel(
                         CashMaintenanceConfirmation(state, accounts, categories, options, onConfirmPlan, onCancelPlan, showActions = false)
                     }
                     if (record.state == "draft") {
-                        CashRecordStatusBanner(
-                            title = localizedText("cash_import_draft_tag"),
-                            message = cashDraftStatusMessage(record, draft.takeIf { draftEditing }),
-                            modifier = Modifier.testTag("cash.current.pending-draft"),
+                        val message = cashDraftStatusMessage(record, draft.takeIf { draftEditing })
+                        CashReviewHint(
+                            listOf(localizedText("cash_import_draft_tag"), message.replace("\n", " · ")).joinToString(" · "),
+                            "cash.current.pending-draft", compact = sizeClass == WindowSizeClass.COMPACT,
                         )
                     }
                     record.issues.filterNot { record.state == "draft" && it.nextAction == "edit" }.forEach { issue ->
@@ -217,7 +217,7 @@ internal fun CashCurrentRecordPanel(
                         state.busy || state.unresolved || state.plan != null,
                         onSave = onSaveDraft,
                         serverErrorCode = state.errorCode)
-                    CashDetailRelations(state, evidence, sourceError, sizeClass, accounts, categories, options,
+                    CashDetailRelations(state, projection, evidence, sourceError, sizeClass, accounts, categories, options,
                         onLoadSources, onBeginRelations?.let { begin -> { draftPatch?.let(begin) } },
                         onSaveRelationChoices, onAddAssociation, onSearchAssociations, onConfirmPlan, onCancelPlan,
                         onRelationCommonFields, onResolve, requestReload,

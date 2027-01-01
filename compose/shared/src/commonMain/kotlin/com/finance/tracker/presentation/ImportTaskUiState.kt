@@ -129,7 +129,7 @@ data class ImportTaskUiState(
 
     fun acceptPlan(request: ImportTaskRequest, value: ImportPlan, submitted: ImportChoiceSet): ImportTaskUiState {
         if (activeRequest != request || hasSubmission || receipt != null || phase == ImportTaskPhase.RESULT || context?.sessionId != value.sessionId || value.sessionRevision < (context.revision ?: 0)) return this
-        val selected = if ((value.itemCounts["pending"] ?: 0L) == 0L) "all" else requestedFilter ?: "pending"
+        val selected = requestedFilter?.takeIf { (value.itemCounts[it] ?: 0L) > 0 } ?: "all"
         return copy(phase = ImportTaskPhase.REVIEW, plan = value, choices = submitted,
             context = context.copy(revision = value.sessionRevision, lastPlanId = value.planId, lastChoices = submitted),
             filter = selected,
@@ -192,7 +192,7 @@ data class ImportTaskUiState(
 
     fun changeFilter(value: String): ImportTaskUiState {
         if (!canEdit || plan == null) return this
-        if (value !in setOf("all", "confirmed", "pending")) invalidTaskChoice()
+        if (value !in setOf("all", "confirmed", "pending", "draft", "relation", "deferred", "duplicate", "skip")) invalidTaskChoice()
         if (filter == value) return copy(requestedFilter = value)
         return copy(filter = value, requestedFilter = value, itemsInitialized = false, errorCode = null, errorDiagnostic = null)
     }

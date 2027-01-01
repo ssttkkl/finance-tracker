@@ -9,6 +9,43 @@ import androidx.compose.ui.unit.dp
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
 
+import androidx.compose.ui.Alignment
+import com.finance.tracker.resources.Res
+import com.finance.tracker.resources.ic_notice
+import org.jetbrains.compose.resources.painterResource
+
+@Composable
+internal fun CashReviewHint(message: String, tag: String, compact: Boolean) {
+    val colors = LocalFinanceColorRoles.current
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("$tag-box"),
+        color = colors.warningSurface,
+        contentColor = colors.ledgerStatusText,
+        shape = MaterialTheme.shapes.small,
+    ) {
+        Row(
+            Modifier.padding(horizontal = if (compact) 6.dp else 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(Res.drawable.ic_notice), contentDescription = null,
+                modifier = Modifier.size(if (compact) 16.dp else 20.dp))
+            Text(message, Modifier.weight(1f).testTag(tag),
+                style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+internal fun CashDraftFieldHint(message: String, tag: String) {
+    val color = LocalFinanceColorRoles.current.ledgerStatusText
+    Row(Modifier.padding(start = 12.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Icon(painterResource(Res.drawable.ic_notice), contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
+        Text(message, Modifier.testTag("$tag.warning"), color = color, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
 @Composable
 internal fun CashRecordSummary(amountLabel: String?, negative: Boolean, counterparty: String?, secondary: String?,
     facts: List<Pair<String, String>>, modifier: Modifier = Modifier, amountTag: String? = null) {
@@ -73,7 +110,7 @@ internal fun cashDraftStatusMessage(record: CashCurrentRecord, edit: CashDraftEd
     if (edit != null && edit.hasChanges) {
         val labels = edit.missingFields.mapNotNull(::draftFieldLabel).map { localizedText(it) }
         val missing = if (labels.isEmpty()) null else localizedText("cash_import_draft_incomplete_fields", labels.joinToString("、"))
-        val problem = edit.fieldErrors.firstOrNull()?.let { localizedText(it.messageKey) }
+        val problem = edit.fieldErrors.firstOrNull()?.let { it.message() }
             ?: if (edit.patch == null) localizedText("cash_draft_check_edits") else null
         return listOfNotNull(missing, problem).joinToString("\n").ifEmpty { localizedText("cash_draft_unsaved") }
     }
@@ -86,7 +123,7 @@ internal fun cashDraftStatusMessage(record: CashCurrentRecord, edit: CashDraftEd
 }
 
 @Composable
-internal fun cashDraftIncompleteMessage(issues: List<ImportIssue>, missingFields: List<String> = emptyList()): String {
+internal fun cashDraftIncompleteMessage(issues: List<ImportIssue>, missingFields: List<String> = emptyList(), preview: Boolean = false): String {
     val fields = missingFields.mapNotNull(::draftFieldLabel).map { localizedText(it) }.toMutableSet()
     val messages = mutableSetOf<String>()
     for (issue in issues) {
@@ -98,7 +135,7 @@ internal fun cashDraftIncompleteMessage(issues: List<ImportIssue>, missingFields
         if (label != null) fields += localizedText(label)
         else if (issue.code !in setOf("incomplete_record", "posting_incomplete") && issue.message.isNotBlank()) messages += issue.message
     }
-    val missing = if (fields.isEmpty()) null else localizedText("cash_import_draft_incomplete_fields", fields.joinToString("、"))
+    val missing = if (fields.isEmpty()) null else localizedText(if (preview) "cash_import_preview_missing" else "cash_import_draft_incomplete_fields", fields.joinToString("、"))
     return (listOfNotNull(missing) + messages).joinToString("\n").ifEmpty {
         if (issues.isNotEmpty() && issues.all { it.code == "posting_incomplete" }) localizedText("cash_confirmation_pending")
         else localizedText("cash_import_draft_incomplete_fallback")
@@ -110,9 +147,14 @@ internal fun CashCurrentRecordSummary(record: CashCurrentRecord, projection: Cas
     accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions) {
     val fields = record.currentFields().fields
     val amount = projection?.amount ?: fields["amount"].cashText()
+    val transfer = projection?.transfer?.takeIf { projection.economicType == "internal_transfer" }
     val facts = buildList {
+        if (transfer != null && "account_id" !in editingFields) {
+            add("cash_transfer_out" to (transfer.fromAccount.name + " · " + cashAmountWithCurrencyLabel(transfer.fromAmount, transfer.fromCurrency)))
+            add("cash_transfer_in" to (transfer.toAccount.name + " · " + cashAmountWithCurrencyLabel(transfer.toAmount, transfer.toCurrency)))
+        }
         for (field in listOf("account_id", "category_id", "record_subtype", "counterparty_account", "note")) {
-            if (field in editingFields) continue
+            if (field in editingFields || transfer != null && field == "account_id") continue
             val raw = fields[field]
             if (field in setOf("record_subtype", "note") &&
                 (raw.cashText().isNullOrBlank() || raw.cashText() == "not_applicable")) continue
@@ -136,7 +178,7 @@ internal fun CashCurrentRecordSummary(record: CashCurrentRecord, projection: Cas
         if ("occurred_at" !in editingFields) add(localDateTimeDisplayLabel(cashCurrentRecordOccurredAt(record, projection)))
     }.joinToString(" · ")
     CashRecordSummary(
-        if ("amount" in editingFields) null else projection?.let(::cashProjectionAmountLabel)
+        if ("amount" in editingFields || transfer != null) null else projection?.let(::cashProjectionAmountLabel)
             ?: cashAmountWithCurrencyLabel(amount, fields["currency"].cashText()),
         amount?.startsWith("-") == true,
         if ("counterparty" in editingFields) null else fields["counterparty"].cashText(), secondary, facts,

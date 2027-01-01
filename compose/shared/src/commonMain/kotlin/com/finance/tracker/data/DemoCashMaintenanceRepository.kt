@@ -271,7 +271,8 @@ class DemoCashMaintenanceRepository(private val finance: DemoFinanceRepository) 
             if (compareDemoDecimals(remainder, "0") == 0) "0.00" else "-$remainder"
         } else value("amount")
         val item = ImportProjectedItem("demo-item", if (pending) "pending" else "confirmed", "posted",
-            ImportDisplay(value("occurred_at"), previewAmount, value("currency"), value("counterparty"), value("note"), listOfNotNull(value("account_name"))),
+            ImportDisplay(value("occurred_at"), previewAmount, value("currency"), value("counterparty"), value("note"), listOfNotNull(value("account_name")),
+                categoryId = value("category_id"), recordType = value("record_type"), recordSubtype = value("record_subtype")),
             true, members.map { ImportMemberRef(null, it) }, emptyList(), true)
         val result = CashMaintenancePlan(id, context, (old?.revision ?: 0) + 1, "2099-01-01T00:00:00Z", mapOf("maintain_relations" to 1L),
             mapOf("all" to 1L, "pending" to if (pending) 1L else 0L, "confirmed" to if (pending) 0L else 1L),

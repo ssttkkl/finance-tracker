@@ -17,6 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -208,6 +213,14 @@ private fun AuthFormContent(
     onToggleMode: () -> Unit,
     onSubmit: () -> Unit,
 ) {
+    val emailView = remember { BringIntoViewRequester() }
+    val passwordView = remember { BringIntoViewRequester() }
+    val confirmView = remember { BringIntoViewRequester() }
+    var focused by remember { mutableStateOf<BringIntoViewRequester?>(null) }
+    LaunchedEffect(focused, emailIsError, passwordIsError, confirmPasswordIsError, visibleError) {
+        withFrameNanos { }
+        focused?.bringIntoView()
+    }
     Column(modifier) {
         AuthHeader(registering = registering, enabled = !busy, onBack = onBack)
         Spacer(Modifier.height(if (compact) 14.dp else 2.dp))
@@ -227,7 +240,8 @@ private fun AuthFormContent(
                     OutlinedTextField(
                         value = email,
                         onValueChange = onEmailChange,
-                        modifier = Modifier.fillMaxWidth().focusRequester(emailFocus).testTag(SemanticIds.authEmail)
+                        modifier = Modifier.fillMaxWidth().bringIntoViewRequester(emailView).focusRequester(emailFocus)
+                            .onFocusChanged { if (it.hasFocus) focused = emailView else if (focused == emailView) focused = null }.testTag(SemanticIds.authEmail)
                             .semantics { contentDescription = emailLabel; if (busy) disabled() },
                         enabled = !busy,
                         singleLine = true,
@@ -260,7 +274,8 @@ private fun AuthFormContent(
                     OutlinedTextField(
                         value = password,
                         onValueChange = onPasswordChange,
-                        modifier = Modifier.fillMaxWidth().focusRequester(passwordFocus).testTag(SemanticIds.authPassword)
+                        modifier = Modifier.fillMaxWidth().bringIntoViewRequester(passwordView).focusRequester(passwordFocus)
+                            .onFocusChanged { if (it.hasFocus) focused = passwordView else if (focused == passwordView) focused = null }.testTag(SemanticIds.authPassword)
                             .semantics { contentDescription = passwordLabel; if (busy) disabled() },
                         enabled = !busy,
                         singleLine = true,
@@ -308,7 +323,8 @@ private fun AuthFormContent(
                         OutlinedTextField(
                             value = confirmPassword,
                             onValueChange = onConfirmPasswordChange,
-                            modifier = Modifier.fillMaxWidth().focusRequester(confirmPasswordFocus).testTag(SemanticIds.authConfirmPassword)
+                            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(confirmView).focusRequester(confirmPasswordFocus)
+                            .onFocusChanged { if (it.hasFocus) focused = confirmView else if (focused == confirmView) focused = null }.testTag(SemanticIds.authConfirmPassword)
                                 .semantics { contentDescription = confirmPasswordLabel; if (busy) disabled() },
                             enabled = !busy,
                             singleLine = true,

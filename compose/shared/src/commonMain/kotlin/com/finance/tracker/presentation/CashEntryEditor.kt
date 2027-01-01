@@ -32,6 +32,7 @@ internal fun CashEntryEditor(record: CashCurrentRecord, savedRevision: Int, acco
     var restoreNote by remember(initial, savedRevision) { mutableStateOf<Boolean?>(null) }
     val editable = cashEntryEditableFields(record)
     val pair = cashTransferEntryMembers(record, transferMembers)
+    val magnitude = if (record.recordOrigin == "manual" && "amount" in editable) manualEntryAmounts(initial, values) else null
     val split = values["cash_granularity"] == "aggregate"
     var fieldErrors by remember(initial, savedRevision) { mutableStateOf<List<CashFormError>>(emptyList()) }
     var dismissedServerError by remember(serverErrorCode, initial, savedRevision) { mutableStateOf(false) }
@@ -40,9 +41,9 @@ internal fun CashEntryEditor(record: CashCurrentRecord, savedRevision: Int, acco
     val effectiveErrors = (fieldErrors + listOfNotNull(serverField?.let { CashFormError(it.field, it.messageKey) }))
         .distinctBy { it.field }
     val fieldErrorMessages = effectiveErrors.filterNot { split && it.allocationOrdinal != null }
-        .associate { it.field to localizedText(it.messageKey) }
+        .associate { it.field to it.message() }
     val transferError = effectiveErrors.filter { it.field == "transfer" }
-        .map { localizedText(it.messageKey) }.distinct().joinToString("；").takeIf { it.isNotEmpty() }
+        .map { it.message() }.distinct().joinToString("；").takeIf { it.isNotEmpty() }
     fun clearFieldError(field: String) {
         fieldErrors = fieldErrors.filterNot { it.field == field || it.field == "components" && field == "cash_granularity" }
         if (serverField?.field == field || serverField?.field == "components" && field == "cash_granularity") {
@@ -104,7 +105,8 @@ internal fun CashEntryEditor(record: CashCurrentRecord, savedRevision: Int, acco
                     transferError = transferError,
                     onOutgoing = { outgoing = it; clearFieldError("transfer") },
                     onIncoming = { incoming = it; clearFieldError("transfer") })
-                CashRecordFieldInputs(values, editable, accounts, categories, options, sizeClass, busy, "cash.entry",
+                CashRecordFieldInputs(if (magnitude == null) values else values + ("amount" to magnitude), editable, accounts, categories, options, sizeClass, busy, "cash.entry",
+                    unsignedAmount = magnitude != null,
                     fieldErrors = if (pair == null) fieldErrorMessages else emptyMap(),
                     errorRevision = errorRevision,
                     bookingContent = if ("components" in editable) ({
@@ -117,7 +119,9 @@ internal fun CashEntryEditor(record: CashCurrentRecord, savedRevision: Int, acco
                     if (field == "cash_granularity") allocationInput = allocationInput.switchMode()
                     if (field == "note") confirmedEmptyNote = false
                     clearFieldError(field)
-                    values = values + (field to value)
+                    val next = values + (field to value)
+                    values = if (record.recordOrigin == "manual" && "amount" in editable)
+                        updateManualEntryAmount(initial, next, field) else next
                 }
                 if (effectiveErrors.isEmpty() || effectiveErrors.any { it.field == "components" } && "components" !in editable) effectiveError?.let { Text(when (it) {
                     "invalid_datetime" -> localizedText("cash_invalid_local_time")

@@ -164,7 +164,9 @@ internal fun cashBusinessFieldValue(field: String, value: StructuredValue?, acco
 
 @Composable
 internal fun CashMaintenanceConfirmation(state: CashRecordTaskState, accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions,
-    onConfirm: () -> Unit, onCancel: () -> Unit, showActions: Boolean = true) {
+    onConfirm: () -> Unit, onCancel: () -> Unit, showActions: Boolean = true,
+    resultRows: (@Composable (List<ImportProjectedItem>) -> Unit)? = null,
+) {
     val plan = state.plan ?: return
     Column(Modifier.fillMaxWidth().testTag("cash.maintenance.confirmation"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val relationReview = state.input?.let { it.intent == "maintain_relations" && (it.relationChoices.isNotEmpty() || it.relationAdditions.isNotEmpty()) } == true
@@ -197,9 +199,10 @@ internal fun CashMaintenanceConfirmation(state: CashRecordTaskState, accounts: L
                 !cashEffectHasVisibleDiff(effect, differences.filter { it.transactionId == id })
             }
         }.flatMap { it.second }.toSet()
-        plan.items.filter { item -> relationReview || item.members.any { it.transactionId in previewTargets } }.forEach { item ->
+        val results = plan.items.filter { item -> relationReview || item.members.any { it.transactionId in previewTargets } }
+        if (resultRows != null) resultRows(results) else results.forEach { item ->
             Text(localizedText("cash_after_save"), style = MaterialTheme.typography.labelSmall)
-            Text(listOfNotNull(item.display.amount ?: "—", item.display.currency).joinToString(" "), style = MaterialTheme.typography.titleMedium)
+            FinanceAmount(cashAmountWithCurrencyLabel(item.display.amount, item.display.currency))
             item.display.counterparty?.takeIf { it.isNotBlank() }?.let { Text(it) }
             Text(localDateTimeDisplayLabel(item.display.occurredAt), style = MaterialTheme.typography.bodySmall)
             if (item.display.accounts.isNotEmpty()) Text(item.display.accounts.joinToString(" / "), style = MaterialTheme.typography.bodySmall)

@@ -7,7 +7,7 @@ import com.finance.tracker.domain.CashOrdinaryInput
 import com.finance.tracker.domain.CashTransferInput
 import com.finance.tracker.domain.isExactDecimalString
 
-data class CashFormError(val field: String, val messageKey: String, val allocationOrdinal: Int? = null)
+data class CashFormError(val field: String, val messageKey: String, val allocationOrdinal: Int? = null, val transferAmountField: String? = null)
 
 private fun amountError(value: String, positive: Boolean): String? {
     val amount = value.removePrefix("+")
@@ -70,18 +70,18 @@ internal fun validateCashTransferCreation(input: CashTransferInput, accounts: Li
     currencyError(input.fromCurrency, from)?.let { errors += CashFormError("transfer", it) }
     currencyError(input.toCurrency, to)?.let { errors += CashFormError("transfer", it) }
     amountMessage(input.amount, positive = true, "cash_create_invalid_amount", "cash_create_amount_out_of_range")?.let {
-        errors += CashFormError("transfer", it)
+        errors += CashFormError("transfer", it, transferAmountField = "from-amount")
     }
     if (input.fromCurrency != input.toCurrency) {
         amountMessage(input.toAmount, positive = true, "cash_create_invalid_amount", "cash_create_amount_out_of_range")?.let {
-            errors += CashFormError("transfer", it)
+            errors += CashFormError("transfer", it, transferAmountField = "to-amount")
         }
     }
     val investmentOnly = from?.type in setOf("security", "crypto") && to?.type in setOf("security", "crypto")
     val time = if (investmentOnly) instantForLocalDateTime(input.occurredAt, timeZoneId)
         else cashInstantForLocalDateTime(input.occurredAt, timeZoneId)
     if (time == null) errors += CashFormError("transfer", "invalid_datetime")
-    return errors.distinctBy { it.field to it.messageKey }
+    return errors.distinct()
 }
 
 internal fun validateCashScalarChanges(changes: Map<String, String>, timeZoneId: String): List<CashFormError> {

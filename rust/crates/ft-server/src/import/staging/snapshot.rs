@@ -158,7 +158,7 @@ pub(super) fn decode(key: &str, bytes: &[u8], max_rows: usize) -> FtResult<Entry
     if !(1..=1_800_000_000).contains(&ttl) {
         return Err(expired());
     }
-    Ok(Entry {
+    let mut entry = Entry {
         data: Arc::new(Prepared {
             _staging_read: None,
             files,
@@ -166,16 +166,40 @@ pub(super) fn decode(key: &str, bytes: &[u8], max_rows: usize) -> FtResult<Entry
             selections,
         }),
         plan: Arc::new(plan),
-        online: online.map(Arc::new),
+        online: None,
         accounts,
         expires_micros,
         expires_at: start + Duration::from_micros(ttl as u64),
-    })
+    };
+    if let Some(mut index) = online {
+        index.restore_groups(&entry)?;
+        entry.online = Some(Arc::new(index));
+    }
+    Ok(entry)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_online_snapshot_recovers_review_groups() {
+        let mut entry = super::super::tests::entry();
+        entry.expires_micros = LedgerTime::now().micros() + 100_000_000;
+        let mut index = Index::new(&entry, vec![], Default::default()).unwrap();
+        index.names.insert(7, "account".into());
+        entry.online = Some(Arc::new(index));
+        let mut old = serde_json::to_value((VERSION, &entry)).unwrap();
+        old[1][5].as_object_mut().unwrap().remove("groups").unwrap();
+        let bytes = serde_json::to_vec(&old).unwrap();
+        let restored = decode(&format!("id/{}", digest(&bytes)), &bytes, 100).unwrap();
+        let index = restored.online.unwrap();
+        assert_eq!(index.names[&7], "account");
+        assert_eq!(
+            serde_json::to_value(&*index).unwrap()["groups"]["draft"],
+            serde_json::json!([])
+        );
+    }
+
     #[test]
     fn snapshot_survives_restart_and_rejects_other_versions() {
         let mut entry = super::super::tests::entry();

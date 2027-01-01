@@ -44,6 +44,7 @@ internal fun FinanceAlertDialog(
     text: (@Composable () -> Unit)? = null,
     webPopup: Boolean = false,
     assistantWebVisibility: MutableTransitionState<Boolean>? = null,
+    webModal: Boolean = false,
 ) {
     if (!isWebPlatform) {
         AlertDialog(
@@ -102,7 +103,7 @@ internal fun FinanceAlertDialog(
             }
         }
     }
-    WebRootOverlay {
+    WebRootOverlay(modal = webModal) {
         if (assistantWebVisibility == null) {
             alert()
         } else {

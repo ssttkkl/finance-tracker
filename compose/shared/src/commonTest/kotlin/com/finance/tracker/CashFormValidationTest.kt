@@ -9,13 +9,43 @@ import com.finance.tracker.presentation.validateCashOrdinaryCreation
 import com.finance.tracker.presentation.validateCashScalarChanges
 import com.finance.tracker.presentation.validateCashTransferCreation
 import com.finance.tracker.presentation.validateCashTransferSides
+import com.finance.tracker.presentation.manualEntryAmounts
+import com.finance.tracker.presentation.updateManualEntryAmount
+import com.finance.tracker.presentation.cashMoneyFieldsFit
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 class CashFormValidationTest {
+    @Test
+    fun moneyPairFitsAvailableFormWidthAtCurrentScale() {
+        assertEquals(true, cashMoneyFieldsFit(312.dp, 112.dp, 1f))
+        assertEquals(false, cashMoneyFieldsFit(312.dp, 168.dp, 1.5f))
+        assertEquals(true, cashMoneyFieldsFit(520.dp, 168.dp, 1.5f))
+    }
+
     private val account = Account(id = 1, name = "日常", type = "cash", currencies = listOf("CNY"), active = true)
+
+    @Test
+    fun manualAmountKeepsPrecisionAndOnlyChangesSignWhenDirectionChanges() {
+        val initial = mapOf("record_type" to "consumption", "amount" to "-36.00")
+        val input = manualEntryAmounts(initial, initial)!!
+        assertEquals("36.00", input)
+        val note = updateManualEntryAmount(initial, initial + ("note" to "coffee"), "note")
+        assertEquals("-36.00", note["amount"])
+        val unknown = updateManualEntryAmount(initial, initial + ("record_type" to ""), "record_type")
+        val income = updateManualEntryAmount(initial, unknown + ("record_type" to "income"), "record_type")
+        assertEquals("36.00", income["amount"])
+        val split = updateManualEntryAmount(initial, income + ("cash_granularity" to "aggregate"), "cash_granularity")
+        val atomic = updateManualEntryAmount(initial, split + ("record_type" to "consumption") + ("cash_granularity" to "atomic"), "cash_granularity")
+        assertEquals("-36.00", atomic["amount"])
+        assertEquals("-36.12345678", updateManualEntryAmount(initial, initial + ("amount" to "36.12345678"), "amount")["amount"])
+        assertNull(manualEntryAmounts(initial, initial + ("record_type" to "refund")))
+        assertNull(manualEntryAmounts(initial + ("amount" to "36"), initial))
+        assertNull(manualEntryAmounts(initial, initial + ("cash_granularity" to "aggregate")))
+    }
 
     @Test fun allocationAmountErrorsPointToTheExactPartAndPreserveZeroAndEmptyDraftValues() {
         val part = CashDraftAllocation(null, 7, "1", "0", "CNY")

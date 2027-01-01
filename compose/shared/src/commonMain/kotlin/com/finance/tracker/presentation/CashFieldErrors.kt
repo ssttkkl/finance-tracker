@@ -4,6 +4,15 @@ import androidx.compose.runtime.Composable
 
 internal data class CashFieldError(val field: String, val message: String)
 
+@Composable
+internal fun CashFormError.message(): String = localizedText(
+    when (messageKey) {
+        "invalid_account", "account_changed", "invalid_datetime", "invalid_currency" ->
+            requireNotNull(cashFieldErrorKeyFor(messageKey)).messageKey
+        else -> messageKey
+    },
+)
+
 internal data class CashFieldErrorKey(val field: String, val messageKey: String)
 
 /**

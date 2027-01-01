@@ -297,12 +297,26 @@ internal fun WorkspaceManagementScreen(
                     Text(localizedText("management_basic_info"), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
                     val saveWorkspaceName: () -> Unit = { viewModel.saveName(canSubmit) }
                     ManagementSettingRow(localizedText("copy_3a0522a8a9"), sizeClass) {
+                        if (!isAdmin) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SelectionContainer { Text(current.workspace.name, Modifier.testTag(SemanticIds.workspaceManagementName)) }
+                                activeWorkspace?.role?.let { role ->
+                                    Text(
+                                        localizedText(if (role.canWrite) "workspace_editor_scope" else "workspace_viewer_scope",
+                                            workspaceRoleLabel(role)),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            return@ManagementSettingRow
+                        }
                         val nameField: @Composable (Modifier) -> Unit = { fieldModifier ->
                             OutlinedTextField(
                                 value = name, onValueChange = viewModel::updateName,
                                 modifier = fieldModifier.testTag(SemanticIds.workspaceManagementName)
                                     .accessibleTextFieldLabel(localizedText("copy_3a0522a8a9")),
-                                enabled = isAdmin, singleLine = true,
+                                singleLine = true,
                             )
                         }
                         val saveName: @Composable (Modifier) -> Unit = { buttonModifier ->

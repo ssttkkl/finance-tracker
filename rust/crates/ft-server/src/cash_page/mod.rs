@@ -124,12 +124,7 @@ fn build(
     let pending_relation_count = query.filters().contains_key("import_receipt_id").then(|| {
         matched
             .iter()
-            .filter(|view| {
-                view.projection
-                    .members
-                    .iter()
-                    .any(|id| data.records[id].codes.contains("relation_pending"))
-            })
+            .filter(|view| view.relation_pending())
             .count() as i64
     });
     let selection = scope.select(&entries, &page)?;

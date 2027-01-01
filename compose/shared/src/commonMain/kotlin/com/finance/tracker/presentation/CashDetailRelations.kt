@@ -1,6 +1,18 @@
 package com.finance.tracker.presentation
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.dialog
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
@@ -16,6 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
@@ -28,6 +42,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
 import com.finance.tracker.resources.Res
+import com.finance.tracker.resources.ic_keyboard_arrow_down
+import com.finance.tracker.resources.ic_search
 import com.finance.tracker.resources.ic_add
 import com.finance.tracker.resources.ic_check
 import com.finance.tracker.resources.ic_close
@@ -40,25 +56,85 @@ import org.jetbrains.compose.resources.painterResource
 internal fun cashDetailRelationKinds(member: CashSourceMember): List<String> =
     member.relations.filter { it.active && it.state == "confirmed" }.map { it.kind }.distinct()
 
+internal fun suggestionKinds(group: ImportPairOption): List<String> =
+    (group.relations + group.candidates.flatMap { it.relations }).map { it.kind }.distinct().sorted()
+        .ifEmpty { listOf(group.kind.orEmpty()) }
+
+internal fun suggestionPeerCount(groups: List<ImportPairOption>, currentId: String): Int? {
+    val refs = groups.filterNot(::cashJointRejectOnly).flatMap { group ->
+        if (group.candidates.isEmpty()) group.members else group.candidates.flatMap { it.members }
+    }
+    if (refs.any { it.transactionId.isNullOrBlank() }) return null
+    return refs.mapNotNull { it.transactionId }.toSet().minus(currentId).size.takeIf { it > 0 }
+}
+
+internal fun associationPreviewPeers(
+    segments: List<Pair<String, List<ImportMemberRef>>>, existingIds: Set<String>,
+): Map<String, List<String>> = segments.flatMap { (kind, refs) ->
+    refs.mapNotNull { ref -> ref.transactionId?.takeUnless(existingIds::contains)?.let { it to kind } }
+}.distinct().groupBy({ it.first }, { it.second })
+
 @Composable
-private fun suggestionRelationLabel(group: ImportPairOption, options: LedgerOptions): String {
-    val relations = group.relations.ifEmpty { group.candidates.flatMap { it.relations } }
-    val types = relations.map { it.kind }.distinct()
-    if (types.isEmpty()) return cashRelationTypeLabel(group.kind.orEmpty(), options)
+private fun AssociationCurrentRow(
+    projection: CashProjection?, record: CashCurrentRecord, accounts: List<Account>,
+    categories: List<CashCategory>, options: LedgerOptions,
+) {
+    if (projection != null && projection.memberCount > 1) {
+        CashProjectionRow(projection, options, checked = false, canWrite = false, sizeClass = WindowSizeClass.COMPACT,
+            selectionMode = false, lastInMonth = false, onChecked = {}, onOpen = {}, showOpenAction = false,
+            statusTags = cashAttentionTags(projection.state, projection.confirmationStatus, projection.attentionCodes) -
+                CashLedgerRowStatusTag.RELATION_PENDING)
+    } else AssociationRow(record.transactionId, record.fields, accounts, categories, options)
+}
+
+@Composable
+internal fun CashAssociationSection(
+    tag: String,
+    onAdd: (() -> Unit)? = null,
+    addEnabled: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().testTag(tag), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(localizedText("copy_f46e36d281"), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            if (onAdd != null) {
+                IconButton(onClick = onAdd, enabled = addEnabled, modifier = Modifier.testTag("cash.current.add-association")) {
+                    Icon(painterResource(Res.drawable.ic_add), contentDescription = localizedText("cash_detail_add"))
+                }
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+internal fun CashAssociationHint(type: String, count: Int?, tag: String, compact: Boolean) {
+    CashReviewHint(
+        if (count == null) localizedText("cash_detail_pending_relations", type)
+        else localizedText("cash_detail_matches", type, count),
+        tag, compact,
+    )
+}
+
+internal fun suggestionSegments(group: ImportPairOption): Map<String, List<ImportMemberRef>> {
+    val candidate = group.candidates.singleOrNull()
+    val relations = candidate?.relations.orEmpty().ifEmpty { group.relations }
+    return relations.groupBy { it.kind }.mapValues { (_, parts) -> parts.flatMap { it.members }.distinct() }
+        .ifEmpty { mapOf(group.kind.orEmpty() to (candidate?.members ?: group.members)) }
+}
+
+@Composable
+internal fun suggestionRelationLabel(group: ImportPairOption, options: LedgerOptions): String {
+    val types = suggestionKinds(group)
     val labels = mutableListOf<String>()
     for (kind in types) labels += cashRelationTypeLabel(kind, options)
     return labels.joinToString(" · ")
 }
 
 @Composable
-private fun AssociationRelationSummary(relations: List<ImportPairRelation>, records: Map<String, CashCurrentRecord>, options: LedgerOptions) {
-    if (relations.isNotEmpty()) {
-        relations.forEach { relation ->
-            val names = relation.members.mapNotNull { ref -> records[ref.transactionId]?.fields?.fields?.get("counterparty").cashText() }
-            val separator = localizedText("cash_relation_member_separator")
-            Text(cashRelationTypeLabel(relation.kind, options) + " · " + names.joinToString(" $separator "),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+private fun AssociationRelationSummary(relations: List<ImportPairRelation>, options: LedgerOptions) {
+    relations.distinctBy { it.kind }.forEach {
+        Text(cashRelationTypeLabel(it.kind, options), style = MaterialTheme.typography.titleSmall)
     }
 }
 
@@ -67,6 +143,12 @@ private fun AssociationRelationSummary(relations: List<ImportPairRelation>, reco
 private fun MemberTags(member: CashSourceMember, currentId: String?, options: LedgerOptions, modifier: Modifier = Modifier) {
     val labels = if (member.transactionId == currentId) listOf(localizedText("ledger_detail_current_record"))
         else cashDetailRelationKinds(member).map { kind -> cashRelationTypeLabel(kind, options) }
+    RelationLabels(labels, modifier)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun RelationLabels(labels: List<String>, modifier: Modifier = Modifier) {
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         labels.forEach { label -> Surface(shape = MaterialTheme.shapes.extraSmall, color = Color.Transparent,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
@@ -89,7 +171,7 @@ private fun DetailValue(label: String, value: String, monospace: Boolean = false
 @Composable
 private fun StatementFieldValue(label: String, value: String, labelWidth: Dp, monospace: Boolean = false) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(label, Modifier.width(labelWidth), style = MaterialTheme.typography.bodySmall,
+        Text(label.replace("_", "_\u200B"), Modifier.width(labelWidth), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
             fontFamily = if (monospace) FontFamily.Monospace else null)
@@ -97,57 +179,22 @@ private fun StatementFieldValue(label: String, value: String, labelWidth: Dp, mo
 }
 
 @Composable
-private fun RelatedRecordInformation(
-    fields: StructuredObject, accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions,
-    member: CashSourceMember? = null, showSummary: Boolean = true,
+internal fun AssociationRow(
+    id: String, fields: StructuredObject, accounts: List<Account>,
+    categories: List<CashCategory>, options: LedgerOptions, checked: Boolean = false,
+    onSelect: (() -> Unit)? = null, relationLabels: List<String> = emptyList(),
 ) {
-    val values = fields.fields
-    val amount = member?.amount ?: values["amount"].cashText()
-    val currency = member?.currency ?: values["currency"].cashText()
-    val counterparty = member?.counterparty ?: values["counterparty"].cashText().orEmpty()
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (showSummary) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(counterparty.ifBlank { localizedText("display_not_provided") }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                FinanceAmount(cashAmountWithCurrencyLabel(amount, currency), negative = amount?.startsWith("-") == true)
-            }
-            Text(listOfNotNull(values["record_type"]?.let { cashBusinessFieldValue("record_type", it, accounts, categories, options) },
-                localDateTimeDisplayLabel(member?.occurredAt ?: values["occurred_at"].cashText())).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            values["record_type"]?.let { type -> cashFieldLabel("record_type")?.let { label ->
-                DetailValue(localizedText(label), cashBusinessFieldValue("record_type", type, accounts, categories, options))
-            } }
-        }
-        val accountName = member?.accountName?.takeIf { it.isNotBlank() } ?: values["account_name"].cashText()?.takeIf { it.isNotBlank() }
-            ?: cashBusinessFieldValue("account_id", values["account_id"], accounts, categories, options)
-        DetailValue(localizedText("cash_detail_account_id"), accountName)
-        listOf("record_subtype", "category_id", "source_type").forEach { field ->
-            val value = values[field]
-            val present = if (field == "category_id") value != null
-                else !value.cashText().isNullOrBlank() && value.cashText() != "not_applicable"
-            if (present) {
-                if (field == "source_type") DetailValue(localizedText("cash_detail_source"), cashEvidenceSourceTypeLabel(value.cashText().orEmpty()))
-                else cashFieldLabel(field)?.let { label -> DetailValue(localizedText(label), cashBusinessFieldValue(field, value, accounts, categories, options)) }
-            }
-        }
-        val counterpartyAccount = values["counterparty_account"] ?: member?.counterpartyAccount?.let(::StructuredText)
-        cashCounterpartyAccountDisplay(counterpartyAccount.cashText(), values["counterparty_account_attrs"])?.let {
-            DetailValue(localizedText("copy_27a7edc87c"), it)
-        }
-        val note = member?.note ?: values["note"].cashText().orEmpty()
-        if (note.isNotBlank()) DetailValue(localizedText("copy_e0361480e3"), note)
-        val components = member?.components ?: (values["components"] as? StructuredArray)?.values.orEmpty().mapNotNull { value ->
-            (value as? StructuredObject)?.fields?.let { part -> CashSourceComponent(
-                part["component_id"].cashText().orEmpty(), part["amount"].cashText(), part["currency"].cashText(),
-                part["account_name"].cashText() ?: accounts.firstOrNull { it.id.toString() == part["account_id"].cashText() }?.name,
-                part["label"].cashText().orEmpty()) }
-        }
-        if (components.size > 1) components.forEach { part ->
-            Text(listOfNotNull(part.accountName, part.label.takeIf { it.isNotBlank() }, cashAmountWithCurrencyLabel(part.amount, part.currency)).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall)
-        }
-    }
+    val f = fields.fields
+    val amount = f["amount"].cashText()
+    val item = CashLedgerRowContent(id, f["occurred_at"].cashText(), f["counterparty"].cashText().orEmpty(), f["note"].cashText().orEmpty(),
+        f["account_name"].cashText() ?: cashImportMemberAccountLabel(f, accounts),
+        cashCategoryDisplayPath(categories.firstOrNull { it.id == f["category_id"].cashText() }),
+        cashRecordTypeAndSubtypeLabel(f["record_type"].cashText(), f["record_subtype"].cashText(), options),
+        f["source_type"].cashText()?.takeIf(String::isNotBlank)?.let { cashEvidenceSourceTypeLabel(it) }, "confirmed",
+        cashAmountWithCurrencyLabel(amount, f["currency"].cashText()), amount?.startsWith("-") == true,
+        amountUnknown = amount == null, relationLabels = relationLabels)
+    CashLedgerRow(item, checked, onSelect != null, WindowSizeClass.COMPACT, onSelect != null, false,
+        { onSelect?.invoke() }, { onSelect?.invoke() }, showSelection = false, singleSelection = true, showOpenAction = onSelect != null)
 }
 
 @Composable
@@ -184,7 +231,7 @@ private fun CashSourceMemberCard(
 
 @Composable
 internal fun CashDetailRelations(
-    state: CashRecordTaskState, evidence: CashSourceEvidence?, sourceError: String?, sizeClass: WindowSizeClass,
+    state: CashRecordTaskState, projection: CashProjection?, evidence: CashSourceEvidence?, sourceError: String?, sizeClass: WindowSizeClass,
     accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions,
     onLoadSources: () -> Unit, onBegin: (() -> Unit)?, onSave: (List<CashRelationDecision>) -> Unit,
     onAdd: (CashRelationAddition, String?) -> Unit, onSearch: suspend (CashAssociationSearch) -> CashAssociationPage,
@@ -195,75 +242,116 @@ internal fun CashDetailRelations(
     val record = state.record ?: return
     var dialog by remember(record.transactionId, state.savedRevision) { mutableStateOf<String?>(null) }
     var targetRelationIds by remember(record.transactionId) { mutableStateOf<List<String>>(emptyList()) }
+    var chosenCandidate by remember(record.transactionId) { mutableStateOf<String?>(null) }
     var suggestionId by remember(record.transactionId) { mutableStateOf<String?>(null) }
     val groups = state.relationGroups.ifEmpty { state.details.flatMap { it.relationChoices }.distinctBy { it.suggestionId } }
     val suggestions = groups.filter { "ignore" in it.allowedActions }
     val members = evidence?.members.orEmpty()
     val canAssociate = onBegin != null && record.isImported && record.state == "posted"
-    val busy = state.busy || state.unresolved
-    fun open(mode: String, id: String? = null, relationIds: List<String> = emptyList()) {
+    val busy = state.busy || state.unresolved || (projection != null && projection.memberCount > 1 && evidence == null)
+    fun open(mode: String, id: String? = null, relationIds: List<String> = emptyList(), candidateId: String? = null) {
+        chosenCandidate = candidateId
         dialog = mode; suggestionId = id; targetRelationIds = relationIds
         onBegin?.invoke()
     }
-    if (record.relations.any { it.active && it.state == "draft" }) {
-        Surface(color = LocalFinanceColorRoles.current.warningSurface, contentColor = LocalFinanceColorRoles.current.warning,
-            shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().testTag("cash.current.pending-relations")) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(localizedText("cash_import_relation_pending"), style = MaterialTheme.typography.titleSmall)
-                Text(localizedText("cash_detail_pending_relations"), style = MaterialTheme.typography.bodyMedium)
+    val byType = suggestions.groupBy(::suggestionKinds)
+    val pendingKinds = record.relations.filter { it.active && it.state == "draft" }.map { it.kind }.distinct()
+        .filterNot { it in byType.keys.flatten() }
+    val compact = sizeClass == WindowSizeClass.COMPACT
+    if (members.size > 1 || suggestions.isNotEmpty() || pendingKinds.isNotEmpty() || canAssociate) {
+        CashAssociationSection(
+            "cash.current.associations",
+            onAdd = if (canAssociate) ({ open("add") }) else null,
+            addEnabled = !busy,
+        ) {
+            pendingKinds.forEach { kind ->
+                CashReviewHint(localizedText("cash_detail_pending_relations", cashRelationTypeLabel(kind, options)),
+                    "cash.current.pending-relations-$kind", compact)
             }
-        }
-    }
-    Column(Modifier.fillMaxWidth().testTag("cash.current.associations"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (members.size > 1 || canAssociate || groups.isNotEmpty()) Text(localizedText("copy_f46e36d281"), style = MaterialTheme.typography.titleMedium)
-        members.filterNot { it.transactionId == record.transactionId }.forEach { member ->
-            CashSourceMemberCard(
-                member = member,
-                modifier = Modifier.testTag("cash.current.associated-${member.transactionId}"),
-                tags = { MemberTags(member, null, options, Modifier.widthIn(max = 160.dp)) },
-                details = { RelatedRecordInformation(member.fields, accounts, categories, options, member, showSummary = false) },
-                action = if (!canAssociate) null else {{
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { open("remove", relationIds = member.relations.filter { it.active && it.state == "confirmed" }.map { it.relationId }) }, enabled = !busy,
-                            modifier = Modifier.testTag("cash.current.remove-${member.transactionId}"),
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                            Icon(painterResource(Res.drawable.ic_link_off), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-                            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                            Text(localizedText("cash_detail_remove"))
-                        }
-                    }
-                }},
-            )
-        }
-        suggestions.forEach { group ->
-            OutlinedCard(Modifier.fillMaxWidth()
-                .testTag("cash.current.suggestion-${group.suggestionId}"), shape = MaterialTheme.shapes.medium) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(localizedText("cash_detail_suggestion") + " · " + suggestionRelationLabel(group, options), style = MaterialTheme.typography.titleSmall)
-                    SuggestionSummary(group, record, state.relationRecords + state.affectedRecords, accounts, categories, options)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (canAssociate) TextButton(onClick = { open("reject", group.suggestionId) }, enabled = !busy,
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                            Icon(painterResource(Res.drawable.ic_close), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-                            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                            Text(localizedText("cash_detail_reject"))
-                        }
-                        Spacer(Modifier.weight(1f))
-                        if (canAssociate && !cashJointRejectOnly(group)) OutlinedButton(onClick = { open("suggestion", group.suggestionId) }, enabled = !busy,
-                            border = financeInteractiveBorder(!busy)) {
-                            Icon(painterResource(Res.drawable.ic_check), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-                            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                            Text(localizedText(if (cashDetailAlternativeCount(group) == 1 && !cashRelationIsJoint(group) && "accept" in group.allowedActions) "cash_detail_accept" else "cash_detail_check"))
+            byType.forEach { (_, choices) ->
+                val splitJoint = choices.size == 1 && choices.first().let {
+                    !cashJointRejectOnly(it) && cashDetailAlternativeCount(it) == 1 && suggestionSegments(it).size > 1
+                }
+                val automatic = if (canAssociate) choices.filterNot(::requiresManualRelationSearch) else choices
+                if (!splitJoint && automatic.isNotEmpty()) CashAssociationHint(suggestionRelationLabel(automatic.first(), options),
+                    suggestionPeerCount(automatic, record.transactionId), "cash.current.pending-relations-${automatic.first().suggestionId}", compact)
+                choices.forEach { group ->
+                    key(group.suggestionId) {
+                        Column(Modifier.fillMaxWidth().testTag("cash.current.suggestion-${group.suggestionId}"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val records = state.relationRecords + state.affectedRecords + (record.transactionId to record)
+                            val manual = canAssociate && requiresManualRelationSearch(group)
+                            val multiple = group.candidates.size > 1 && !cashJointRejectOnly(group)
+                            var selected by remember(record.transactionId, state.savedRevision, group) {
+                                mutableStateOf(cashRelationInitialCandidate(group))
+                            }
+                            val canAccept = canAssociate && !busy && "accept" in group.allowedActions
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (cashRelationIsJoint(group)) 8.dp else 0.dp)) {
+                                if (manual) {
+                                    CashReviewHint(cashSearchHint(group.kind, record), "cash.current.pending-relations-${group.suggestionId}", compact)
+                                } else if (multiple) {
+                                    Column(Modifier.selectableGroup()) {
+                                        group.candidates.forEach { option ->
+                                            val members = cashRelationMemberRecords(option.members, records)
+                                            val checked = selected == option.candidateId
+                                            val selectable = canAccept && members != null
+                                            AssociationChoice(option.candidateId, checked, selectable, { selected = option.candidateId }) {
+                                                if (members == null) Text(ledgerErrorText("record_changed"), color = MaterialTheme.colorScheme.error)
+                                                else AssociationTable(members.filterNot { it.transactionId == record.transactionId }, accounts, categories, options,
+                                                    relationLabels = suggestionKinds(group).map { cashRelationTypeLabel(it, options) })
+                                                if (cashRelationIsJoint(group)) AssociationRelationSummary(option.relations.ifEmpty { group.relations }, options)
+                                            }
+                                        }
+                                    }
+                                } else SuggestionSummary(group, record, records, accounts, categories, options, compact, splitJoint)
+                                if (canAssociate && !cashRelationIsJoint(group) && !group.kind.isNullOrBlank()) {
+                                    TextButton(onClick = { open("replace", group.suggestionId) }, enabled = !busy,
+                                        modifier = Modifier.fillMaxWidth().testTag("cash.association.choose-other")) {
+                                        Icon(painterResource(Res.drawable.ic_search), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                                        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                                        Text(localizedText(if (manual) "cash_detail_choose_manual" else "cash_detail_choose_other"))
+                                    }
+                                }
+                            }
+                            val enabled = canAccept &&
+                                cashRelationChoicesLoaded(listOf(CashRelationDecision(group.suggestionId, "accept", candidateId = selected)), listOf(group), records)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (canAssociate) TextButton(onClick = { open("reject", group.suggestionId) }, enabled = !busy,
+                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                                    Icon(painterResource(Res.drawable.ic_close), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                                    Text(localizedText("cash_detail_reject"))
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (canAssociate && cashDetailAlternativeCount(group) > 0 && !cashJointRejectOnly(group)) OutlinedButton(onClick = { open("suggestion", group.suggestionId, candidateId = selected) }, enabled = enabled,
+                                    modifier = Modifier.testTag("cash.current.accept-${group.suggestionId}"),
+                                    border = financeInteractiveBorder(enabled)) {
+                                    Icon(painterResource(Res.drawable.ic_check), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                                    Text(localizedText("cash_detail_accept"))
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-        if (canAssociate) OutlinedButton(onClick = { open("add") }, enabled = !busy, border = financeInteractiveBorder(!busy),
-            modifier = Modifier.testTag("cash.current.add-association")) {
-            Icon(painterResource(Res.drawable.ic_add), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-            Text(localizedText("cash_detail_add"))
+            members.filterNot { it.transactionId == record.transactionId }.forEach { member ->
+                Column(Modifier.fillMaxWidth().testTag("cash.current.associated-${member.transactionId}")) {
+                    AssociationRow(member.transactionId, member.fields, accounts, categories, options,
+                        relationLabels = cashDetailRelationKinds(member).map { cashRelationTypeLabel(it, options) })
+                    if (canAssociate) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { open("remove", relationIds = member.relations.filter { it.active && it.state == "confirmed" }.map { it.relationId }) }, enabled = !busy,
+                                modifier = Modifier.testTag("cash.current.remove-${member.transactionId}"),
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                                Icon(painterResource(Res.drawable.ic_link_off), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                                Text(localizedText("cash_detail_remove"))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     HorizontalDivider()
@@ -286,7 +374,7 @@ internal fun CashDetailRelations(
             onAssociationVisibilityChanged(true)
             onDispose { onAssociationVisibilityChanged(false) }
         }
-        CashAssociationDialog(state, mode, suggestionId, targetRelationIds, sizeClass, accounts, categories, options,
+        CashAssociationDialog(state, projection, members.map { it.transactionId }.toSet() + record.transactionId, mode, suggestionId, chosenCandidate, targetRelationIds, sizeClass, accounts, categories, options,
             onSearch, onSave, onAdd, onConfirm, onCommonFields, onResolve,
             onRestart = { onBegin?.invoke() }, onRefresh = { dialog = null; onCancel(); onRefresh() },
             onDismiss = { if (!state.busy) { dialog = null; if (!state.unresolved) onCancel() } })
@@ -311,7 +399,7 @@ internal fun CashSourceReadStatus(error: String?, canReloadRecord: Boolean, onRe
 }
 
 @Composable
-private fun StatementValues(payload: StructuredObject?) {
+internal fun StatementValues(payload: StructuredObject?) {
     val lines = cashStatementLines(payload)
     if (lines.isEmpty()) Text(localizedText("cash_statement_empty"), style = MaterialTheme.typography.bodyMedium)
     else BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -326,22 +414,32 @@ private fun StatementValues(payload: StructuredObject?) {
 internal fun cashJointRejectOnly(group: ImportPairOption): Boolean =
     cashRelationIsJoint(group) && "ignore" in group.allowedActions && "accept" !in group.allowedActions
 
+internal fun requiresManualRelationSearch(group: ImportPairOption): Boolean =
+    "ignore" in group.allowedActions && !group.kind.isNullOrBlank() && !cashRelationIsJoint(group) &&
+        cashDetailAlternativeCount(group) == 0
+
 internal fun cashDetailAlternativeCount(group: ImportPairOption): Int =
     group.candidates.size.takeIf { it > 0 } ?: if ("accept" in group.allowedActions) 1 else 0
 
 @Composable
 private fun SuggestionSummary(group: ImportPairOption, record: CashCurrentRecord, records: Map<String, CashCurrentRecord>,
-    accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions) {
+    accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions, compact: Boolean, splitJoint: Boolean) {
     val count = cashDetailAlternativeCount(group)
     if (cashJointRejectOnly(group)) Text(localizedText("cash_detail_stale_title"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    else if (count > 1) Text(localizedText("cash_detail_alternatives", count), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     else if (count == 1) {
-        val refs = group.candidates.singleOrNull()?.members ?: group.members
-        refs.mapNotNull { records[it.transactionId] }.distinctBy { it.transactionId }.filterNot { it.transactionId == record.transactionId }.forEachIndexed { index, other ->
-            if (index > 0) HorizontalDivider()
-            RelatedRecordInformation(other.fields, accounts, categories, options)
+        val segments = if (splitJoint) suggestionSegments(group)
+            else mapOf(group.kind.orEmpty() to (group.candidates.singleOrNull()?.members ?: group.members))
+        segments.forEach { (kind, refs) ->
+            val peers = cashRelationMemberRecords(refs, records)?.filterNot { it.transactionId == record.transactionId }
+            if (splitJoint) CashAssociationHint(cashRelationTypeLabel(kind, options), peers?.size,
+                "cash.current.pending-relations-${group.suggestionId}-$kind", compact)
+            if (peers.isNullOrEmpty()) Text(ledgerErrorText("record_changed"), color = MaterialTheme.colorScheme.error)
+            else SelectedAssociationRows("accept" in group.allowedActions) {
+                AssociationTable(peers, accounts, categories, options, relationLabels = listOf(cashRelationTypeLabel(kind, options)))
+            }
         }
-    } else Text(cashSearchHint(group.kind, record), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (splitJoint) Text(localizedText("cash_detail_joint_whole"), style = MaterialTheme.typography.bodySmall)
+    }
 }
 
 @Composable
@@ -355,7 +453,8 @@ private fun cashSearchHint(kind: String?, record: CashCurrentRecord): String = w
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CashAssociationDialog(
-    state: CashRecordTaskState, mode: String, suggestionId: String?, relationIds: List<String>, sizeClass: WindowSizeClass,
+    state: CashRecordTaskState, projection: CashProjection?, existingIds: Set<String>,
+    mode: String, suggestionId: String?, initialCandidate: String?, relationIds: List<String>, sizeClass: WindowSizeClass,
     accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions,
     onSearch: suspend (CashAssociationSearch) -> CashAssociationPage, onSave: (List<CashRelationDecision>) -> Unit,
     onAdd: (CashRelationAddition, String?) -> Unit, onConfirm: () -> Unit,
@@ -369,7 +468,7 @@ private fun CashAssociationDialog(
     var chosenGroup by remember { mutableStateOf<String?>(null) }
     val group = matches.singleOrNull() ?: matches.firstOrNull { it.suggestionId == chosenGroup }
     val records = state.relationRecords + state.affectedRecords + (record.transactionId to record)
-    var step by remember { mutableStateOf(if (mode == "add") "search" else if (mode == "suggestion") "plans" else mode) }
+    var step by remember { mutableStateOf(if (mode == "add" || mode == "replace") "search" else if (mode == "suggestion") "plans" else mode) }
     var candidate by remember { mutableStateOf<String?>(null) }
     var initialized by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf(false) }
@@ -382,7 +481,7 @@ private fun CashAssociationDialog(
     var error by remember { mutableStateOf<String?>(null) }; var generation by remember { mutableStateOf(0) }
     var appliedSearch by remember { mutableStateOf(CashAssociationSearch()) }
     var selected by remember { mutableStateOf<CashCurrentRecord?>(null) }
-    var kind by remember { mutableStateOf("payment_mirror") }
+    var kind by remember { mutableStateOf(group?.kind ?: "payment_mirror") }
     var anchorPart by remember { mutableStateOf<String?>(null) }; var targetPart by remember { mutableStateOf<String?>(null) }
     var inherit by remember { mutableStateOf<Boolean?>(null) }
     var common by remember { mutableStateOf<Map<String, StructuredValue>>(emptyMap()) }
@@ -391,7 +490,7 @@ private fun CashAssociationDialog(
     val scope = rememberCoroutineScope()
     LaunchedEffect(group?.suggestionId) {
         if (!initialized && group != null) {
-            initialized = true; candidate = cashRelationInitialCandidate(group)
+            initialized = true; candidate = initialCandidate ?: cashRelationInitialCandidate(group)
             kind = group.kind.orEmpty()
             if (mode == "suggestion" && !cashRelationIsJoint(group) && cashDetailAlternativeCount(group) == 0) step = "search"
         }
@@ -451,6 +550,25 @@ private fun CashAssociationDialog(
         if (step != "review" && step != "conflict") returnStep = step
         submitted = true; step = "review"
     }
+    fun previewSuggestion(option: ImportPairOption) {
+        val decision = CashRelationDecision(option.suggestionId, "accept", candidateId = candidate)
+        if (option.commonFieldConflicts.isNotEmpty()) {
+            deferredDecision = decision
+            step = "conflict"
+        } else {
+            requestPreview()
+            onSave(listOf(decision))
+        }
+    }
+    val choiceLoaded = group?.let { g -> cashRelationChoicesLoaded(listOf(CashRelationDecision(g.suggestionId, "accept", candidateId = candidate)), listOf(g), records) } == true
+    var previewRequested by remember { mutableStateOf(false) }
+    LaunchedEffect(candidate, choiceLoaded, busy, state.plan?.planId) {
+        if (initialCandidate != null && candidate == initialCandidate && !previewRequested && !busy &&
+            group != null && "accept" in group.allowedActions && choiceLoaded && state.plan != null && state.errorCode == null) {
+            previewRequested = true
+            previewSuggestion(group)
+        }
+    }
     val confirmationDecision = when {
         mode == "reject" && group != null && "ignore" in group.allowedActions -> CashRelationDecision(group.suggestionId, "ignore")
         mode == "remove" && group != null && "remove" in group.allowedActions && (changes.isEmpty() || inherit != null) ->
@@ -466,19 +584,56 @@ private fun CashAssociationDialog(
     }
     val confirmationReady = confirmationDecision != null && ready && state.input?.relationChoices == listOf(confirmationDecision) &&
         !cashHasUnresolvedEffects(state) && state.plan?.canCommit == true && state.plan.invalidatedChoices.isEmpty()
+    if (view == "reject") {
+        val dismiss = { if (!state.busy) onDismiss() }
+        val canReject = !busy && connection.canSubmit && confirmationReady
+        if (isWebPlatform) PlatformModalEscapeHandler(enabled = true, onEscape = dismiss)
+        FinanceAlertDialog(
+            onDismissRequest = dismiss,
+            webModal = true,
+            modifier = Modifier.testTag("cash.association.dialog").semantics { dialog() },
+            title = { Text(localizedText("cash_detail_reject"), style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()).testTag("cash.association.view-reject"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SessionConnectionNotice()
+                    Text(localizedText("cash_detail_reject_effect"), style = MaterialTheme.typography.bodyMedium)
+                    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    state.errorCode?.let {
+                        Text(ledgerErrorText(it), color = MaterialTheme.colorScheme.error)
+                        if (!busy) TextButton(onClick = onRestart) { Text(localizedText("copy_e2d53a6d3a")) }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = dismiss, enabled = !state.busy, modifier = Modifier.testTag("cash.association.cancel")) {
+                    Text(localizedText("copy_4d0b4688c7"))
+                }
+            },
+            confirmButton = {
+                PlatformControlAccessibility("cash.association.continue", ControlAccessibilityState.Button(canReject))
+                TextButton(onClick = onConfirm, enabled = canReject, modifier = Modifier.testTag("cash.association.continue")) {
+                    Text(localizedText("cash_detail_confirm_reject"))
+                }
+            },
+        )
+        return
+    }
     val title = when (view) {
+        "search" -> "association_lookup"
         "review" -> "cash_detail_preview"; "conflict" -> "cash_detail_common_values"
-        "remove" -> "cash_detail_remove"; "reject" -> "cash_detail_reject"
+        "remove" -> "cash_detail_remove"
         "unknown" -> when (mode) {
             "remove" -> "cash_detail_remove"
             "reject" -> "cash_detail_reject"
             else -> "copy_f46e36d281"
         }
         "stale" -> "cash_detail_stale_title"
-        else -> if (mode == "add") "copy_f46e36d281" else if (group != null && cashDetailAlternativeCount(group) == 1 && !joint) "cash_detail_accept" else "cash_detail_check"
+        else -> if (mode == "add") "copy_f46e36d281" else "cash_detail_accept"
     }
     val paneTitleText = localizedText(title)
-    Dialog(onDismissRequest = { if (!state.busy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = !compact)) {
+    var filterOpen by remember { mutableStateOf(false) }
+    val associationContent: @Composable () -> Unit = {
         BoxWithConstraints(Modifier.fillMaxSize().then(
             if (compact) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier.padding(24.dp)
         ), contentAlignment = Alignment.Center) {
@@ -486,7 +641,7 @@ private fun CashAssociationDialog(
                 .then(if (compact) Modifier.fillMaxHeight() else Modifier.heightIn(max = maxHeight))
                 .semantics { paneTitle = paneTitleText }
                 .testTag("cash.association.dialog"), shape = if (compact) RoundedCornerShape(0.dp) else MaterialTheme.shapes.extraLarge,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                color = MaterialTheme.colorScheme.surface) {
                 Column {
                     ModalHeader(
                         variant = if (compact) ModalHeaderVariant.FullScreenDialog else ModalHeaderVariant.BasicDialog,
@@ -510,27 +665,41 @@ private fun CashAssociationDialog(
                             }
                             "stale" -> Text(localizedText(cashAssociationStaleHint(state.errorCode, additions.size)), color = MaterialTheme.colorScheme.error)
                             "review" -> {
-                                Text(localizedText("cash_detail_preview_hint"), style = MaterialTheme.typography.bodySmall)
                                 if (ready) {
-                                    Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainer) {
-                                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            val choices = state.input?.relationChoices.orEmpty()
-                                            choices.forEach { choice ->
-                                                Text(localizedText(when (choice.action) { "ignore" -> "cash_detail_reject"; "remove" -> "cash_detail_remove"; else -> "cash_detail_accept" }), style = MaterialTheme.typography.titleSmall)
-                                                val original = initialGroups.firstOrNull { it.suggestionId == choice.suggestionId }
-                                                val option = original?.candidates?.firstOrNull { it.candidateId == choice.candidateId }
-                                                AssociationRelationSummary(option?.relations?.ifEmpty { original.relations } ?: original?.relations.orEmpty(), records, options)
-                                                val refs = option?.members ?: original?.members.orEmpty()
-                                                refs.mapNotNull { records[it.transactionId] }.distinctBy { it.transactionId }.forEach { RelatedRecordInformation(it.fields, accounts, categories, options) }
-                                            }
-                                            reviewed.forEach { addition ->
-                                                Text(cashRelationTypeLabel(addition.kind, options), style = MaterialTheme.typography.titleSmall)
-                                                RelatedRecordInformation(addition.target.fields, accounts, categories, options)
-                                                if (addition.hasSplit) SelectedComponentSummary(addition, accounts)
-                                            }
+                                    Text(localizedText("ledger_detail_current_record"), style = MaterialTheme.typography.titleMedium)
+                                    AssociationCurrentRow(projection, record, accounts, categories, options)
+                                    Text(localizedText("cash_entries_to_link"), style = MaterialTheme.typography.titleMedium)
+                                    val choices = state.input?.relationChoices.orEmpty()
+                                    val segments = choices.filter { it.action == "accept" }.flatMap { choice ->
+                                        val original = initialGroups.firstOrNull { it.suggestionId == choice.suggestionId }
+                                            ?: return@flatMap emptyList()
+                                        val selectedGroup = original.copy(candidates = original.candidates.filter { it.candidateId == choice.candidateId })
+                                        suggestionSegments(selectedGroup).toList()
+                                    } + reviewed.map { it.kind to listOf(ImportMemberRef(null, it.target.transactionId)) }
+                                    val peers = associationPreviewPeers(segments, existingIds)
+                                    Column(Modifier.fillMaxWidth().testTag("cash.association.peers")) {
+                                        peers.forEach { (id, kinds) ->
+                                            val peer = records[id] ?: return@forEach
+                                            AssociationRow(id, peer.fields, accounts, categories, options,
+                                                relationLabels = kinds.map { cashRelationTypeLabel(it, options) })
+                                            reviewed.filter { it.target.transactionId == id && it.hasSplit }
+                                                .forEach { SelectedComponentSummary(it, accounts) }
                                         }
                                     }
-                                    CashMaintenanceConfirmation(state, accounts, categories, options, onConfirm, onDismiss, showActions = false)
+                                    if (choices.any { it.action == "ignore" }) {
+                                        Text(localizedText("cash_detail_reject"), style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                    CashMaintenanceConfirmation(state, accounts, categories, options, onConfirm, onDismiss, showActions = false) { items ->
+                                        if (items.isNotEmpty()) Text(localizedText("cash_merged_entry"), style = MaterialTheme.typography.titleMedium)
+                                        items.forEach { item ->
+                                            CashLedgerRow(
+                                                item.projectedLedgerRow("merged-${item.itemId}", categories, options),
+                                                checked = false, canWrite = false, sizeClass = WindowSizeClass.COMPACT,
+                                                selectionMode = false, lastInMonth = false, onChecked = {}, onOpen = {},
+                                                showSelection = false, showOpenAction = false,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             "conflict" -> {
@@ -548,17 +717,17 @@ private fun CashAssociationDialog(
                                     }
                                 }
                             }
-                            "reject", "remove" -> {
-                                Text(localizedText(if (view == "remove") "cash_detail_remove_effect" else "cash_detail_reject_effect"))
-                                if (view == "remove" && matches.size > 1) Column(Modifier.selectableGroup()) {
+                            "remove" -> {
+                                Text(localizedText("cash_detail_remove_effect"))
+                                if (matches.size > 1) Column(Modifier.selectableGroup()) {
                                     matches.forEach { choice -> AssociationRadio(suggestionRelationLabel(choice, options), chosenGroup == choice.suggestionId, !busy,
                                         "cash.association.remove-group-${choice.suggestionId}") { chosenGroup = choice.suggestionId; inherit = null } }
                                 }
                                 group?.let { choice ->
-                                    AssociationRelationSummary(choice.relations, records, options)
-                                    cashRelationMemberRecords(choice.members, records)?.forEach { RelatedRecordInformation(it.fields, accounts, categories, options) }
+                                    AssociationRelationSummary(choice.relations, options)
+                                    cashRelationMemberRecords(choice.members, records)?.forEach { AssociationRow(it.transactionId, it.fields, accounts, categories, options) }
                                 }
-                                if (view == "remove" && changes.isNotEmpty()) {
+                                if (changes.isNotEmpty()) {
                                     Text(localizedText("cash_detail_modified"), style = MaterialTheme.typography.titleSmall)
                                     changes.forEach { diff -> OutlinedCard(Modifier.fillMaxWidth()) {
                                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -580,20 +749,21 @@ private fun CashAssociationDialog(
                             "plans" -> {
                                 if (group != null) {
                                     Text(localizedText("cash_detail_suggested_options"), style = MaterialTheme.typography.titleSmall)
-                                    val candidates = group.candidates.ifEmpty { if ("accept" in group.allowedActions) listOf(ImportPairCandidate("direct", null, group.members, null, group.relations)) else emptyList() }
+                                    val candidates = group.candidates.ifEmpty { if ("accept" in group.allowedActions) listOf(ImportPairCandidate("direct", null, group.members, null, group.relations)) else emptyList() }.filter { initialCandidate == null || it.candidateId == initialCandidate }
                                     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        candidates.forEachIndexed { index, option ->
+                                        candidates.forEach { option ->
                                             val memberRecords = cashRelationMemberRecords(option.members, records)
-                                            OutlinedCard(Modifier.fillMaxWidth().testTag("cash.association.plan-${option.candidateId}"),
-                                                border = BorderStroke(1.dp, if (candidates.size == 1 || candidate == option.candidateId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)) {
+                                            AssociationChoice(option.candidateId, candidates.size == 1 || candidate == option.candidateId,
+                                                candidates.size > 1 && !busy && memberRecords != null, { candidate = option.candidateId },
+                                                Modifier.testTag("cash.association.plan-${option.candidateId}")) {
                                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                                     if (candidates.size == 1) Text(localizedText("cash_detail_selected_plan"), style = MaterialTheme.typography.labelMedium,
                                                         color = MaterialTheme.colorScheme.primary, modifier = Modifier.testTag("cash.association.single-selected"))
-                                                    else AssociationOptionHeader(localizedText("cash_detail_option", index + 1), candidate == option.candidateId, !busy && memberRecords != null, option.candidateId) { candidate = option.candidateId }
+
                                                     if (joint) Text(localizedText("cash_detail_joint_whole"), style = MaterialTheme.typography.labelMedium)
                                                     if (memberRecords == null) Text(ledgerErrorText("record_changed"), color = MaterialTheme.colorScheme.error)
-                                                    else AssociationTable(memberRecords.filterNot { it.transactionId == record.transactionId }, sizeClass, accounts, categories, options)
-                                                    AssociationRelationSummary(option.relations.ifEmpty { group.relations }, records, options)
+                                                    else AssociationTable(memberRecords.filterNot { it.transactionId == record.transactionId }, accounts, categories, options)
+                                                    AssociationRelationSummary(option.relations.ifEmpty { group.relations }, options)
                                                 }
                                             }
                                         }
@@ -604,30 +774,50 @@ private fun CashAssociationDialog(
                             }
                             "search" -> {
                                 if (mode == "add") {
-                                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().testTag("cash.association.relation-types")) {
-                                        listOf("payment_mirror", "refund_offset", "transfer_pair").forEachIndexed { index, value ->
-                                            SegmentedButton(kind == value, { kind = value },
-                                                SegmentedButtonDefaults.itemShape(index, 3), enabled = !busy, modifier = Modifier.testTag("cash.association.kind-$value")) { Text(cashRelationTypeLabel(value, options)) }
+                                    FlowRow(Modifier.fillMaxWidth().selectableGroup().testTag("cash.association.relation-types"),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        listOf("payment_mirror", "refund_offset", "transfer_pair").forEach { type ->
+                                            CashQuickFilter(cashRelationTypeLabel(type, options), kind == type,
+                                                "cash.association.kind-$type", compactLabel = false, enabled = !busy) { kind = type }
                                         }
                                     }
-                                } else {
-                                    if (group != null && cashDetailAlternativeCount(group) == 0) Text(cashSearchHint(group.kind, record))
-                                    Text(localizedText("cash_detail_locked_type") + suggestionRelationLabel(group ?: return@Column, options), modifier = Modifier.testTag("cash.association.locked-type"), style = MaterialTheme.typography.bodySmall)
                                 }
-                                OutlinedTextField(query, { query = it }, label = { Text(localizedText("cash_detail_search")) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("cash.association.search"))
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ChoicePicker(localizedText("cash_detail_account_id"), account, listOf("" to localizedText("copy_778fc8f994")) + accounts.map { it.id.toString() to it.name }, { account = it }, modifier = Modifier.weight(1f).testTag("cash.association.filter-account"))
-                                    OutlinedTextField(amount, { amount = it }, label = { Text(localizedText("copy_34943c40c9")) }, isError = invalidAmount,
-                                        supportingText = invalidAmountSupportingText(invalidAmount),
-                                        singleLine = true, modifier = Modifier.weight(1f).testTag("cash.association.filter-amount"))
-                                    if (!compact) DatePickerInput(date, { date = it }, localizedText("cash_detail_date"), modifier = Modifier.weight(1f), semanticId = "cash.association.filter-date")
+                                Text(localizedText("ledger_detail_current_record"), style = MaterialTheme.typography.titleMedium)
+                                AssociationCurrentRow(projection, record, accounts, categories, options)
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    BoxWithConstraints(Modifier.weight(1f)) {
+                                        LedgerSearchField(query, { query = it }, localizedText("cash_detail_search"),
+                                            localizedText("association_search_hint"), Modifier.fillMaxWidth(), maxWidth, "cash.association.search")
+                                    }
+                                    TextButton({ filterOpen = true }, Modifier.testTag("cash.association.filters")) {
+                                        Text(localizedText("copy_dcce9a144a"))
+                                        Icon(painterResource(Res.drawable.ic_keyboard_arrow_down), null)
+                                    }
                                 }
-                                if (compact) DatePickerInput(date, { date = it }, localizedText("cash_detail_date"), semanticId = "cash.association.filter-date")
+                                if (filterOpen) AssociationFilters(compact, accounts, account, amount, date, { filterOpen = false }) { a, m, d ->
+                                    account = a; amount = m; date = d; filterOpen = false
+                                }
+                                if (mode != "add") {
+                                    Text(localizedText("cash_detail_typed_matches", cashRelationTypeLabel(kind, options)),
+                                        modifier = Modifier.testTag("cash.association.locked-type"), style = MaterialTheme.typography.titleMedium)
+                                } else if (searchItems.isNotEmpty()) Text(localizedText("association_matches"), style = MaterialTheme.typography.titleMedium)
                                 val searchProgressLabel = localizedText("copy_fcabadb2a7")
                                 if (searching) CircularProgressIndicator(Modifier.semantics { contentDescription = searchProgressLabel })
                                 error?.let { code -> Text(ledgerErrorText(code), color = MaterialTheme.colorScheme.error); TextButton(onClick = { scope.launch { search() } }, enabled = !searching) { Text(localizedText("copy_e2d53a6d3a")) } }
-                                AssociationTable(searchItems, sizeClass, accounts, categories, options, selected?.transactionId, { selected = it; anchorPart = null; targetPart = null })
-                                if (!searching && error == null && searchItems.isEmpty()) Text(localizedText("copy_8eb3d2788b"))
+                                AssociationTable(searchItems, accounts, categories, options, selected?.transactionId, { selected = it; anchorPart = null; targetPart = null })
+                                if (!searching && !invalidAmount && error == null && fetched == filters && searchItems.isEmpty() && cursor == null) {
+                                    Text(localizedText(when (kind) {
+                                        "payment_mirror" -> "cash_no_payment"
+                                        "transfer_pair" -> "cash_no_transfer"
+                                        "refund_offset" -> "cash_no_refund"
+                                        else -> "copy_8eb3d2788b"
+                                    }))
+                                    if (listOf(query, account, amount, date).any(String::isNotBlank)) {
+                                        TextButton(onClick = { query = ""; account = ""; amount = ""; date = "" }) {
+                                            Text(localizedText("cash_reset_search"))
+                                        }
+                                    }
+                                }
                                 if (cursor != null) TextButton(onClick = { scope.launch { search(true) } }, enabled = !searching) { Text(localizedText("cash_detail_more")) }
                                 selected?.let { target ->
                                     val choices = cashAssociationChoices(record, target)
@@ -642,17 +832,16 @@ private fun CashAssociationDialog(
                     Row(Modifier.fillMaxWidth().then(if (compact) Modifier.height(56.dp).padding(horizontal = 24.dp) else Modifier.padding(24.dp)), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                         if (view == "search" && mode == "suggestion" && group != null && cashDetailAlternativeCount(group) > 0) TextButton(onClick = { selected = null; step = "plans" }, enabled = !busy,
                             modifier = Modifier.testTag("cash.association.back-suggestions")) { Text(localizedText("cash_detail_back_suggestions")) }
-                        if (view == "review") TextButton(onClick = { submitted = false; step = returnStep; onRestart() }, enabled = !busy,
+                        if (view == "review") TextButton(onClick = { if (initialCandidate != null && returnStep == "plans") onDismiss() else { submitted = false; step = returnStep; onRestart() } }, enabled = !busy,
                             modifier = Modifier.testTag("cash.association.back-preview")) { Text(localizedText("cash_detail_back")) }
-                        if (view != "stale") TextButton(onClick = onDismiss, enabled = !state.busy) { Text(localizedText(if (view == "unknown") "cash_detail_close" else "copy_4d0b4688c7")) }
+                        if (view !in setOf("stale", "review", "search")) TextButton(onClick = onDismiss, enabled = !state.busy) { Text(localizedText(if (view == "unknown") "cash_detail_close" else "copy_4d0b4688c7")) }
                         val selectedParts = selected?.let { cashAssociationChoice(record, it, anchorPart, targetPart) }
-                        val choiceLoaded = group?.let { g -> cashRelationChoicesLoaded(listOf(CashRelationDecision(g.suggestionId, "accept", candidateId = candidate)), listOf(g), records) } == true
-                        val canAct = !state.busy && (view !in setOf("review", "remove", "reject") || connection.canSubmit) && when (view) {
+                        val canAct = !state.busy && (view !in setOf("review", "remove") || connection.canSubmit) && when (view) {
                             "unknown" -> connection.canSubmit && onResolve != null
                             "stale" -> true
                             "review" -> ready && !cashHasUnresolvedEffects(state) && state.plan?.canCommit == true && state.plan.invalidatedChoices.isEmpty()
                             "conflict" -> activeConflicts.isNotEmpty() && activeConflicts.all { (field, values) -> common[field] in cashRelationCommonValues(field, values) }
-                            "remove", "reject" -> confirmationReady
+                            "remove" -> confirmationReady
                             "search" -> !invalidAmount && !joint && selected?.state == "posted" && !searching && selectedParts != null
                             "plans" -> group != null && "accept" in group.allowedActions && choiceLoaded
                             else -> false
@@ -667,7 +856,7 @@ private fun CashAssociationDialog(
                                 }
                                 "stale" -> "cash_detail_close_refresh"
                                 "review" -> "cash_confirm_save"; "conflict" -> "cash_detail_continue_review"
-                                "remove" -> "cash_detail_confirm_remove"; "reject" -> "cash_detail_confirm_reject"; else -> "cash_detail_preview"
+                                "remove" -> "cash_detail_confirm_remove"; else -> "association_preview_action"
                             })
                             val continueAction: () -> Unit = {
                                 when (view) {
@@ -680,13 +869,9 @@ private fun CashAssociationDialog(
                                         if (pending != null) { deferredDecision = null; onSave(listOf(pending.copy(commonFields = StructuredObject(common)))) }
                                         else onCommonFields(StructuredObject(common))
                                     }
-                                    "remove", "reject" -> onConfirm()
+                                    "remove" -> onConfirm()
                                     "search" -> selected?.let { requestPreview(); onAdd(CashRelationAddition(it.transactionId, it.rowRevision, selectedParts!!.anchorComponentId, selectedParts.targetComponentId, kind), suggestionId) }
-                                    "plans" -> group?.let {
-                                        val decision = CashRelationDecision(it.suggestionId, "accept", candidateId = candidate)
-                                        if (it.commonFieldConflicts.isNotEmpty()) { deferredDecision = decision; step = "conflict" }
-                                        else { requestPreview(); onSave(listOf(decision)) }
-                                    }
+                                    "plans" -> group?.let { previewRequested = true; previewSuggestion(it) }
                                 }
                             }
                             if (view == "remove") {
@@ -702,6 +887,26 @@ private fun CashAssociationDialog(
                 }
             }
         }
+    }
+    val dismiss: () -> Unit = { if (filterOpen) filterOpen = false else if (!state.busy) onDismiss() }
+    if (isWebPlatform) {
+        PlatformModalEscapeHandler(enabled = true, onEscape = dismiss)
+        WebRootOverlay(modal = true) {
+            val focus = remember { FocusRequester() }
+            WebOverlayHost(remember { WebOverlayController() }) {
+                Box(Modifier.fillMaxSize().semantics { dialog() }.focusRequester(focus).focusGroup()) {
+                    Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.32f))
+                        .clearAndSetSemantics { }
+                        .clickable(enabled = !compact, interactionSource = null, indication = null, onClick = dismiss))
+                    associationContent()
+                }
+            }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+        }
+    } else {
+        Dialog(onDismissRequest = dismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = !compact),
+            content = associationContent)
     }
 }
 
@@ -831,57 +1036,78 @@ private fun ComponentChoices(record: CashCurrentRecord, current: Boolean, accoun
 }
 
 @Composable
-private fun AssociationOptionHeader(label: String, selected: Boolean, enabled: Boolean, id: String, onSelect: () -> Unit) {
-    Row(Modifier.fillMaxWidth().selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
-        .testTag("cash.association.option-$id"), verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(selected, onClick = null, enabled = enabled)
-        Spacer(Modifier.width(8.dp))
-        Text(label, style = MaterialTheme.typography.titleSmall)
+internal fun SelectedAssociationRows(selected: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    Surface(color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth().semantics { this.selected = selected }) {
+        Column(Modifier.fillMaxWidth().ledgerSelectionMark(selected, LocalFinanceColorRoles.current.accent), content = content)
     }
 }
 
 @Composable
-private fun AssociationTable(records: List<CashCurrentRecord>, sizeClass: WindowSizeClass, accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions,
-    selectedId: String? = null, onSelectRecord: ((CashCurrentRecord) -> Unit)? = null) {
+private fun AssociationChoice(
+    id: String, selected: Boolean, enabled: Boolean, onSelect: () -> Unit,
+    modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit,
+) {
+    val interactions = remember(id) { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
+    val focused by interactions.collectIsFocusedAsState()
+    val colors = MaterialTheme.colorScheme
+    val background = when {
+        selected -> colors.primaryContainer
+        enabled && (hovered || focused) -> colors.primary.copy(alpha = 0.08f)
+        else -> Color.Transparent
+    }
+    Surface(
+        selected = selected, enabled = enabled, onClick = onSelect, interactionSource = interactions,
+        color = background, contentColor = colors.onSurface,
+        modifier = modifier.fillMaxWidth().testTag("cash.association.option-$id").then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+            .semantics { role = Role.RadioButton },
+    ) {
+        Column(Modifier.fillMaxWidth().ledgerSelectionMark(selected, LocalFinanceColorRoles.current.accent), content = content)
+    }
+}
+
+@Composable
+private fun AssociationTable(records: List<CashCurrentRecord>, accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions,
+    selectedId: String? = null, onSelectRecord: ((CashCurrentRecord) -> Unit)? = null, relationLabels: List<String> = emptyList()) {
     if (records.isEmpty()) return
-    val selectable = onSelectRecord != null
-    val listState = rememberLazyListState()
-    CashWaterfallViewport(
-        listState = listState,
-        totalCount = records.size,
-        monthAt = { index -> records.getOrNull(index)?.let { localMonthKey(it.fields.fields["occurred_at"].cashText()) } },
-        monthPositions = emptyList(),
-        isOrdinalLoaded = { it in records.indices },
-        summaryForMonth = { null },
-        showTotals = false,
-        sizeClass = sizeClass,
-        showSelection = selectable,
-        auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
-        modifier = Modifier.fillMaxWidth()
-            .height(minOf(400, 88 + records.size * 112).dp)
-            .then(if (selectable) Modifier.selectableGroup() else Modifier),
-        minimumTableWidth = 1000.dp,
-    ) { headerLayout ->
-        LazyColumn(Modifier.fillMaxSize(), state = listState) {
-            items(records.size) { index ->
-                val record = records[index]
-                val month = localMonthKey(record.fields.fields["occurred_at"].cashText())
-                val first = index == 0 || month != localMonthKey(records[index - 1].fields.fields["occurred_at"].cashText())
-                val last = index == records.lastIndex || month != localMonthKey(records[index + 1].fields.fields["occurred_at"].cashText())
-                CashWaterfallItem(month, first, last, first && index > 0, null, false, sizeClass,
-                    selectable, CashLedgerAuxiliaryColumn.TYPE, headerLayout) {
-                    val f = record.fields.fields
-                    val enabled = record.state == "posted" && (!selectable || record.componentChoices.isNotEmpty())
-                    val item = CashLedgerRowContent(record.transactionId, f["occurred_at"].cashText(), f["counterparty"].cashText().orEmpty(), f["note"].cashText().orEmpty(),
-                        f["account_name"].cashText() ?: accounts.firstOrNull { it.id.toString() == f["account_id"].cashText() }?.name.orEmpty(),
-                        cashCategoryDisplayPath(categories.firstOrNull { it.id == f["category_id"].cashText() }),
-                        cashRecordTypeAndSubtypeLabel(f["record_type"].cashText(), f["record_subtype"].cashText(), options),
-                        null, record.confirmationStatus,
-                        cashAmountWithCurrencyLabel(f["amount"].cashText(), f["currency"].cashText()), f["amount"].cashText()?.startsWith("-") == true,
-                        showConfirmationStatus = false)
-                    val choose = { if (enabled) onSelectRecord?.invoke(record); Unit }
-                    CashLedgerRow(item, selectable && selectedId == record.transactionId, enabled, sizeClass, selectable, last,
-                        { choose() }, choose, showSelection = selectable, singleSelection = selectable, showOpenAction = selectable)
+    Column(Modifier.fillMaxWidth().then(if (onSelectRecord == null) Modifier else Modifier.selectableGroup())) {
+        records.distinctBy { it.transactionId }.forEach { record ->
+            val choose = onSelectRecord?.takeIf { record.state == "posted" && record.componentChoices.isNotEmpty() }
+            AssociationRow(record.transactionId, record.fields, accounts, categories, options,
+                selectedId == record.transactionId, choose?.let { { it(record) } }, relationLabels)
+        }
+    }
+}
+
+@Composable
+private fun AssociationFilters(compact: Boolean, accounts: List<Account>, account: String, amount: String, date: String,
+    onDismiss: () -> Unit, onApply: (String, String, String) -> Unit) {
+    var selected by remember { mutableStateOf(account) }
+    var value by remember { mutableStateOf(amount) }
+    var day by remember { mutableStateOf(date) }
+    val invalid = value.isNotBlank() && !isExactDecimalString(value)
+    val title = localizedText("copy_dcce9a144a")
+    AdaptiveTaskDialog(compact, title, onDismiss) {
+        Column(Modifier.fillMaxWidth()) {
+            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(20.dp))
+            HorizontalDivider()
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ChoicePicker(localizedText("cash_detail_account_id"), selected,
+                    listOf("" to localizedText("copy_778fc8f994")) + accounts.map { it.id.toString() to it.name },
+                    { selected = it }, modifier = Modifier.fillMaxWidth().testTag("cash.association.filter-account"))
+                OutlinedTextField(value, { value = it }, label = { Text(localizedText("copy_34943c40c9")) }, isError = invalid,
+                    supportingText = invalidAmountSupportingText(invalid), singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("cash.association.filter-amount"))
+                DatePickerInput(day, { day = it }, localizedText("cash_detail_date"), semanticId = "cash.association.filter-date")
+            }
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton({ selected = ""; value = ""; day = "" }) { Text(localizedText("copy_7b15e5e8e7")) }
+                Button({ onApply(selected, value, day) }, enabled = !invalid, modifier = Modifier.testTag("cash.association.apply")) {
+                    Text(localizedText("ledger_category_apply"))
                 }
             }
         }

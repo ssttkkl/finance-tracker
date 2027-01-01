@@ -120,7 +120,7 @@ test("金额筛选拒绝超限输入，重置只改草稿", async ({ page, reque
   const before = queries.length;
   const field = '[id="ledger.filter.amount-minimum"]';
   await typeIntoComposeInput(page, field, "9".repeat(21));
-  // Compose Web 的语义节点可能晚于画布更新。实际点击，检查弹窗仍在且没有发起查询。
+  await expect(byId(page, "ledger.filter.apply")).toBeEnabled();
   await click(page, "ledger.filter.apply");
   await expect(byId(page, "ledger.filter.reset")).toBeVisible();
   await page.screenshot({ path: info.outputPath("filter-too-long.png") });
@@ -234,7 +234,10 @@ test("手工转账写入时退出浏览器，冷启动核实原收据", async ({
       await click(page, "cash.create.mode-transfer");
       return byId(page, "cash.create.from-amount").isVisible();
     }).toBe(true);
+    await click(page, "cash.create.save");
+    await expect(byId(page, "cash.create.from-amount")).toHaveAccessibleName(/转出金额.*请输入金额/);
     await typeIntoComposeInput(page, '[id="cash.create.from-amount"]', "5.80");
+    await expect(byId(page, "cash.create.from-amount")).toHaveAccessibleName("转出金额");
     let wrote!: (value: { key: string; receiptId: string }) => void;
     const stored = new Promise<{ key: string; receiptId: string }>(resolve => { wrote = resolve; });
     await page.route("**/api/v1/cashflow/transfer/commands", async route => {
@@ -330,7 +333,8 @@ test("首笔记账内创建账户后保留金额并选中新账户", async ({ pa
   expect(items[0].amount).toMatch(/^-15\.80*$/);
   await click(page, `ledger.record-${items[0].projection_id}`);
   await click(page, "cash.current.edit");
-  await typeIntoComposeInput(page, '[id="cash.entry.amount"]', "-16.25", { replace: true });
+  await expect(byId(page, "cash.entry.amount")).toHaveText(/^15\.80*$/);
+  await typeIntoComposeInput(page, '[id="cash.entry.amount"]', "16.25", { replace: true });
   await page.mouse.move(190, 680);
   await page.mouse.wheel(0, 510);
   await typeIntoComposeInput(page, '[id="cash.entry.note"]', "交通费");
@@ -530,11 +534,12 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
   expect(renamed.ok()).toBe(true);
   expect(renamed.request().postDataJSON().expected_revision).toBe(revision);
   revision = (await renamed.json()).revision;
-  // Web 可能保留已关闭对话框的语义节点。固定视口点击画布上可见的刷新按钮。
   await page.waitForTimeout(850);
   await page.screenshot({ path: info.outputPath("category-refresh.png") });
   const refreshed = page.waitForResponse(response => response.url().endsWith("/cash-ledger/catalog"));
-  await page.mouse.click(140, 225);
+  // Web 独立对话框关闭后可能暂留旧语义节点，固定视口下回退到分类提示内的刷新按钮。
+  if (await byId(page, "cash-category.refresh").isVisible()) await click(page, "cash-category.refresh");
+  else await page.mouse.click(140, 177);
   const reloaded = (await (await refreshed).json()).categories;
   expect(reloaded.revision).toBe(revision);
   expect(reloaded.items[0]).toMatchObject({ id: ids[0], name: "吃饭" });
@@ -755,8 +760,8 @@ for (const { mixed, bank, credit } of [
     expect(await (await planned).json()).toMatchObject({ posted_count: mixed ? 1 : 0, draft_count: 0 });
     // 重新打开同一预览，验证跳过原因也能恢复。
     await page.reload();
-    await click(page, "cash.import.processing");
-    const details = byId(page, "cash.import.processing-details");
+    await click(page, "cash.import.filter-skip");
+    const details = byId(page, "cash.import.items");
     await expect(details).toContainText(bank ? "账单币种缺失或无法识别，已跳过" : "收支方向缺失或无法识别，已跳过");
     if (credit) {
       await expect(details).toContainText("金额缺失或无效，已跳过");
@@ -929,12 +934,16 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   await page.screenshot({ path: info.outputPath("accounts.png") });
   const planned = page.waitForResponse(r => r.url().endsWith("/cash-import/plans"));
   const items = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/items") &&
-    r.request().postDataJSON().confirmation_status === "pending");
+    r.request().postDataJSON().confirmation_status === "all");
   await click(page, "cash.import.review");
   expect((await planned).request().postDataJSON().account_selections).toHaveLength(2);
   expect(await (await planned).json()).toMatchObject({ posted_count: 1, draft_count: 1 });
   const preview = (await (await items).json()).items;
-  expect(preview).toMatchObject([{ occurred_at: "2024-12-31T16:01:00+00:00", amount: "-100" }]);
+  expect(preview).toHaveLength(2);
+  expect(preview).toContainEqual(expect.objectContaining({ occurred_at: "2024-12-31T16:01:00+00:00", amount: "-100" }));
+  await expect(page.getByRole("button", { name: "全部 2", exact: true })).toBeVisible();
+  await clickStableComposeTarget(page, page.getByRole("button", { name: "草稿 1", exact: true }));
+  await expect(page.locator('[id^="ledger.record-import-"]:visible')).toHaveCount(1);
   await page.waitForTimeout(650);
   await page.screenshot({path:info.outputPath("preview.png")});
   // 恢复预览期间让目录请求保持挂起，避免遗漏尚未读取的账户操作。
@@ -956,11 +965,11 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
     releaseCatalog();
   }
   await expect(byId(page, "cash.import.confirm")).toBeEnabled();
-  const reviewRow = page.locator('[id^="ledger.record-import-"]:visible').first();
-  await expect(reviewRow).toContainText("请补充各账户金额");
+  const reviewRow = page.locator('[id^="ledger.record-import-"]:visible').filter({ hasText: "草稿" });
+  await expect(reviewRow).toContainText("缺少各账户金额");
   await expect(page.getByText("补齐信息", {exact: true})).toHaveCount(0);
   await clickStableComposeTarget(page, reviewRow);
-  await expect(byId(page, "cash.import.status")).toContainText("请补充各账户金额");
+  await expect(byId(page, "cash.import.status")).toContainText("缺少各账户金额");
   await expect(byId(page, "cash.import.amount")).toContainText("-100 CNY");
   await expect(byId(page, "cash.import.components")).toContainText(/余额.*待补金额.*花呗.*待补金额/);
   await expect(byId(page, "cash.draft.editor")).toHaveCount(0);
@@ -1102,6 +1111,10 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   };
   const amounts = page.locator('[id^="cash.draft.allocation-"][id$="-amount"]');
   await expect(amounts).toHaveCount(2);
+  await revealDraftControl("cash.draft.finalize");
+  await click(page, "cash.draft.finalize");
+  await expect(byId(page, "cash.draft.allocation-0-amount.warning")).toContainText("请输入金额");
+  await expect(amounts.first()).toBeInViewport();
   await revealDraftControl("cash.draft.allocation-1-amount");
   await page.screenshot({ path: info.outputPath("editing.png") });
   const secondAmount = "cash.draft.allocation-1-amount";
@@ -1140,7 +1153,10 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   await page.screenshot({ path: info.outputPath("saved-draft.png") });
   await expect(byId(page, "cash.current.pending-draft")).toContainText("待确认", {timeout:2500});
   await expect(byId(page, "cash.current.pending-draft")).not.toContainText("请补充");
+  await click(page, "ledger.record-panel.close");
   await expect(draft).toBeVisible();
+  await clickStableComposeTarget(page, draft);
+  await expect(byId(page, "cash.current.pending-draft")).toContainText("待确认");
   await expect(byId(page, "cash.draft.editor")).toBeVisible();
   await page.waitForTimeout(500);
   await revealDraftControl("cash.draft.allocation-1-amount");
@@ -1337,9 +1353,9 @@ test("现金金额错误显示、聚焦并在修正后清除", async ({ page }, 
   await expect(save).toBeEnabled();
   await clickStableComposeTarget(page, save);
 
-  const summary = byId(page, "cash.create.field-errors");
+  const summary = byId(page, "cash.create.amount");
   await expect(summary).toBeVisible();
-  await expect(summary).toContainText("金额格式无效");
+  await expect(summary).toHaveAccessibleName(/金额格式无效/);
   await expect.poll(() => page.evaluate(() => {
     let active = document.activeElement;
     while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
@@ -1347,14 +1363,14 @@ test("现金金额错误显示、聚焦并在修正后清除", async ({ page }, 
   })).toBe("abc");
 
   await typeIntoComposeInput(page, '[id="cash.create.note"]', "只改备注");
-  await expect(summary).toContainText("金额格式无效");
+  await expect(summary).toHaveAccessibleName(/金额格式无效/);
 
   await clickStableComposeTarget(page, byId(page, "cash.create.amount"));
   await page.keyboard.press("ControlOrMeta+A");
   await page.keyboard.press("Backspace");
   await page.keyboard.insertText("12");
   await expect(byId(page, "cash.create.amount")).toHaveText("12");
-  await expect(summary).toHaveCount(0);
+  await expect(summary).not.toHaveAccessibleName(/金额格式无效/);
   await page.screenshot({ path: info.outputPath("cash-field-error-focus-clear.png") });
 });
 

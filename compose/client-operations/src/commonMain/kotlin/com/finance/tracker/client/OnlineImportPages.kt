@@ -41,10 +41,13 @@ internal fun readOnlineProcessing(input: OnlineProcessingRequestDto, response: C
     val page = readClientResponse(OnlineProcessingPageDto.serializer(), response)
     if (page.sessionId != input.sessionId || page.planId != input.planId ||
         page.sessionId.isBlank() || page.planId.isBlank()) invalid()
-    checkWindow(null, input.cursor, input.limit, page.startIndex, page.totalCount, page.items.size, page.nextCursor)
+    checkWindow(input.startIndex, input.cursor, input.limit, page.startIndex, page.totalCount, page.items.size, page.nextCursor)
     val refs = mutableSetOf<String>()
     for (row in page.items) {
-        if (row.rowRef.isBlank() || !refs.add(row.rowRef) || row.fileRef.isBlank() ||
+        if ((input.originalRowRef == null && row.sourcePayload != null) ||
+            (input.originalRowRef != null && (row.rowRef != input.originalRowRef || input.limit != 1)) ||
+            (input.group != null && (input.group == "skip") != (row.plannedAction == "skip")) ||
+            row.rowRef.isBlank() || !refs.add(row.rowRef) || row.fileRef.isBlank() ||
             row.plannedAction !in setOf("skip","duplicate","duplicate_in_batch") ||
             row.code.isBlank() || row.message.isBlank() ||
             (row.positionKind == null) != (row.rowNumber == null) ||
@@ -103,7 +106,13 @@ private fun checkPlanRow(item: OnlinePlanRowDto, status: String) {
         item.rowRef.isBlank() || item.amount.isBlank() || item.currency.isBlank() ||
         item.occurredAt.isBlank() || (item.recordType.isBlank() && !missingType) ||
         item.confirmationStatus !in setOf("confirmed","pending") ||
-        status != "all" && item.confirmationStatus != status ||
+        !when (status) {
+            "all" -> true
+            "draft" -> item.anticipatedState == "draft"
+            "relation" -> "relation_pending" in item.issueCodes
+            "deferred" -> "source_update_pending" in item.issueCodes
+            else -> item.confirmationStatus == status
+        } ||
         item.anticipatedState !in setOf("posted","draft") ||
         !item.isUpdate && item.anticipatedState == "posted" && !item.statisticsEligible && item.netAmount == null ||
         item.isUpdate && (item.anticipatedState != "posted" || item.statisticsEligible ||

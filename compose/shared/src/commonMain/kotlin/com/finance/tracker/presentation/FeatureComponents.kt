@@ -3,6 +3,8 @@ package com.finance.tracker.presentation
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
 import com.finance.tracker.resources.Res
+import com.finance.tracker.resources.ic_check
+import androidx.compose.ui.semantics.selected
 import com.finance.tracker.resources.ic_close
 
 import androidx.compose.foundation.layout.Arrangement
@@ -459,12 +461,13 @@ internal fun ChoicePicker(
                 }
                 DropdownMenuItem(
                     text = { Text(optionLabel) },
+                    trailingIcon = if (optionValue == value) ({ Icon(painterResource(Res.drawable.ic_check), null) }) else null,
                     enabled = menuEnabled,
                     onClick = {
                         onSelected(optionValue)
                         updateExpanded(false)
                     },
-                    modifier = itemModifier(index).testTag("choice-option-$optionValue"),
+                    modifier = itemModifier(index).semantics { selected = optionValue == value }.testTag("choice-option-$optionValue"),
                     contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding,
                 )
             }

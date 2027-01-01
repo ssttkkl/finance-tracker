@@ -107,8 +107,8 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
         }.sortedByDescending { it.display.occurredAt.orEmpty() }
         val pending = items.count { it.confirmationStatus == "pending" }.toLong()
         val monthlySummaries = demoImportMonthlySummaries(items, details.toMap())
-        val plan = ImportPlan(id, sessionId, version, "2099-01-01T00:00:00Z", mapOf("create_posted" to items.size.toLong() - pending, "create_draft" to pending),
-            mapOf("all" to items.size.toLong(), "pending" to pending, "confirmed" to items.size.toLong() - pending), true, items,
+        val plan = ImportPlan(id, sessionId, version, "2099-01-01T00:00:00Z", mapOf("create_posted" to items.size.toLong() - pending, "save_draft" to pending),
+            mapOf("all" to items.size.toLong(), "pending" to pending, "draft" to pending, "confirmed" to items.size.toLong() - pending), true, items,
             old.files.map { ImportPlanFile(it.fileRef, it.displayName, it.status, it.recognizedRowCount, it.issues, null, it.canRetry) }, null, emptyList(), monthlySummaries)
         plans[id] = plan; this.choices[id] = choices; fields[id] = details
         contexts[sessionId] = old.copy(revision = version, lastPlanId = id, lastChoices = choices)
@@ -116,7 +116,7 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
     }
     override suspend fun plan(planId: String) = plans[planId] ?: fail("plan_not_found", 404)
     override suspend fun items(planId: String, cursor: String?, limit: Int, confirmationStatus: String, startIndex: Int?) : ImportItemPage {
-        val values = plan(planId).items.filter { confirmationStatus == "all" || it.confirmationStatus == confirmationStatus }
+        val values = plan(planId).items.filter { confirmationStatus == "all" || it.confirmationStatus == confirmationStatus || (confirmationStatus == "draft" && it.anticipatedState == "draft") }
         val offset = startIndex ?: 0
         return ImportItemPage(values.drop(offset).take(limit), null, offset, values.size)
     }

@@ -213,12 +213,7 @@ internal fun cashEvidenceSourceLabel(evidence: Evidence): String {
 @Composable
 internal fun cashEvidenceSourceTypeLabel(value: String): String = when (value.lowercase()) {
     "manual" -> localizedText("cash_source_manual")
-    "alipay" -> localizedText("cash_source_alipay")
-    "wechat", "wechatpay", "wechat_pay" -> localizedText("cash_source_wechat")
-    "bank" -> localizedText("cash_source_bank")
-    "icbc_asia" -> localizedText("cash_source_icbc_asia")
-    "icbc_credit" -> localizedText("cash_source_icbc_credit")
-    else -> localizedText("cash_source_imported")
+    else -> cashImportSourceChannelLabel(value)
 }
 
 internal fun cashCurrentRecordOccurredAt(record: CashCurrentRecord, projection: CashProjection?): String? =

@@ -58,14 +58,32 @@ private suspend fun FinanceApiClient.openOnlineImportPlan(
             "save_draft" to summary.draftCount.toLong(),
             "update_posted" to summary.updatedCount.toLong(), "defer_update" to summary.deferredCount.toLong(),
             "duplicate" to summary.duplicateCount.toLong(), "skip" to summary.skippedCount.toLong()),
-        itemCounts = groups.mapValues { it.value.count.toLong() }, canCommit = summary.canCommit,
+        itemCounts = groups.mapValues { it.value.count.toLong() } + mapOf(
+            "draft" to summary.draftCount.toLong(), "deferred" to summary.deferredCount.toLong(),
+            "relation" to summary.pending.count.toLong() - summary.draftCount - summary.deferredCount,
+            "duplicate" to summary.duplicateCount.toLong(), "skip" to summary.skippedCount.toLong()), canCommit = summary.canCommit,
         items = emptyList(), files = files, nextCursor = null, invalidatedChoices = emptyList(),
-        monthlySummaries = groups.mapValues { (_, group) -> group.months.map { it.toDomain() } })
+        monthlySummaries = groups.mapValues { (_, group) -> group.months.map { it.toDomain() } } +
+            ("relation" to summary.pending.months.map { it.toDomain() }))
 }
 
 internal suspend fun FinanceApiClient.onlineImportItems(
     plan: ImportPlan, cursor: String?, limit: Int, status: String, start: Int?,
 ): ImportItemPage {
+    if (status == "duplicate" || status == "skip") {
+        val page = planRequest { token, workspace ->
+            onlinePlanProcessing(token, workspace, OnlineProcessingRequestDto(plan.sessionId, plan.planId, limit, cursor, status, start))
+        }
+        if (page.totalCount.toLong() != plan.itemCounts[status]) invalidPlan()
+        return ImportItemPage(page.items.mapIndexed { offset, row ->
+            val file = plan.files.singleOrNull { it.fileRef == row.fileRef } ?: invalidPlan()
+            val reason = ImportProcessingDetail(row.fileRef, row.plannedAction, row.message, row.positionKind, row.rowNumber)
+            ImportProjectedItem(row.rowRef, "excluded", status,
+                ImportDisplay(row.occurredAt, row.amount, row.currency, row.counterparty, null, emptyList()),
+                false, listOf(ImportMemberRef(row.rowRef, null)), emptyList(), true, fileRef = row.fileRef,
+                excluded = ImportExcludedRow(status, page.startIndex + offset, file.displayName, file.sourceType, reason))
+        }, page.nextCursor, page.startIndex, page.totalCount)
+    }
     val page = planRequest { token, workspace ->
         onlinePlanItems(token, workspace, OnlineItemsRequestDto(plan.sessionId, plan.planId, limit, cursor, start, status))
     }
@@ -119,6 +137,17 @@ private fun OnlinePlanPeerDto.summary(action: String): ImportMemberDetail {
 }
 
 internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selected: ImportProjectedItem): ImportItemDetail {
+    selected.excluded?.let { excluded ->
+        val page = planRequest { token, workspace ->
+            onlinePlanProcessing(token, workspace, OnlineProcessingRequestDto(plan.sessionId, plan.planId, 1, null,
+                excluded.group, excluded.index, selected.itemId))
+        }
+        val row = page.items.singleOrNull() ?: invalidPlan()
+        if (row.fileRef != selected.fileRef || page.totalCount.toLong() != plan.itemCounts[excluded.group]) invalidPlan()
+        val fields = buildJsonObject { put("source_payload", row.sourcePayload ?: JsonObject(emptyMap())) }
+        val member = ImportMemberDetail(row.rowRef, null, row.plannedAction, fields.toStructuredObject(), emptyList(), emptyList(), null)
+        return ImportItemDetail(selected.itemId, listOf(member), emptyList(), emptyList(), emptyList(), emptyList())
+    }
     val detail = planRequest { token, workspace ->
         onlinePlanDetail(token, workspace, OnlineDetailRequestDto(plan.sessionId, plan.planId, selected.itemId))
     }
@@ -160,6 +189,10 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
     val relations = detail.relations
     if (relations.isEmpty()) return current
     val projectedFields = buildJsonObject {
+        put("source_type", detail.sourceType)
+        put("record_type", selected.display.recordType)
+        put("record_subtype", selected.display.recordSubtype)
+        put("category_id", selected.display.categoryId)
         put("account_id", detail.accountId)
         put("components", Json.encodeToJsonElement(detail.components))
         put("amount", row.amount)

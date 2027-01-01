@@ -693,6 +693,9 @@ with tempfile.TemporaryDirectory() as temp:
         return row
     relation_history = [(relation_receipt, relation_result(relation_receipt))]
     related = pending_batch(relation_receipt,limit=20)
+    suggestions = page(start_index=0, filters={"state":"relation_pending"})
+    assert suggestions["total_count"] >= 2
+    assert all("relation_pending" in row["attention_codes"] for row in suggestions["items"])
     assert related["total_count"] == related["pending_relation_count"] == 2 and related["filters"]["import_receipt_id"] == relation_receipt
     pending = page(start_index=0, limit=20, filters={"confirmation_status": "pending"})
     for item in pending["items"]:
@@ -1742,6 +1745,13 @@ with tempfile.TemporaryDirectory() as temp:
     assert not online_page(plan,confirmation_status="confirmed")["items"]
     assert online_page(plan,confirmation_status="pending")["items"] == [item]
     assert online_page(plan,"processing")["items"][0]["planned_action"] == "duplicate_in_batch"
+    duplicate, = online_page(plan, "processing", group="duplicate")["items"]
+    assert not duplicate.get("source_payload")
+    original, = online_page(plan, "processing", group="duplicate", original_row_ref=duplicate["row_ref"])["items"]
+    assert original["source_payload"]
+    online_page(plan, "processing", group="duplicate", original_row_ref="wrong", status=400)
+    online_page(plan, "processing", group="duplicate", limit=2, original_row_ref=duplicate["row_ref"], status=400)
+    online_page(plan, "processing", group="unknown", status=400)
     online_page(plan,limit=201,status=400)
     online_page(plan,start_index=2,status=400)
     online_page(plan,confirmation_status="unknown",status=400)
@@ -1798,6 +1808,10 @@ with tempfile.TemporaryDirectory() as temp:
     assert summary(collision)["skipped_count"] == 2
     dropped = online_page(collision,"processing")
     assert dropped["total_count"] == 2 and dropped["items"][0]["planned_action"] == "skip"
+    skip_group = online_page(collision, "processing", group="skip")
+    assert skip_group["total_count"] == 2 and not skip_group["items"][0].get("source_payload")
+    online_page(collision, "processing", group="duplicate", cursor=skip_group["next_cursor"], status=400)
+    online_page(collision, "processing", group="skip", start_index=1, original_row_ref=skip_group["items"][0]["row_ref"], status=400)
     dropped2 = online_page(collision,"processing",cursor=dropped["next_cursor"])
     assert dropped2["next_cursor"] is None and dropped2["items"][0]["row_ref"] != dropped["items"][0]["row_ref"]
     assert dropped["items"][0]["file_ref"] != dropped2["items"][0]["file_ref"]
@@ -1820,7 +1834,9 @@ with tempfile.TemporaryDirectory() as temp:
         skipped, = online_page(checked,"processing")["items"]
         assert skipped["planned_action"] == "skip" and skipped["code"] == "direction_unrecognized"
         assert (skipped.get("position_kind"), skipped.get("row_number")) == ("csv_record", 4)
-        assert set(skipped) == {"row_ref", "file_ref", "planned_action", "code", "message", "position_kind", "row_number"}
+        display_keys = {"occurred_at", "amount", "currency", "counterparty", "source_payload"}
+        assert set(skipped) - display_keys == {"row_ref", "file_ref", "planned_action", "code", "message", "position_kind", "row_number"}
+        assert all(skipped.get(field) is None for field in display_keys)
         assert all(value not in json.dumps(skipped, ensure_ascii=False) for value in ["WX01", "朋友", "午饭", "direction.csv"])
         totals = summary(checked)
         assert totals["skipped_count"] == 1 and totals["all"]["count"] == int(mixed)
@@ -2084,6 +2100,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert history["next_after"] is None and history["projection_refs"] == []
         assert result["transaction_id"] is None
     pending = pending_batch(receipt)
+    assert page(start_index=0, filters={"confirmation_status":"confirmed"})["pending_item_count"] == 0
     assert pending["pending_item_count"] == pending["total_count"] == 1
     assert pending["pending_relation_count"] == 0
     assert pending["items"][0]["projection_id"] == results(first)["projection_refs"][0]["projection_id"]

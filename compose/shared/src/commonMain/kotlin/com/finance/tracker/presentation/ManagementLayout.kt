@@ -40,6 +40,7 @@ internal fun ManagementLayout(
         snackbar = snackbar,
         sizeClass = sizeClass,
         tagPrefix = "management",
+        useBottomSheet = true,
         screenTag = "workspace-management.screen",
         snackbarTag = "workspace-management.snackbar",
         status = status,

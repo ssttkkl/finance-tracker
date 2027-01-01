@@ -6,6 +6,9 @@ import com.finance.tracker.domain.FinanceRepository
 import com.finance.tracker.domain.DomainFailure
 import com.finance.tracker.domain.FailureCategory
 
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -165,6 +168,7 @@ internal fun CashCategoryScreen(
     state.draft?.let { draft ->
         CategoryEditorDialog(
             draft, parentOptions, sizeClass, busy, if (state.refreshRequired) pageError else editorError,
+            state.editorErrorCode in setOf("category.invalid_name", "category.duplicate_name") && !state.refreshRequired,
             state.refreshRequired, viewModel::updateDraft, { if (!busy) viewModel.cancelEditor() },
             { if (state.refreshRequired) viewModel.load() else viewModel.save(canWrite) },
         )
@@ -273,7 +277,7 @@ private fun CategoryDirectory(
             var menuOpen by remember { mutableStateOf(false) }
             val requester = actionFocus.getOrPut(item.id) { FocusRequester() }
             HorizontalDivider()
-            Row(Modifier.fillMaxWidth().testTag("cash-category.row.${item.id}"), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().testTag("cash-category.row.${item.id}"), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(start = (if (search.isBlank()) (item.depth - 1) * 12 else 0).dp)) {
                     Text(item.name, style = MaterialTheme.typography.bodyLarge)
                     if (search.isNotBlank() && item.path.isNotEmpty()) {
@@ -329,6 +333,7 @@ private fun CategoryEditorDialog(
     sizeClass: WindowSizeClass,
     busy: Boolean,
     error: String?,
+    nameInvalid: Boolean,
     refreshRequired: Boolean,
     onChange: (CashCategoryDraft) -> Unit,
     onCancel: () -> Unit,
@@ -336,6 +341,7 @@ private fun CategoryEditorDialog(
 ) {
     val connection = LocalSessionConnection.current
     val compact = sizeClass == WindowSizeClass.COMPACT
+    val bringName = remember { BringIntoViewRequester() }
     val nameFocus = remember { FocusRequester() }
     val title = localizedText(if (draft.id == null) if (draft.parentId == null) "copy_982fa4706a" else "copy_e829c71fc6" else "copy_9ad1ea5822")
     PlatformModalEscapeHandler(enabled = isWebPlatform && !busy, onEscape = onCancel)
@@ -351,7 +357,7 @@ private fun CategoryEditorDialog(
                 shape = if (compact) androidx.compose.ui.graphics.RectangleShape else MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
-                Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+                Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
                     ModalHeader(
                         variant = if (compact) ModalHeaderVariant.FullScreenDialog else ModalHeaderVariant.BasicDialog,
                         onClose = onCancel, closeEnabled = !busy, closeTestTag = "cash-category.editor.close",
@@ -366,7 +372,9 @@ private fun CategoryEditorDialog(
                         SessionConnectionNotice()
                         OutlinedTextField(
                             value = draft.name, onValueChange = { onChange(draft.copy(name = it.take(40))) },
-                            modifier = Modifier.fillMaxWidth().focusRequester(nameFocus).testTag(SemanticIds.cashCategoryName)
+                            isError = nameInvalid,
+                            supportingText = if (nameInvalid && error != null) ({ Text(error) }) else null,
+                            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(bringName).focusRequester(nameFocus).testTag(SemanticIds.cashCategoryName)
                                 .accessibleTextFieldLabel(localizedText("copy_3fc303551e")),
                             label = { Text(localizedText("copy_3fc303551e")) }, singleLine = true, enabled = !busy,
                         )
@@ -381,7 +389,7 @@ private fun CategoryEditorDialog(
                             modifier = Modifier.fillMaxWidth().accessibleTextFieldLabel(localizedText("copy_7d11fd745d")),
                             label = { Text(localizedText("copy_7d11fd745d")) }, enabled = !busy,
                         )
-                        InlineError(error)
+                        if (!nameInvalid) InlineError(error)
                     }
                     if (compact) HorizontalDivider()
                     Row(
@@ -402,5 +410,11 @@ private fun CategoryEditorDialog(
             }
         }
     }
-    LaunchedEffect(Unit) { withFrameNanos { }; nameFocus.requestFocus() }
+    LaunchedEffect(nameInvalid) {
+        if (nameInvalid || error == null) {
+            withFrameNanos { }
+            nameFocus.requestFocus()
+            if (nameInvalid) bringName.bringIntoView()
+        }
+    }
 }

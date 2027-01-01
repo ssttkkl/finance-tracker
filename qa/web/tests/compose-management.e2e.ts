@@ -66,7 +66,7 @@ async function section(page: Page, key: string) {
   }, { message: `管理分组 ${key} 应显示在窗口上方` }).toBe(true);
 }
 
-test('管理共用目录在三类窗口定位分组，手机使用全屏目录', async ({ page }) => {
+test('管理共用目录在三类窗口定位分组，手机使用底部目录', async ({ page }) => {
   test.setTimeout(120_000);
   const diagnostics = captureBrowserDiagnostics(page);
   await installComposeApiFixtures(page);
@@ -80,10 +80,13 @@ test('管理共用目录在三类窗口定位分组，手机使用全屏目录',
     await page.screenshot({ path: path.join(evidence, `compose-management-${width}.png`) });
     if (width === 390) {
       await openDirectory(page);
+      await expect(id(page, 'management.directory.dialog')).toBeInViewport();
+      await page.waitForTimeout(450);
       const box = await id(page, 'management.directory.dialog').boundingBox();
       expect(box?.x).toBeCloseTo(0, 0);
       expect(box?.width).toBeCloseTo(width, 0);
-      expect(box?.height).toBeCloseTo(900, 0);
+      expect(box!.y).toBeGreaterThan(40);
+      expect(box!.height + box!.y).toBeCloseTo(900, 0);
       await page.screenshot({ path: path.join(evidence, `compose-directory-${width}.png`) });
       await page.waitForTimeout(350);
       const categories = (await composeTargetBounds(page, id(page, 'management.directory.item.categories')));
@@ -92,10 +95,10 @@ test('管理共用目录在三类窗口定位分组，手机使用全屏目录',
       const selected = await page.screenshot({ clip: marker(workspace) });
       await click(page, id(page, 'management.directory.item.categories'));
       await page.waitForTimeout(350);
-      // The disposed Popup leaves a stale semantics mirror (CMP-10623).
-      // At this fixed 390×900 viewport, exercise the rendered category search
-      // and require native focus: an open full-screen directory would block it.
-      await page.mouse.click(195, 190);
+      await expect(id(page, 'management.directory.dialog')).toHaveCount(0);
+      await expect(id(page, 'management.section.categories')).toBeInViewport();
+      await page.screenshot({ path: path.join(evidence, 'p1-category.png') });
+      await clickStableComposeTarget(page, id(page, 'cash-category.search'));
       await expect.poll(() => page.evaluate(() => {
         let active = document.activeElement;
         while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
@@ -103,10 +106,8 @@ test('管理共用目录在三类窗口定位分组，手机使用全屏目录',
           && active.classList.contains('compose-backing-field') && active.value === '';
       })).toBe(true);
       await page.screenshot({ path: path.join(evidence, `compose-categories-${width}.png`) });
-      // CMP-10623: disposing a Popup stops the mirrored DOM syncing. Verify
-      // the actual Canvas action and active marker without treating stale DOM as UI.
-      await page.mouse.click(width - 28, 28);
-      await page.waitForTimeout(200);
+      await openDirectory(page);
+      await stableComposeBounds(page, id(page, 'management.directory.item.categories'));
       await page.screenshot({ path: path.join(evidence, 'compose-directory-selected-390.png') });
       await expect.poll(async () => (await page.screenshot({ clip: marker(categories) })).equals(selected),
         { intervals: [100], timeout: 5_000 }).toBe(true);
@@ -329,13 +330,12 @@ test('管理两级目录保持归属、父级定位与二级缩进', async ({ pa
     await page.screenshot({ path: path.join(evidence, `hierarchy-directory-${width}.png`) });
     await clickStableComposeTarget(page, id(page, 'management.directory.group.access'));
     if (width === 390) {
-      // Closing the Canvas directory can leave its semantics mirror behind.
-      // The page body mirror is also disposed. At this fixed viewport, open
-      // the rendered member role selector to prove it is positioned and usable.
+      await expect(id(page, 'management.directory.dialog')).toHaveCount(0);
+      await expect(id(page, 'management.section.members')).toBeInViewport();
       await page.waitForTimeout(350);
       const memberMenuRegion = { x: 20, y: 450, width: 340, height: 100 };
       const beforeMemberMenu = await page.screenshot({ clip: memberMenuRegion });
-      await page.mouse.click(120, 410);
+      await clickStableComposeTarget(page, id(page, 'workspace-management.member-role'));
       const memberRoles = id(page, 'choice-overlay-menu');
       await expect(memberRoles).toBeVisible();
       await expect(memberRoles).toContainText('可编辑');
@@ -346,8 +346,6 @@ test('管理两级目录保持归属、父级定位与二级缩进', async ({ pa
       await page.mouse.click(width - 28, 28);
       await page.waitForTimeout(200);
       await page.screenshot({ path: path.join(evidence, 'hierarchy-directory-reopened-390.png') });
-      // The second Popup can dispose the mirror as well. Reuse the directory
-      // geometry captured before it opened and compare the actual Canvas marker.
       const membersMarker = () => page.screenshot({ clip: markerClip(members) });
       await writeFile(path.join(evidence, 'hierarchy-marker-members-390.png'), await membersMarker());
       await expect.poll(async () => (await membersMarker()).equals(selected)).toBe(true);
@@ -518,4 +516,16 @@ test('手机成员邮箱不与权限争宽，删除提示使用改名后已保�
   await page.keyboard.press('Escape');
   await expect(id(page, 'workspace.management.delete-name')).toHaveCount(0);
   expect(calls.filter(c => c.method === 'DELETE')).toEqual([]);
+});
+
+test('可编辑成员能核对工作区名称和管理员权限', async ({ page }) => {
+  await installComposeApiFixtures(page, { initialSession: {
+    ...activeSession, workspaces: [{ id: 'workspace-1', name: '家庭账本', role: 'editor' }],
+  } });
+  await page.goto(`${root}/workspace-management`);
+  await expect(id(page, 'workspace-management.name')).toHaveText('家庭账本');
+  await expect(id(page, 'management.section.workspace')).toContainText('只有管理员能修改工作区名称和邀请成员');
+  await expect(id(page, 'management.save-name')).toHaveCount(0);
+  await openDirectory(page);
+  await expect(id(page, 'management.directory.item.danger')).toHaveCount(0);
 });

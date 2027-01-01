@@ -26,33 +26,30 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AlertDialogDefaults
-import androidx.compose.material3.BasicAlertDialog
-import androidx.compose.material3.BottomSheet
-import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,13 +63,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -82,14 +77,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,7 +92,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Size
@@ -116,10 +108,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.dialog
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -128,7 +117,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -136,14 +124,17 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
+import com.finance.tracker.core.design.FinanceColorRoles
 import com.finance.tracker.core.design.GeneratedTokens.Core.Space
 import kotlin.math.roundToInt
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 
 @Composable
-internal fun CashLedgerTaskOverlay(content: @Composable () -> Unit) {
-    if (isWebPlatform) WebRootOverlay(content = content) else content()
+internal fun CashLedgerTaskOverlay(modal: Boolean = false, content: @Composable () -> Unit) {
+    if (isWebPlatform && modal) WebRootOverlay(modal = true) {
+        WebOverlayHost(remember { WebOverlayController() }, content)
+    } else if (isWebPlatform) WebRootOverlay(content = content) else content()
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -622,7 +613,7 @@ internal fun CashLedgerScreen(
         }
     }
 
-    if (showCurrentDetail) CashLedgerTaskOverlay {
+    if (showCurrentDetail) CashLedgerTaskOverlay(modal = true) {
         val ref = currentState.record?.projectionRef
         var currentEvidence by remember(currentTask, ref, currentState.savedRevision, currentState.readRevision) { mutableStateOf<CashSourceEvidence?>(null) }
         var sourceError by remember(currentTask, ref, currentState.savedRevision, currentState.readRevision) { mutableStateOf<String?>(null) }
@@ -635,7 +626,8 @@ internal fun CashLedgerScreen(
             sourceError = null
             try {
                 val evidence = maintenanceRepository.sources(ref.projectionId)
-                if (evidence.projectionVersion != ref.projectionVersion || evidence.projection.projectionId != ref.projectionId) {
+                if (evidence.projectionVersion != ref.projectionVersion || evidence.projection.projectionId != ref.projectionId ||
+                    evidence.projection.memberCount > 1 && evidence.members.distinctBy { it.transactionId }.size != evidence.projection.memberCount) {
                     throw DomainFailure("record_changed", 409, FailureCategory.RECOVERABLE)
                 }
                 currentEvidence = evidence
@@ -916,7 +908,7 @@ internal fun CashLedgerGroupSurface(first: Boolean, last: Boolean, gapBefore: Bo
     )
 }
 
-internal enum class CashLedgerAuxiliaryColumn { TYPE }
+internal enum class CashLedgerAuxiliaryColumn { TYPE, SOURCE }
 
 @Composable
 internal fun CashLedgerTableHeader(
@@ -947,7 +939,7 @@ internal fun CashLedgerTableHeader(
         heading("copy_c3d92b20c8", CashLedgerColumn.ACCOUNT, SemanticIds.ledgerColumnAccount)
         heading("ledger_column_transaction_info", CashLedgerColumn.TRANSACTION, SemanticIds.ledgerColumnTransactionInfo)
         heading("copy_435c5259e4", CashLedgerColumn.CATEGORY, SemanticIds.ledgerColumnCategory)
-        val type = if (sizeClass == WindowSizeClass.REGULAR) "ledger_column_type_short" else "copy_e81089915c"
+        val type = if (auxiliaryColumn == CashLedgerAuxiliaryColumn.SOURCE) "cash_detail_source" else if (sizeClass == WindowSizeClass.REGULAR) "ledger_column_type_short" else "copy_e81089915c"
         heading(type, CashLedgerColumn.TYPE, SemanticIds.ledgerColumnEconomicType)
         heading("copy_34943c40c9", CashLedgerColumn.AMOUNT, SemanticIds.ledgerColumnAmount)
     }
@@ -1063,15 +1055,17 @@ private fun ledgerPagingErrorCode(cause: Throwable): String = when (cause) {
 }
 
 @Composable
-private fun CashQuickFilter(
+internal fun CashQuickFilter(
     label: String,
     selected: Boolean,
     tag: String,
     compactLabel: Boolean,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     FilterChip(
+        enabled = enabled,
         selected = selected,
         onClick = onClick,
         modifier = modifier.testTag(tag),
@@ -1110,10 +1104,7 @@ private fun CashFilterPanel(
     var detailedVisible by remember { mutableStateOf(false) }
     val detailedFiltersLabel = localizedText("copy_dcce9a144a")
     val triggerFocus = remember { FocusRequester() }
-    val selectedType = when {
-        value.economicType.isNullOrEmpty() && !value.businessLabel.isNullOrEmpty() -> "internal_transfer"
-        else -> value.economicType.orEmpty()
-    }
+    val selectedType = value.quickType
     val orderedTypes = cashQuickEconomicTypes(typeOptions)
     var draft by remember { mutableStateOf(value) }
     var restoreTriggerFocus by remember { mutableStateOf(false) }
@@ -1129,26 +1120,13 @@ private fun CashFilterPanel(
         restoreTriggerFocus = isWebPlatform
     }
     val openDetailedFilters: () -> Unit = { draft = value; detailedVisible = true }
-    val applyDetailedFilters: () -> Unit = { onChange(draft); closeDetailedFilters() }
+    val applyDetailedFilters: (LedgerStatus) -> Unit = { onChange(draft.withLedgerStatus(it)); closeDetailedFilters() }
 
     val search: @Composable (Modifier, Dp) -> Unit = { modifier, availableWidth ->
         val label = localizedText("ledger_search_counterparty")
         val hint = if (availableWidth < 224.dp) localizedText("ledger_search_short") else label
-        val fill = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.075f)
-        OutlinedTextField(
-            value = value.counterparty.orEmpty(),
-            onValueChange = { onChange(value.copy(counterparty = it.ifBlank { null })) },
-            modifier = modifier.accessibleTextFieldLabel(label).testTag(SemanticIds.ledgerSearch),
-            placeholder = { Text(hint, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            leadingIcon = if (availableWidth < 116.dp) null else {
-                { Icon(painterResource(Res.drawable.ic_search), null, Modifier.size(20.dp)) }
-            },
-            shape = RoundedCornerShape(50),
-            colors = OutlinedTextFieldDefaults.colors(
-                unfocusedContainerColor = fill, focusedContainerColor = fill, unfocusedBorderColor = Color.Transparent,
-            ),
-            singleLine = true,
-        )
+        LedgerSearchField(value.counterparty.orEmpty(), { onChange(value.copy(counterparty = it.ifBlank { null })) },
+            label, hint, modifier, availableWidth, SemanticIds.ledgerSearch)
     }
     val quickFilters: @Composable (Modifier, Boolean) -> Unit = { modifier, compactLabel ->
         Row(modifier, verticalAlignment = Alignment.CenterVertically) {
@@ -1174,13 +1152,13 @@ private fun CashFilterPanel(
                         VerticalDivider(Modifier.padding(horizontal = Space.Token1).height(18.dp).testTag("ledger.filter.pending-divider"))
                     }
                     CashQuickFilter(localizedText("ledger_quick_all_types"), selectedType.isEmpty(), "${SemanticIds.ledgerQuickType}-all", compactLabel) {
-                        onChange(value.copy(economicType = null, businessLabel = null))
+                        onChange(value.withQuickType(""))
                     }
                 }
                 orderedTypes.forEach { economicType ->
                     CashQuickFilter(cashEconomicTypeQuickFilterLabel(economicType), selectedType == economicType,
                         "${SemanticIds.ledgerQuickType}-$economicType", compactLabel) {
-                        onChange(value.copy(economicType = economicType, businessLabel = null))
+                        onChange(value.withQuickType(economicType))
                     }
                 }
             }
@@ -1221,7 +1199,7 @@ private fun CashFilterPanel(
     }
 
     if (detailedVisible) {
-        CashFilterDialog(compact, detailedFiltersLabel, closeDetailedFilters) {
+        AdaptiveTaskDialog(compact, detailedFiltersLabel, closeDetailedFilters) {
             CashDetailedFilters(
                 value = draft,
                 sizeClass = sizeClass,
@@ -1237,85 +1215,6 @@ private fun CashFilterPanel(
                 modifier = if (compact) Modifier.heightIn(max = 700.dp) else Modifier,
             )
         }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun CashFilterDialog(
-    compact: Boolean,
-    title: String,
-    onDismiss: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    PlatformModalEscapeHandler(enabled = isWebPlatform, onEscape = onDismiss)
-    val sheet = if (compact) rememberBottomSheetState(
-        initialValue = SheetValue.Hidden,
-        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-    ) else null
-    val panel: @Composable () -> Unit = {
-        Surface(
-            modifier = Modifier.widthIn(min = 280.dp, max = 560.dp).fillMaxWidth().semantics { paneTitle = title },
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = AlertDialogDefaults.TonalElevation,
-            content = content,
-        )
-    }
-    val dialogInsets = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(Space.Token6)
-    if (isWebPlatform) {
-        // 独立 Dialog 关闭后 Compose Web 不会恢复主页面的语义树。保留原画布，使用 M3 内嵌底部弹层。
-        WebRootOverlay(modal = true) {
-            CompositionLocalProvider(LocalWebFormMenus provides true) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Box(
-                        Modifier.matchParentSize().background(BottomSheetDefaults.ScrimColor)
-                            .focusProperties { canFocus = false }.clearAndSetSemantics { }
-                            .clickable(interactionSource = null, indication = null, onClick = onDismiss),
-                    )
-                    val focus = remember { FocusRequester() }
-                    val modal = Modifier.semantics { dialog() }.focusRequester(focus).focusGroup()
-                    LaunchedEffect(sheet) {
-                        sheet?.show()
-                        focus.requestFocus()
-                    }
-                    if (sheet != null) {
-                        BottomSheet(
-                            modifier = Modifier.align(Alignment.TopCenter).then(modal),
-                            state = sheet,
-                            onDismissRequest = onDismiss,
-                            // Web 默认手柄的 Tooltip 会打开独立窗口，拖动关闭后无法恢复账本语义。
-                            dragHandle = null,
-                            backHandlerEnabled = false,
-                            tonalElevation = 0.dp,
-                        ) {
-                            BottomSheetDefaults.DragHandle(
-                                Modifier.align(Alignment.CenterHorizontally)
-                                    .size(48.dp)
-                                    .clickable(
-                                        role = Role.Button,
-                                        onClickLabel = localizedText("copy_6c14bd7f6f"),
-                                        onClick = onDismiss,
-                                    )
-                                    .wrapContentSize(),
-                            )
-                            content()
-                        }
-                    } else {
-                        Box(dialogInsets.then(modal)) { panel() }
-                    }
-                }
-            }
-        }
-    } else if (sheet != null) {
-        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) { content() }
-    } else {
-        BasicAlertDialog(
-            onDismissRequest = onDismiss,
-            modifier = dialogInsets,
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-            content = panel,
-        )
     }
 }
 
@@ -1381,11 +1280,12 @@ private fun CashDetailedFilters(
     typeOptions: List<CashEconomicTypeFilterOption>,
     onReset: () -> Unit,
     onClose: () -> Unit,
-    onApply: () -> Unit,
+    onApply: (LedgerStatus) -> Unit,
     onInvalidAmount: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val compact = sizeClass == WindowSizeClass.COMPACT
+    var selectedStatus by remember { mutableStateOf(value.ledgerStatus) }
     var activeDatePicker by remember { mutableStateOf<String?>(null) }
     val accountFilter: @Composable (Modifier) -> Unit = { fieldModifier ->
         ChoicePicker(localizedText("copy_c3d92b20c8"), value.accountId.orEmpty(), listOf("" to localizedText("copy_c5e5d57837")) + accounts.map { it.id.toString() to it.name }, { onChange(value.copy(accountId = it.ifEmpty { null })) }, modifier = fieldModifier, semanticId = SemanticIds.ledgerFilterAccount)
@@ -1421,12 +1321,19 @@ private fun CashDetailedFilters(
             semanticId = SemanticIds.ledgerFilterComposition,
         )
     }
+    val minFocus = remember { FocusRequester() }
+    val maxFocus = remember { FocusRequester() }
+    val minView = remember { BringIntoViewRequester() }
+    val maxView = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    val invalidMin = value.amountMin != null && !isFilterAmount(value.amountMin)
+    val invalidMax = value.amountMax != null && !isFilterAmount(value.amountMax)
     val amountMinFilter: @Composable (Modifier) -> Unit = { fieldModifier ->
-        val invalid = value.amountMin != null && !isFilterAmount(value.amountMin)
+        val invalid = invalidMin
         OutlinedTextField(
             value = value.amountMin.orEmpty(),
             onValueChange = { onChange(value.copy(amountMin = it.ifBlank { null })) },
-            modifier = fieldModifier
+            modifier = fieldModifier.bringIntoViewRequester(minView).focusRequester(minFocus)
                 .onFocusLost(onFocusLost = { if (invalid) onInvalidAmount() })
                 .testTag(SemanticIds.ledgerFilterAmountMinimum)
                 .accessibleTextFieldLabel(localizedText("copy_d1e673ac4e")),
@@ -1437,11 +1344,11 @@ private fun CashDetailedFilters(
         )
     }
     val amountMaxFilter: @Composable (Modifier) -> Unit = { fieldModifier ->
-        val invalid = value.amountMax != null && !isFilterAmount(value.amountMax)
+        val invalid = invalidMax
         OutlinedTextField(
             value = value.amountMax.orEmpty(),
             onValueChange = { onChange(value.copy(amountMax = it.ifBlank { null })) },
-            modifier = fieldModifier
+            modifier = fieldModifier.bringIntoViewRequester(maxView).focusRequester(maxFocus)
                 .onFocusLost(onFocusLost = { if (invalid) onInvalidAmount() })
                 .testTag(SemanticIds.ledgerFilterAmountMaximum)
                 .accessibleTextFieldLabel(localizedText("copy_e84edb075b")),
@@ -1495,12 +1402,20 @@ private fun CashDetailedFilters(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (!compact) Spacer(Modifier.weight(1f))
-                TextButton(onClick = onReset, modifier = Modifier.testTag("ledger.filter.reset")) {
+                TextButton(onClick = { selectedStatus = LedgerStatus.All; onReset() }, modifier = Modifier.testTag("ledger.filter.reset")) {
                     Text(localizedText("copy_7b15e5e8e7"))
                 }
                 Spacer(if (compact) Modifier.weight(1f) else Modifier.width(Space.Token2))
-                Button(onClick = onApply,
-                    enabled = listOfNotNull(value.amountMin, value.amountMax).all(::isFilterAmount),
+                Button(onClick = {
+                    if (invalidMin || invalidMax) {
+                        (if (invalidMin) minFocus else maxFocus).requestFocus()
+                        scope.launch { (if (invalidMin) minView else maxView).bringIntoView() }
+                    } else onApply(selectedStatus)
+                },
+                    colors = if (invalidMin || invalidMax) ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ) else ButtonDefaults.buttonColors(),
                     modifier = Modifier.testTag("ledger.filter.apply")) { Text(localizedText("ledger_category_apply")) }
             }
         },
@@ -1516,6 +1431,25 @@ private fun CashDetailedFilters(
                 ).testTag("ledger.filter.content"),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
+            CashFilterGroup(localizedText("ledger_column_type_short"), "ledger.filter.type") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.Token1)) {
+                    for (type in listOf("") + cashQuickEconomicTypes(typeOptions)) {
+                        val label = if (type.isEmpty()) localizedText("ledger_quick_all") else cashEconomicTypeQuickFilterLabel(type)
+                        CashQuickFilter(label, value.quickType == type, "ledger.filter.type-${type.ifEmpty { "all" }}", false) {
+                            onChange(value.withQuickType(type))
+                        }
+                    }
+                }
+            }
+            CashFilterGroup(localizedText("ledger_status"), "ledger.filter.state") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.Token1)) {
+                    for (status in LedgerStatus.entries) {
+                        CashQuickFilter(localizedText(status.label), selectedStatus == status, "ledger.filter.state-$status", false) {
+                            selectedStatus = status
+                        }
+                    }
+                }
+            }
             CashFilterGroup(
                 title = localizedText("ledger_filter_group_time"),
                 semanticId = SemanticIds.ledgerFilterGroupTime,
@@ -1559,12 +1493,6 @@ private fun CashDetailedFilters(
                 semanticId = SemanticIds.ledgerFilterGroupCategory,
             ) {
                 categoryFilter(Modifier.fillMaxWidth())
-                ChoicePicker(localizedText("cash_confirmation_filter"), value.confirmationStatus.orEmpty(),
-                    listOf("" to localizedText("ledger_quick_all"), "pending" to localizedText("cash_confirmation_pending"), "confirmed" to localizedText("cash_confirmation_confirmed")),
-                    { onChange(value.withConfirmationStatus(it.ifEmpty { null })) }, modifier = Modifier.fillMaxWidth(), semanticId = "ledger.filter.confirmation")
-                ChoicePicker(localizedText("cash_record_state"), value.state.orEmpty(),
-                    listOf("" to localizedText("ledger_quick_all"), "draft" to localizedText("cash_state_draft"), "posted" to localizedText("cash_state_posted")),
-                    { onChange(value.copy(state = it.ifEmpty { null })) }, modifier = Modifier.fillMaxWidth(), semanticId = "ledger.filter.state")
             }
             CashFilterGroup(
                 title = localizedText("ledger_filter_group_account"),
@@ -1591,20 +1519,25 @@ private fun CashDetailedFilters(
 }
 
 @Composable
-private fun CashProjectionRow(
+internal fun CashProjectionRow(
     item: CashProjection, options: LedgerOptions, checked: Boolean, canWrite: Boolean, sizeClass: WindowSizeClass,
-    selectionMode: Boolean, lastInMonth: Boolean, onChecked: (Boolean) -> Unit, onOpen: () -> Unit,
+    selectionMode: Boolean, lastInMonth: Boolean, onChecked: (Boolean) -> Unit, onOpen: () -> Unit, showOpenAction: Boolean = true,
+    statusTags: List<CashLedgerRowStatusTag> = cashAttentionTags(item.state, item.confirmationStatus, item.attentionCodes),
 ) {
     val typeLabel = cashRecordTypeAndSubtypeLabel(item.recordType, item.recordSubtype, options)
         ?: cashProjectionEconomicTypeLabel(item)
     val businessLabel = item.businessLabel?.let { cashBusinessLabel(it) }
         ?.takeUnless { it in typeLabel.split("－") }
+    val source = if (item.confirmationStatus == "pending") {
+        (listOfNotNull(item.sourceType) + item.sourceTypes).filter(String::isNotBlank)
+            .distinct().map { cashEvidenceSourceTypeLabel(it) }.distinct().joinToString(" / ").ifBlank { null }
+    } else null
     CashLedgerRow(CashLedgerRowContent(item.projectionId, item.occurredAt, item.counterparty, item.note,
         cashProjectionAccountLabel(item), cashCategoryDisplayPath(item.category), typeLabel,
-        null, item.confirmationStatus, cashProjectionAmountLabel(item), item.amount?.startsWith("-") == true,
-        statusTags = cashAttentionTags(item.state, item.confirmationStatus, item.attentionCodes),
+        source, item.confirmationStatus, cashProjectionAmountLabel(item), item.amount?.startsWith("-") == true,
+        statusTags = statusTags,
         showConfirmationStatus = false, businessLabel = businessLabel, amountUnknown = item.amount == null),
-        checked, canWrite, sizeClass, selectionMode, lastInMonth, onChecked, onOpen)
+        checked, canWrite, sizeClass, selectionMode, lastInMonth, onChecked, onOpen, showOpenAction = showOpenAction)
 }
 
 internal data class CashLedgerRowContent(
@@ -1616,10 +1549,13 @@ internal data class CashLedgerRowContent(
     val auxiliaryColumn: CashLedgerAuxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
     val businessLabel: String? = null,
     val amountUnknown: Boolean = false,
+    val relationLabels: List<String> = emptyList(),
 )
 
 internal enum class CashLedgerRowStatusTag(val testKey: String, val labelId: String) {
     DRAFT("draft", "cash_import_draft_tag"),
+    DUPLICATE("duplicate", "import_group_duplicate"),
+    SKIPPED("skip", "import_group_skip"),
     NEEDS_REVIEW("needs-review", "cash_information_needs_review"),
     RELATION_PENDING("relation-pending", "cash_pair_suggestion"),
     IMPORT_RELATION_PENDING("relation-pending", "cash_detail_suggestion"),
@@ -1639,6 +1575,12 @@ internal fun cashAttentionTags(
     if (confirmationStatus == "pending" && isEmpty()) add(CashLedgerRowStatusTag.NEEDS_REVIEW)
 }
 
+internal val FinanceColorRoles.ledgerStatusText: Color
+    get() = foreground.copy(alpha = 0.16f).compositeOver(warning)
+
+private val CashLedgerRowContent.hasDraftReason: Boolean
+    get() = attentionSummary != null && CashLedgerRowStatusTag.DRAFT in statusTags
+
 @Composable
 private fun CashRowNote(item: CashLedgerRowContent) {
     if (item.note.isNotBlank()) {
@@ -1647,9 +1589,17 @@ private fun CashRowNote(item: CashLedgerRowContent) {
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
     }
-    item.attentionSummary?.let {
-        Text(it, Modifier.testTag("ledger.attention-${item.id}"), style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    item.attentionSummary?.let { summary ->
+        val modifier = Modifier.testTag("ledger.attention-${item.id}")
+        if (item.hasDraftReason) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                CashLedgerRowStatusTags(item, listOf(CashLedgerRowStatusTag.DRAFT))
+                Text(summary, modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium,
+                    color = LocalFinanceColorRoles.current.ledgerStatusText, fontWeight = FontWeight.Bold)
+            }
+        } else {
+            Text(summary, modifier, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -1696,6 +1646,11 @@ private fun CompactCashFields(item: CashLedgerRowContent, fieldLabels: Boolean) 
     }
 }
 
+internal fun Modifier.ledgerSelectionMark(selected: Boolean, accent: Color): Modifier =
+    if (selected) drawBehind {
+        drawRect(accent, size = Size(Space.Token1.toPx(), size.height))
+    } else this
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CashLedgerRow(
@@ -1723,16 +1678,20 @@ internal fun CashLedgerRow(
     val readableAmount = if (dark && warning) colors.foreground.copy(alpha = 0.22f).compositeOver(amountColor) else amountColor
     val recordModifier = Modifier.testTag("${SemanticIds.ledgerRecord}-${item.id}")
         .then(recordBackground?.let { Modifier.background(it) } ?: Modifier)
-        .then(if (checked) Modifier.drawBehind {
-            drawRect(colors.accent, size = Size(Space.Token1.toPx(), size.height))
-        } else Modifier)
+        .ledgerSelectionMark(checked, colors.accent)
     if (sizeClass == WindowSizeClass.COMPACT) {
         Column(
-            modifier = recordModifier.fillMaxWidth().combinedClickable(
-                enabled = (selectionMode && canWrite) || showOpenAction,
-                onClick = { if (selectionMode) onChecked(!checked) else onOpen() },
-                onLongClick = if (canWrite && !selectionMode) ({ onChecked(true) }) else null,
-            ),
+            modifier = recordModifier.fillMaxWidth().then(when {
+                singleSelection && selectionMode -> Modifier.selectable(
+                    selected = checked, enabled = canWrite, role = Role.RadioButton, onClick = { onChecked(true) },
+                )
+                !showOpenAction && !selectionMode -> Modifier
+                else -> Modifier.combinedClickable(
+                    enabled = (selectionMode && canWrite) || showOpenAction,
+                    onClick = { if (selectionMode) onChecked(!checked) else onOpen() },
+                    onLongClick = if (canWrite && !selectionMode) ({ onChecked(true) }) else null,
+                )
+            }),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = if (selectionMode && showSelection) 0.dp else 12.dp, end = 12.dp),
@@ -1757,6 +1716,7 @@ internal fun CashLedgerRow(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                        if (item.relationLabels.isNotEmpty()) RelationLabels(item.relationLabels, Modifier.widthIn(max = 104.dp))
                         Text(item.counterparty.ifBlank { "—" }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (item.amountUnknown) {
@@ -1867,15 +1827,18 @@ internal fun CashLedgerRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CashLedgerRowStatusTags(item: CashLedgerRowContent) {
-    if (item.statusTags.isEmpty()) return
+private fun CashLedgerRowStatusTags(
+    item: CashLedgerRowContent,
+    tags: List<CashLedgerRowStatusTag> = if (item.hasDraftReason) item.statusTags - CashLedgerRowStatusTag.DRAFT else item.statusTags,
+) {
+    if (tags.isEmpty()) return
     val colorRoles = LocalFinanceColorRoles.current
     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.Token1), verticalArrangement = Arrangement.spacedBy(Space.Token1)) {
-        item.statusTags.forEach { tag ->
+        tags.forEach { tag ->
             Surface(
                 modifier = Modifier.testTag("ledger.status-tag-${item.id}-${tag.testKey}"),
                 color = colorRoles.warning.copy(alpha = 0.12f),
-                contentColor = colorRoles.foreground.copy(alpha = 0.16f).compositeOver(colorRoles.warning),
+                contentColor = colorRoles.ledgerStatusText,
                 shape = MaterialTheme.shapes.small,
             ) {
                 Text(localizedText(tag.labelId), Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1883,4 +1846,55 @@ private fun CashLedgerRowStatusTags(item: CashLedgerRowContent) {
             }
         }
     }
+}
+
+private val CashFilters.quickType: String
+    get() = economicType.orEmpty().ifEmpty { if (businessLabel.isNullOrEmpty()) "" else "internal_transfer" }
+
+private fun CashFilters.withQuickType(type: String) =
+    copy(economicType = type.ifEmpty { null }, businessLabel = null)
+
+internal enum class LedgerStatus(val label: String) {
+    All("ledger_quick_all"), Normal("ledger_status_confirmed"), Draft("ledger_status_draft"), Suggestion("cash_detail_suggestion")
+}
+
+internal val CashFilters.ledgerStatus: LedgerStatus
+    get() = when {
+        state == "draft" -> LedgerStatus.Draft
+        state == "relation_pending" -> LedgerStatus.Suggestion
+        confirmationStatus == "confirmed" -> LedgerStatus.Normal
+        else -> LedgerStatus.All
+    }
+
+internal fun CashFilters.withLedgerStatus(status: LedgerStatus): CashFilters {
+    val confirmation = when {
+        status == LedgerStatus.Normal -> "confirmed"
+        confirmationStatus == "pending" -> "pending"
+        else -> null
+    }
+    return withConfirmationStatus(confirmation).copy(state = when (status) {
+        LedgerStatus.Draft -> "draft"
+        LedgerStatus.Suggestion -> "relation_pending"
+        else -> null
+    })
+}
+
+@Composable
+internal fun LedgerSearchField(query: String, onQuery: (String) -> Unit, label: String, hint: String,
+    modifier: Modifier, availableWidth: Dp, tag: String) {
+    val fill = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.075f)
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQuery,
+        modifier = modifier.accessibleTextFieldLabel(label).testTag(tag),
+        placeholder = { Text(hint, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = if (availableWidth < 116.dp) null else {
+            { Icon(painterResource(Res.drawable.ic_search), null, Modifier.size(20.dp)) }
+        },
+        shape = RoundedCornerShape(50),
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = fill, focusedContainerColor = fill, unfocusedBorderColor = Color.Transparent,
+        ),
+        singleLine = true,
+    )
 }

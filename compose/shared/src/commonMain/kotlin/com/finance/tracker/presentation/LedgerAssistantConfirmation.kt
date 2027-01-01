@@ -130,7 +130,7 @@ internal fun AssistantDraftCard(
                 if (validateAssistantCounterpartyAccount(specifiedAccount, format)) ordinary else ordinary +
                     CashFormError(if (specifiedAccount.isBlank()) "counterparty_account" else "counterparty_account_attrs", "assistant_check_fields")
             }
-        val visibleErrors = if (checkAttempt == 0) emptyMap() else validate().associate { it.field to localizedText(it.messageKey) }
+        val visibleErrors = if (checkAttempt == 0) emptyMap() else validate().associate { it.field to it.message() }
         val compact = sizeClass == WindowSizeClass.COMPACT
         fun payload(confirm: Boolean): JsonObject = buildJsonObject {
             val applicable = if (value("record_type") == "transfer") assistantTransferFields else assistantOrdinaryFields

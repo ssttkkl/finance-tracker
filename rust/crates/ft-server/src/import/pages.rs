@@ -30,7 +30,45 @@ pub(super) struct Index {
     confirmed: Vec<usize>,
     pending: Vec<usize>,
     skipped: Vec<usize>,
+    #[serde(default)]
+    groups: Option<ReviewGroups>,
 }
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ReviewGroups {
+    draft: Vec<usize>,
+    relation: Vec<usize>,
+    deferred: Vec<usize>,
+    duplicate: Vec<usize>,
+    skip: Vec<usize>,
+}
+
+impl ReviewGroups {
+    fn new(entry: &Entry, pending: &[usize], skipped: &[usize]) -> Self {
+        let mut groups = Self::default();
+        for &i in pending {
+            let row = &entry.plan.rows[i];
+            if row.assigned.draft {
+                groups.draft.push(i);
+            } else if matches!(entry.plan.outcomes[row.index], Outcome::Later) {
+                groups.deferred.push(i);
+            } else {
+                groups.relation.push(i);
+            }
+        }
+        for &i in skipped {
+            if matches!(
+                entry.plan.outcomes[i],
+                Outcome::Existing | Outcome::Repeated
+            ) {
+                groups.duplicate.push(i);
+            } else {
+                groups.skip.push(i);
+            }
+        }
+        groups
+    }
+}
+
 impl Index {
     pub(super) fn new(
         entry: &Entry,
@@ -47,11 +85,11 @@ impl Index {
         }
         ordered.sort_unstable_by(|a, b| b.cmp(a));
         let all: Vec<_> = ordered.into_iter().map(|(_, _, i)| i).collect();
-        let (pending, confirmed) = all
+        let (pending, confirmed): (Vec<_>, Vec<_>) = all
             .iter()
             .copied()
             .partition(|i| entry.plan.pending(&entry.plan.rows[*i]));
-        let skipped = entry
+        let skipped: Vec<_> = entry
             .plan
             .outcomes
             .iter()
@@ -64,9 +102,27 @@ impl Index {
             names: BTreeMap::new(),
             all,
             confirmed,
+            groups: Some(ReviewGroups::new(entry, &pending, &skipped)),
             pending,
             skipped,
         })
+    }
+
+    pub(super) fn restore_groups(&mut self, entry: &Entry) -> FtResult<()> {
+        if self.groups.is_none() {
+            if self.pending.iter().any(|&i| {
+                entry
+                    .plan
+                    .rows
+                    .get(i)
+                    .is_none_or(|row| row.index >= entry.plan.outcomes.len())
+            }) || self.skipped.iter().any(|&i| i >= entry.plan.outcomes.len())
+            {
+                return Err(changed());
+            }
+            self.groups = Some(ReviewGroups::new(entry, &self.pending, &self.skipped));
+        }
+        Ok(())
     }
 
     fn items(&self, filter: &str) -> FtResult<&[usize]> {
@@ -263,7 +319,18 @@ pub(crate) async fn online_plan_items(
     let input: OnlineItemsRequest = request_body(request).await?;
     let (entry, _) = load(&state, &access, &input.session_id, &input.plan_id).await?;
     let index = entry.online.as_ref().ok_or_else(changed)?;
-    let indices = index.items(&input.confirmation_status)?;
+    let group = input.confirmation_status.as_str();
+    let indices = match group {
+        "draft" | "relation" | "deferred" => {
+            let groups = index.groups.as_ref().ok_or_else(changed)?;
+            match group {
+                "draft" => &groups.draft,
+                "relation" => &groups.relation,
+                _ => &groups.deferred,
+            }
+        }
+        _ => index.items(group)?,
+    };
     let range = window(
         &input.plan_id,
         &input.confirmation_status,
@@ -294,12 +361,22 @@ pub(crate) async fn online_plan_processing(
 ) -> ApiResult<OnlineProcessingPage> {
     let input: OnlineProcessingRequest = request_body(request).await?;
     let (entry, _) = load(&state, &access, &input.session_id, &input.plan_id).await?;
-    let indices = &entry.online.as_ref().ok_or_else(changed)?.skipped;
+    let index = entry.online.as_ref().ok_or_else(changed)?;
+    let group = input.group.as_deref();
+    let indices = match group {
+        None => &index.skipped,
+        Some("duplicate") => &index.groups.as_ref().ok_or_else(changed)?.duplicate,
+        Some("skip") => &index.groups.as_ref().ok_or_else(changed)?.skip,
+        _ => return Err(invalid().into()),
+    };
+    if input.original_row_ref.is_some() && (input.limit != 1 || group.is_none()) {
+        return Err(invalid().into());
+    }
     let range = window(
         &input.plan_id,
-        "processing",
+        group.unwrap_or("processing"),
         input.limit,
-        None,
+        input.start_index,
         input.cursor.as_deref(),
         indices.len(),
     )?;
@@ -311,7 +388,32 @@ pub(crate) async fn online_plan_processing(
             .source_position(&entry.data.scan.lines[i])
             .map(|(kind, number)| (kind.to_owned(), number as i32))
             .unzip();
+        let (_, raw) = entry.row(&entry.data.scan.lines[i]);
+        let source_payload = match &input.original_row_ref {
+            Some(key) if key == &row_ref => {
+                Some(serde_json::from_str(raw.original.json()?).map_err(|_| changed())?)
+            }
+            Some(_) => return Err(invalid().into()),
+            None => None,
+        };
+        let display = group.is_some();
+        let occurred_at = LedgerTime::local_wall_clock_to_utc(&raw.occurred_at)
+            .and_then(|s| LedgerTime::parse_stored_text(&s).ok())
+            .map(preview_time)
+            .filter(|_| display);
         items.push(OnlineSkippedRow {
+            source_payload,
+            occurred_at,
+            counterparty: (display && !raw.counterparty.is_empty())
+                .then(|| raw.counterparty.clone()),
+            currency: (display
+                && raw.currency.len() == 3
+                && raw.currency.bytes().all(|b| b.is_ascii_uppercase()))
+            .then(|| raw.currency.clone()),
+            amount: display
+                .then(|| Amount::from_fact(&raw.amount).ok())
+                .flatten()
+                .map(|v| v.to_string()),
             row_ref,
             position_kind,
             row_number,

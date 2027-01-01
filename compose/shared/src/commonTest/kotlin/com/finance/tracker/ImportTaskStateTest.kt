@@ -101,9 +101,9 @@ class ImportTaskStateTest {
         assertFailsWith<DomainFailure> { original.editEntry(ImportEntryChoice("ie_whole", StructuredObject(mapOf("amount" to StructuredText("1"))))) }
     }
 
-    @Test fun defaultReviewLoadsPendingPageAndExplicitAllGetsItsOwnPage() {
+    @Test fun defaultReviewLoadsAllAndEachFilterGetsItsOwnPage() {
         val initial = prepared().loadedPlan(plan().copy(itemCounts = mapOf("pending" to 2L)), ImportChoiceSet())
-        assertEquals("pending", initial.filter)
+        assertEquals("all", initial.filter)
         assertFalse(initial.itemsInitialized)
         val pending = initial.changeFilter("pending")
         assertFalse(pending.itemsInitialized)
@@ -126,7 +126,7 @@ class ImportTaskStateTest {
         val loadedEmpty = cleared.itemsLoaded("ip_one", "all")
         assertTrue(loadedEmpty.itemsInitialized)
         val pendingAgain = cleared.loadedPlan(pendingPlan, ImportChoiceSet())
-        assertEquals("pending", pendingAgain.filter)
+        assertEquals("all", pendingAgain.filter)
     }
 
     @Test fun authoritativeSameSessionReceiptDropsOldPlanButOrdinaryReceiptCannotBypassBinding() {

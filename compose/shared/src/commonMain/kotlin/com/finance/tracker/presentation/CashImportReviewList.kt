@@ -1,6 +1,8 @@
 package com.finance.tracker.presentation
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -36,34 +38,39 @@ internal fun CashImportReviewList(
     val pendingCount = state.plan?.itemCounts?.get("pending") ?: 0L
     val allCount = state.plan?.itemCounts?.get("all")
         ?: (state.plan?.itemCounts?.get("confirmed") ?: 0L) + pendingCount
+    val excludedGroup = state.filter == "duplicate" || state.filter == "skip"
+    val column = if (excludedGroup) CashLedgerAuxiliaryColumn.SOURCE else CashLedgerAuxiliaryColumn.TYPE
     val reviewProgressLabel = localizedText("copy_fcabadb2a7")
     LaunchedEffect(state.plan?.planId, state.filter) { listState.scrollToItem(0) }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        FlowRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (pendingCount > 0L) {
-                FilterChip(
-                    selected = state.filter == "pending",
-                    onClick = { onFilter("pending") },
-                    label = { Text(localizedText("cash_import_pending_count", pendingCount.toString())) },
-                    enabled = state.canEdit,
-                    border = financeInteractiveBorder(enabled = state.canEdit, selected = state.filter == "pending"),
-                    modifier = Modifier.testTag("cash.import.filter-pending"),
-                )
-            }
-            if (pendingCount > 0L || state.filter != "all") {
-                FilterChip(
-                    selected = state.filter == "all",
-                    onClick = { onFilter("all") },
-                    label = { Text(localizedText("cash_import_all_count", allCount.toString())) },
-                    enabled = state.canEdit,
-                    border = financeInteractiveBorder(enabled = state.canEdit, selected = state.filter == "all"),
-                    modifier = Modifier.testTag("cash.import.filter-all"),
-                )
+        val counts = state.plan?.itemCounts.orEmpty()
+        val groups = listOf("draft" to "cash_import_draft_tag", "relation" to "cash_detail_suggestion",
+            "deferred" to "import_group_deferred", "duplicate" to "import_group_duplicate", "skip" to "import_group_skip")
+            .filter { (counts[it.first] ?: 0L) > 0 }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            Column(Modifier.heightIn(max = maxHeight * 0.5f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val compact = sizeClass == WindowSizeClass.COMPACT
+                if ((counts["draft"] ?: 0L) > 0) {
+                    CashReviewHint(localizedText("cash_import_hint_draft"), "cash.import.hint-draft", compact)
+                }
+                if ((counts["relation"] ?: 0L) > 0) {
+                    CashReviewHint(localizedText("cash_import_hint_relation"), "cash.import.hint-relation", compact)
+                }
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(state.filter == "all", { onFilter("all") },
+                            label = { Text(localizedText("cash_import_all_count", allCount.toString())) },
+                            enabled = state.canEdit, modifier = Modifier.testTag("cash.import.filter-all"))
+                        if (groups.isNotEmpty()) VerticalDivider(Modifier.padding(horizontal = 4.dp).height(22.dp))
+                    }
+                    groups.forEach { (key, label) ->
+                        FilterChip(state.filter == key, { onFilter(key) },
+                            label = { Text(localizedText(label) + " " + counts.getValue(key)) },
+                            enabled = state.canEdit, modifier = Modifier.testTag("cash.import.filter-$key"))
+                    }
+                }
             }
         }
         val summariesByMonth = state.plan?.monthlySummaries?.get(state.filter).orEmpty().associateBy(CashMonthlySummary::month)
@@ -74,10 +81,10 @@ internal fun CashImportReviewList(
             monthPositions = emptyList(),
             isOrdinalLoaded = { ordinal -> rows.peek(ordinal) != null },
             summaryForMonth = { summariesByMonth[it] },
-            showTotals = true,
+            showTotals = !excludedGroup,
             sizeClass = sizeClass,
             showSelection = false,
-            auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
+            auxiliaryColumn = column,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) { headerLayout ->
             LazyColumn(
@@ -98,12 +105,13 @@ internal fun CashImportReviewList(
                         val nextMonth = if (index == rows.itemCount - 1) null else rows.peek(index + 1)?.let { localMonthKey(it.display.occurredAt) }
                         val monthStart = month != previousMonth
                         val monthEnd = nextMonth?.let { it != month } ?: (index == rows.itemCount - 1)
-                        val statusTags = cashAttentionTags(item.anticipatedState, item.confirmationStatus,
+                        val excluded = item.excluded
+                        val statusTags = if (excluded != null) listOf(excluded.statusTag()) else cashAttentionTags(item.anticipatedState, item.confirmationStatus,
                             item.attentionReasons.map(ImportIssue::code), importPreview = true)
-                        val attentionSummary = if (item.isUpdate) {
+                        val attentionSummary = excluded?.reason?.message ?: if (item.isUpdate) {
                             localizedText(if (item.attentionReasons.any { it.code == "source_update_pending" }) "cash_import_defer" else "cash_import_apply_update")
                         } else if (item.anticipatedState == "draft") {
-                            cashDraftIncompleteMessage(item.attentionReasons)
+                            cashDraftIncompleteMessage(item.attentionReasons, preview = true)
                         } else item.attentionReasons.map { it.message }
                             .filter(String::isNotBlank).distinct().joinToString("；")
                             .takeIf(String::isNotBlank)
@@ -115,33 +123,16 @@ internal fun CashImportReviewList(
                             last = monthEnd,
                             gapBefore = monthStart && index > 0,
                             summary = summariesByMonth[month],
-                            showTotals = true,
+                            showTotals = !excludedGroup,
                             sizeClass = sizeClass,
                             showSelection = false,
-                            auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
+                            auxiliaryColumn = column,
                             headerLayout = headerLayout,
                         ) {
                             Column(Modifier.fillMaxWidth()) {
-                                val amount = item.reviewAmount
                                 CashLedgerRow(
-                                    item = CashLedgerRowContent(
-                                        id = "import-${item.itemId}",
-                                        occurredAt = item.display.occurredAt,
-                                        counterparty = item.display.counterparty.orEmpty(),
-                                        note = item.display.note.orEmpty(),
-                                        accountLabel = item.reviewAccounts(),
-                                        categoryLabel = cashCategoryDisplayPath(categories.firstOrNull { it.id == item.display.categoryId }),
-                                        economicLabel = cashRecordTypeAndSubtypeLabel(item.display.recordType, item.display.recordSubtype, options),
-                                        sourceLabel = null,
-                                        confirmationStatus = item.confirmationStatus,
-                                        amountLabel = if (amount == null) localizedText("cash_import_amount_unknown")
-                                            else cashAmountWithCurrencyLabel(amount, item.display.currency),
-                                        negative = amount?.startsWith("-") == true,
-                                        statusTags = statusTags,
-                                        showConfirmationStatus = false,
-                                        attentionSummary = attentionSummary,
-                                        auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
-                                        amountUnknown = amount == null,
+                                    item = item.projectedLedgerRow("import-${item.itemId}", categories, options).copy(
+                                        statusTags = statusTags, attentionSummary = attentionSummary, auxiliaryColumn = column,
                                     ),
                                     checked = false,
                                     canWrite = false,
@@ -151,7 +142,7 @@ internal fun CashImportReviewList(
                                     onChecked = {},
                                     onOpen = { onOpen(item) },
                                     showSelection = false,
-                                    fieldLabels = true,
+                                    fieldLabels = false,
                                 )
                             }
                         }
@@ -199,7 +190,7 @@ internal fun CashImportReviewList(
             }
 
         }
-        if (onProcessing != null) {
+        if (onProcessing != null && "skip" !in state.plan?.itemCounts.orEmpty()) {
             TextButton(
                 onClick = onProcessing,
                 enabled = state.canEdit,
@@ -207,4 +198,27 @@ internal fun CashImportReviewList(
             ) { Text(localizedText("cash_import_processing_details")) }
         }
     }
+}
+
+
+@Composable
+internal fun ImportProjectedItem.projectedLedgerRow(
+    id: String, categories: List<CashCategory>, options: LedgerOptions,
+): CashLedgerRowContent {
+    val amount = reviewAmount
+    return CashLedgerRowContent(
+        id = id,
+        occurredAt = display.occurredAt,
+        counterparty = display.counterparty ?: localizedText("display_not_provided"),
+        note = display.note.orEmpty(),
+        accountLabel = reviewAccounts(),
+        categoryLabel = cashCategoryDisplayPath(categories.firstOrNull { it.id == display.categoryId }),
+        economicLabel = excluded?.location() ?: cashRecordTypeAndSubtypeLabel(display.recordType, display.recordSubtype, options),
+        sourceLabel = null,
+        confirmationStatus = confirmationStatus,
+        amountLabel = if (amount == null) localizedText("cash_import_amount_unknown")
+            else cashAmountWithCurrencyLabel(amount, display.currency),
+        negative = amount?.startsWith("-") == true,
+        amountUnknown = amount == null,
+    )
 }

@@ -195,6 +195,12 @@ impl View<'_> {
             .as_ref()
             .and_then(|id| self.data.categories.get(id))
     }
+    pub(super) fn relation_pending(&self) -> bool {
+        self.projection.members.iter().any(|id| {
+            self.data.records[id].codes.contains("relation_pending")
+        })
+    }
+
     pub fn selected(&self, query: &Query) -> Option<cash::Entry<'_>> {
         let p = &self.projection;
         let fact = &self.root.fact;
@@ -218,6 +224,7 @@ impl View<'_> {
         let fields = Fields {
             row: &row,
             state: p.state,
+            relation_pending: self.relation_pending(),
             account: account.as_deref(),
             members: &members.iter().map(String::as_str).collect::<Vec<_>>(),
             component_accounts: &accounts.iter().map(String::as_str).collect::<Vec<_>>(),

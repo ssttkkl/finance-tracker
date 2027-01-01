@@ -3,6 +3,8 @@ package com.finance.tracker.presentation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,13 +49,21 @@ private fun CashTransferMemberFields(values: Map<String, String>, accounts: List
             val currencies = accounts.firstOrNull { it.id.toString() == value }?.currencies.orEmpty()
             onChange(values + ("account_id" to value) + ("currency" to (currency.takeIf { it in currencies } ?: currencies.firstOrNull().orEmpty())))
         }, enabled = !busy, semanticId = "cash.entry.$role-account")
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (amountEditable) OutlinedTextField(values["amount"].orEmpty(), { onChange(values + ("amount" to it)) },
-            label = { Text(localizedText(if (role == "outgoing") "cash_from_amount" else "cash_to_amount")) }, enabled = !busy, singleLine = true,
-            modifier = Modifier.weight(if (sizeClass == WindowSizeClass.COMPACT) 2f else 1f).testTag("cash.entry.$role-amount"))
+    @Composable
+    fun Currency(modifier: Modifier) {
         ChoicePicker(localizedText("copy_a81ab5e100"), currency, (account?.currencies.orEmpty() + currency).distinct().map { it to it },
-            { onChange(values + ("currency" to it)) }, modifier = Modifier.weight(1f), enabled = !busy, semanticId = "cash.entry.$role-currency")
+            { onChange(values + ("currency" to it)) }, modifier = modifier, enabled = !busy, semanticId = "cash.entry.$role-currency")
     }
-    DateTimePickerInput(values["occurred_at"].orEmpty(), { onChange(values + ("occurred_at" to it)) }, localizedText("copy_51f85a78ca"),
-        sizeClass, enabled = !busy, modifier = Modifier.testTag("cash.entry.$role-time"))
+    if (amountEditable) CashMoneyFields(
+        currencyWidth = if (sizeClass == WindowSizeClass.COMPACT) 128.dp else null,
+        amount = { modifier ->
+            OutlinedTextField(values["amount"].orEmpty(), { onChange(values + ("amount" to it)) },
+                label = { Text(localizedText(if (role == "outgoing") "cash_from_amount" else "cash_to_amount")) }, enabled = !busy, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = modifier.testTag("cash.entry.$role-amount"))
+        },
+        currency = { Currency(it) },
+    ) else Currency(Modifier.fillMaxWidth())
+    CashCreationDateTimeField(values["occurred_at"].orEmpty(), { onChange(values + ("occurred_at" to it)) },
+        sizeClass, enabled = !busy, semanticId = "cash.entry.$role-time")
 }

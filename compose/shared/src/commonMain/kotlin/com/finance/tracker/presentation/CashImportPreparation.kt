@@ -88,7 +88,7 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
             val failures = state.localFileFailures.filterNot { it.clientFileRef in removingClientFileRefs || it.clientFileRef in pendingRefs ||
                 files.any { file -> file.clientFileRef == it.clientFileRef } }
             Column(Modifier.fillMaxWidth().testTag("cash.import.files-step"), horizontalAlignment = Alignment.CenterHorizontally) {
-                Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
                     CashImportPreparationHeading(localizedText("cash_import_files_heading")) {
                         val addFile: @Composable RowScope.() -> Unit = {
                             Icon(painterResource(Res.drawable.ic_add), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
@@ -99,6 +99,13 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
                         FilledTonalButton(onClick = { onPick(null) }, enabled = addEnabled,
                             modifier = Modifier.testTag("cash.import.add-files"), content = addFile)
                     }
+                    val formats = if (com.finance.tracker.app.isComposeDemoModeBuildEnabled()) {
+                        localizedText("cash_import_demo_help")
+                    } else {
+                        localizedText("cash_import_supported") + "\n" + localizedText("cash_import_formats")
+                    }
+                    Text(formats, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (previewTooLarge) {
                         Text(
                             localizedText("cash_import_content_too_large"),
@@ -107,10 +114,6 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                    }
-                    if (files.isEmpty() && pendingFiles.isEmpty() && failures.isEmpty()) {
-                        Text(localizedText("cash_import_files_empty"), Modifier.padding(vertical = 20.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     }
                     files.forEach { file ->
                         key(file.fileRef) {
@@ -299,6 +302,7 @@ internal fun cashImportSourceChannelLabel(sourceType: String): String = when (so
     "alipay" -> localizedText("cash_source_alipay")
     "wechat", "wechatpay", "wechat_pay" -> localizedText("cash_source_wechat")
     "bank" -> localizedText("cash_source_bank")
+    "icbc" -> localizedText("cash_source_icbc")
     "icbc_asia" -> localizedText("cash_source_icbc_asia")
     "icbc_credit" -> localizedText("cash_source_icbc_credit")
     "icbc_debit" -> localizedText("cash_import_channel_icbc_debit")
@@ -331,7 +335,10 @@ private fun CashImportSourceAccountEntry(
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("cash.import.account-group-$testRef"),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = MaterialTheme.typography.bodyLarge)
-        if (memberLabels.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+        if (memberLabels.size > 1) {
+            Text(localizedText("cash_import_shared_target", memberLabels.joinToString(" / ")),
+                style = MaterialTheme.typography.bodyMedium)
+        } else if (memberLabels.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             memberLabels.forEach { label ->
                 Text(label, style = MaterialTheme.typography.bodySmall,
@@ -359,9 +366,9 @@ private fun CashImportSourceAccountEntry(
         val orderedAccounts = suggestedIds.mapNotNull(accountsById::get) +
             eligibleAccounts.filterNot { it.id in suggestedSet }
         val hasSuggestions = suggestedIds.isNotEmpty()
-        val accountOptions = listOf("" to localizedText("cash_import_no_account")) +
+        val accountOptions = listOf(CashImportCreateAccountOption to localizedText("cash_import_create_account_option")) +
             orderedAccounts.map { it.id to it.name } +
-            listOf(CashImportCreateAccountOption to localizedText("cash_import_create_account_option"))
+            ("" to localizedText("cash_import_no_account"))
         val suggestedLabel = localizedText("cash_import_suggested_group")
         val sectionOf: ((String) -> ChoiceSection?)? = if (hasSuggestions) { id ->
             when {

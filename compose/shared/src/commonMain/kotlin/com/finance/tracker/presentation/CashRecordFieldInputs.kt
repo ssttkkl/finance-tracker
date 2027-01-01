@@ -1,5 +1,8 @@
 package com.finance.tracker.presentation
 
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -11,18 +14,46 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
+
+internal fun cashMoneyFieldsFit(width: Dp, currencyWidth: Dp, fontScale: Float): Boolean =
+    width >= 144.dp * fontScale + 8.dp + currencyWidth
+
+@Composable
+internal fun CashMoneyFields(
+    currencyWidth: Dp?,
+    amount: @Composable (Modifier) -> Unit,
+    currency: @Composable (Modifier) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val pickerWidth = (currencyWidth ?: 128.dp) * scale
+        if (cashMoneyFieldsFit(maxWidth, pickerWidth, scale)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                amount(Modifier.weight(1f))
+                currency(if (currencyWidth == null) Modifier.weight(1f) else Modifier.width(pickerWidth))
+            }
+        } else {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                amount(Modifier.fillMaxWidth())
+                currency(Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
 
 @Composable
 internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: List<String>, accounts: List<Account>,
     categories: List<CashCategory>, options: LedgerOptions, sizeClass: WindowSizeClass, busy: Boolean,
     semanticPrefix: String, bookingContent: (@Composable () -> Unit)? = null,
     fieldErrors: Map<String, String> = emptyMap(), errorRevision: Int = 0,
-    forCreation: Boolean = false, creationTimeZone: String? = null,
+    forCreation: Boolean = false, unsignedAmount: Boolean = false, creationTimeZone: String? = null,
     openingField: String? = null, selectSingleSubtype: Boolean = false,
     firstErrorField: String? = fieldErrors.keys.firstOrNull(),
+    fieldHints: Map<String, String> = emptyMap(),
     onChange: (String, String) -> Unit) {
     val creationForm = forCreation || creationTimeZone != null
     val split = values["cash_granularity"] == "aggregate"
@@ -49,10 +80,15 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
         val fieldLabel = cashFieldLabel(field)?.let { localizedText(it) } ?: return
         val assistantAccountType = creationTimeZone != null && field == "counterparty_account_attrs"
         val optional = assistantAccountType || (creationForm && field in setOf("category_id", "note", "counterparty", "counterparty_account"))
-        val baseLabel = if (assistantAccountType) localizedText("assistant_account_record_type") else fieldLabel
+        val baseLabel = when {
+            assistantAccountType -> localizedText("assistant_account_record_type")
+            unsignedAmount && field == "amount" -> localizedText(if (values["record_type"] == "consumption") "cash_expense_amount" else "cash_income_amount")
+            else -> fieldLabel
+        }
         val label = if (optional) localizedText("cash_optional_field_label", baseLabel) else baseLabel
         val value = values[field].orEmpty()
         val fieldError = fieldErrors[field]
+        val localAmountInvalid = field == "amount" && value.isNotEmpty() && !isExactDecimalString(value)
         val first = field == firstErrorField
         val focusModifier = if (first && field in setOf("amount", "counterparty", "counterparty_account", "note")) {
             Modifier.focusRequester(firstErrorFocus)
@@ -69,9 +105,9 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
                     DateTimePickerInput(value, { onChange(field, it) }, label, sizeClass,
                         enabled = !busy, allowEmpty = true, modifier = Modifier.fillMaxWidth(), semanticId = "$semanticPrefix.occurred_at", errorMessage = fieldError)
                 }
-                "account_id" -> ChoicePicker(label, value, optionsWithCurrent(value, listOf("" to localizedText("display_not_provided")) + accounts.filter { it.active || it.id.toString() == value }.map { it.id.toString() to it.name }),
+                "account_id" -> ChoicePicker(label, value, optionsWithCurrent(value, accounts.filter { it.active || it.id.toString() == value }.map { it.id.toString() to it.name } + ("" to localizedText("display_not_provided"))),
                     { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.account_id", errorMessage = fieldError)
-                "currency" -> ChoicePicker(label, value, (listOf("") + selectedAccount?.currencies.orEmpty().ifEmpty { accounts.flatMap { it.currencies.orEmpty() } } + value).distinct()
+                "currency" -> ChoicePicker(label, value, (selectedAccount?.currencies.orEmpty().ifEmpty { accounts.flatMap { it.currencies.orEmpty() } } + value + "").distinct()
                     .map { it to it.ifEmpty { localizedText("display_not_provided") } }, { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.currency", errorMessage = fieldError)
                 "category_id" -> ChoicePicker(label, value, optionsWithCurrent(value, listOf("" to localizedText("copy_f11956caf6")) + categories.map { it.id to cashCategoryDisplayPath(it) }),
                     { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.category_id",
@@ -97,15 +133,20 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
                         semanticId = "$semanticPrefix.counterparty_account_attrs", accessibleLabel = label, errorMessage = fieldError)
                 }
                 else -> {
-                    val localAmountInvalid = field == "amount" && value.isNotEmpty() && !isExactDecimalString(value)
                     val labelModifier = when {
+                        field == "amount" -> Modifier.accessibleTextFieldLabel(listOfNotNull(label,
+                            fieldError ?: if (localAmountInvalid) localizedText("copy_d9ea7affdf") else null).joinToString(" "))
                         LocalWebFormMenus.current -> Modifier.webFormLabel(label,
                             fieldError ?: if (localAmountInvalid) localizedText("copy_d9ea7affdf") else null)
                         optional -> Modifier.accessibleTextFieldLabel(label)
                         else -> Modifier
                     }
-                    OutlinedTextField(value, { onChange(field, it) }, label = { Text(label) }, enabled = !busy,
+                    OutlinedTextField(value, {
+                        if (!unsignedAmount || field != "amount" || it.none { ch -> ch == '-' || ch == '+' }) onChange(field, it)
+                    }, label = { Text(label) }, enabled = !busy,
                         singleLine = field != "note",
+                        keyboardOptions = if ((creationForm || unsignedAmount) && field == "amount") KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                            else KeyboardOptions.Default,
                         isError = fieldError != null || localAmountInvalid,
                         supportingText = when {
                             fieldError != null -> ({ Text(fieldError, modifier = Modifier.testTag("$semanticPrefix.$field.error-text")) })
@@ -115,12 +156,14 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
                         modifier = Modifier.fillMaxWidth().then(focusModifier).testTag("$semanticPrefix.$field").then(labelModifier).then(errorModifier))
                 }
             }
+            if (fieldError == null && !localAmountInvalid) fieldHints[field]?.let { CashDraftFieldHint(it, "$semanticPrefix.$field") }
         }
     }
     @Composable
     fun BookingContent() {
         Column(if (firstErrorField == "components") Modifier.bringIntoViewRequester(firstErrorRequester) else Modifier) {
             bookingContent?.invoke()
+            if ("components" !in fieldErrors) fieldHints["components"]?.let { CashDraftFieldHint(it, "$semanticPrefix.components") }
             fieldErrors["components"]?.let {
                 Text(
                     it,
@@ -150,10 +193,15 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
                 }.filter { it in fields }
                 first.forEach { Field(it) }
                 val moneyPair = "amount" in fields && "currency" in fields
-                if (moneyPair) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Field("amount", Modifier.weight(if (!creationForm && sizeClass == WindowSizeClass.COMPACT) 2f else 1f))
-                    Field("currency", if (creationForm) Modifier.width(cashCreationCurrencyWidth) else Modifier.weight(1f))
-                }
+                if (moneyPair) CashMoneyFields(
+                    currencyWidth = when {
+                        creationForm -> cashCreationCurrencyWidth
+                        sizeClass == WindowSizeClass.COMPACT -> 128.dp
+                        else -> null
+                    },
+                    amount = { Field("amount", it) },
+                    currency = { Field("currency", it) },
+                )
                 if (repairSingle) BookingContent()
                 (fields - first.toSet()).filterNot { moneyPair && it in setOf("amount", "currency") }.forEach { Field(it) }
                 if (title == "cash_booking_information" && openingField != "components") BookingContent()

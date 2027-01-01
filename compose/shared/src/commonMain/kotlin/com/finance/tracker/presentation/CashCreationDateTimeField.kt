@@ -82,7 +82,7 @@ internal fun CashCreationDateTimeField(
         val timeState = key(pickerRevision) {
             rememberTimePickerState(
                 initialHour = selectedTime.substringBefore(':').toIntOrNull()?.takeIf { it in 0..23 } ?: 12,
-                initialMinute = selectedTime.substringAfter(':', "").toIntOrNull()?.takeIf { it in 0..59 } ?: 0,
+                initialMinute = selectedTime.substringAfter(':', "").substringBefore(':').toIntOrNull()?.takeIf { it in 0..59 } ?: 0,
                 is24Hour = true,
             )
         }
@@ -126,8 +126,16 @@ internal fun CashCreationDateTimeField(
                 ) {
                     key(pickerRevision) {
                         DatePicker(dateState, modifier = Modifier.testTag("$semanticId-date"), showModeToggle = calendarFits)
-                        Text(localizedText("copy_89b4aa6364"), style = MaterialTheme.typography.titleSmall)
-                        TimeInput(timeState, modifier = Modifier.testTag("$semanticId-time"))
+                        var editTime by remember { mutableStateOf(false) }
+                        if (editTime) {
+                            TimeInput(timeState, modifier = Modifier.testTag("$semanticId-time"))
+                        } else {
+                            OutlinedButton(onClick = { editTime = true }, modifier = Modifier.testTag("$semanticId-edit-time")) {
+                                val hour = timeState.hour.toString().padStart(2, '0')
+                                val minute = timeState.minute.toString().padStart(2, '0')
+                                Text(localizedText("copy_89b4aa6364") + "  $hour:$minute")
+                            }
+                        }
                     }
                 }
             }

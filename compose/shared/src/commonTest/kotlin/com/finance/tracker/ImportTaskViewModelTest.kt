@@ -225,6 +225,7 @@ class ImportTaskViewModelTest {
     @Test fun explicitPendingPageFailureBlocksConfirmationUntilItIsLoaded() = runTest { task { vm, repo, _ ->
         repo.pendingCount = 1
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
+        vm.selectReviewFilter("pending")
         assertEquals("pending", vm.state.value.filter)
         repo.pageFailure = DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE)
         val source = CashImportItemsPagingSource(repo, TASK_PLAN, "pending") { vm.markItemsLoaded(TASK_PLAN, "pending") }
@@ -240,22 +241,22 @@ class ImportTaskViewModelTest {
         assertTrue(vm.state.value.details.isEmpty())
     } }
 
-    @Test fun previewAndRestoreDefaultToPendingUntilTheUserChoosesAll() = runTest { task { vm, repo, store ->
+    @Test fun previewAndRestoreDefaultToAll() = runTest { task { vm, repo, store ->
         repo.pendingCount = 1
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
-        assertEquals("pending", vm.state.value.filter)
+        assertEquals("all", vm.state.value.filter)
         assertFalse(vm.state.value.itemsInitialized)
         assertTrue(repo.pageCalls.isEmpty())
         val restored = CashImportTaskViewModel(repo, store)
         restored.restore(); advanceUntilIdle()
-        assertEquals("pending", restored.state.value.filter)
+        assertEquals("all", restored.state.value.filter)
         assertFalse(restored.state.value.itemsInitialized)
         repo.pages.add(ImportItemPage(listOf(taskItem("pending-page")), null))
-        val source = CashImportItemsPagingSource(repo, TASK_PLAN, "pending") { vm.markItemsLoaded(TASK_PLAN, "pending") }
+        val source = CashImportItemsPagingSource(repo, TASK_PLAN, "all") { vm.markItemsLoaded(TASK_PLAN, "all") }
         val result = source.load(PagingSource.LoadParams.Refresh(0, 20, true)) as PagingSource.LoadResult.Page
         assertEquals(listOf("pending-page"), result.data.map { it.itemId })
         assertTrue(vm.state.value.itemsInitialized)
-        assertEquals(listOf<Pair<String?, String>>(null to "pending"), repo.pageCalls)
+        assertEquals(listOf<Pair<String?, String>>(null to "all"), repo.pageCalls)
         assertTrue(vm.state.value.details.isEmpty())
     } }
 
@@ -264,6 +265,7 @@ class ImportTaskViewModelTest {
             "import_batch_already_committed" to 409)) task { vm, repo, _ ->
             repo.pendingCount = 2
             vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
+            vm.selectReviewFilter("pending")
             vm.markItemsLoaded(TASK_PLAN, "pending")
             assertTrue(vm.state.value.canConfirm)
             repo.pageFailure = DomainFailure(code, status, FailureCategory.RECOVERABLE)
@@ -282,6 +284,7 @@ class ImportTaskViewModelTest {
     @Test fun invalidatedPageRequiresANewPlanAndAStaleFilterCannotUnlockIt() = runTest { task { vm, repo, _ ->
         repo.pendingCount = 2
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
+        vm.selectReviewFilter("pending")
         vm.markItemsLoaded(TASK_PLAN, "pending")
         assertTrue(vm.state.value.canConfirm)
         repo.pageFailure = DomainFailure("plan_changed", 409, FailureCategory.RECOVERABLE)
@@ -1573,7 +1576,7 @@ internal class TaskRepository : CashImportLifecycleRepository {
         events += "preview:$revision"; lastChoices = choices
         current = current.copy(revision = revision + 1, lastPlanId = TASK_PLAN, lastChoices = choices)
         if (failPreview) throw DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE)
-        return ImportPlan(TASK_PLAN, TASK_SESSION, revision + 1, "future", emptyMap(), mapOf("pending" to pendingCount), true, emptyList(), emptyList(), "all-cursor", emptyList()).also { latestPlan = it }
+        return ImportPlan(TASK_PLAN, TASK_SESSION, revision + 1, "future", emptyMap(), mapOf("pending" to pendingCount, "all" to pendingCount), true, emptyList(), emptyList(), "all-cursor", emptyList()).also { latestPlan = it }
     }
     override suspend fun confirm(planId: String, revision: Long, idempotencyKey: String): ImportReceipt {
         val command = ImportFrozenCommand(planId, revision, idempotencyKey)

@@ -173,7 +173,10 @@
       "session_id": "String",
       "plan_id": "String",
       "limit": "i32",
-      "cursor": "String?"
+      "cursor": "String?",
+      "group": "String?",
+      "start_index": "i32?",
+      "original_row_ref": "String?"
     },
     "OnlineItemsPage": {
       "session_id": "String",
@@ -218,7 +221,12 @@
       "code": "String",
       "message": "String",
       "position_kind": "String?",
-      "row_number": "i32?"
+      "row_number": "i32?",
+      "occurred_at": "String?",
+      "counterparty": "String?",
+      "currency": "String?",
+      "amount": "String?",
+      "source_payload": "JsonObject?"
     },
     "CreateOnlinePlan": {
       "session_id": "String",
@@ -677,7 +685,8 @@
   "kotlin_defaults": {
     "OnlinePlanDetail": { "source_occurred_at": "null" },
     "OnlinePlanRelation": { "review_together": "null" },
-    "OnlineSkippedRow": { "position_kind": "null", "row_number": "null" },
+    "OnlineSkippedRow": { "position_kind": "null", "row_number": "null", "occurred_at": "null", "counterparty": "null", "currency": "null", "amount": "null", "source_payload": "null" },
+    "OnlineProcessingRequest": { "group": "null", "start_index": "null", "original_row_ref": "null" },
     "OnlineImportFile": { "selection_order": "null" },
     "CreateOnlinePlan": { "entry_choices": "null", "row_choices": "null" },
     "ManualTransferCommand": {"to_amount": "null", "note": "null"},

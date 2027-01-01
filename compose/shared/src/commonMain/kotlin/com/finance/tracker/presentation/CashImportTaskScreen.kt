@@ -390,12 +390,6 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                     if (step < 2) Modifier.widthIn(max = 720.dp) else Modifier
                 ).fillMaxWidth())
             }
-            if (step == 2) Text(
-                localizedText("cash_import_step_review_description"),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth()
-            )
             state.errorCode?.takeUnless { it == "import_session_draft_too_large" && state.previewContentRejected }
                 ?.let { Text(cashImportTaskErrorText(it), color = MaterialTheme.colorScheme.error) }
             state.errorDiagnostic?.let { CashImportDiagnostic(it) }
@@ -573,8 +567,10 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
         val pendingCreation = accountState.pendingCreation
         CashImportAccountForm(false, state.busy || accountState.busy, sizeClass, canWrite, accountState.errorCode,
             snackbar = snackbar, retrySave = pendingCreation != null,
+            existingAccounts = accountState.accounts,
             initialName = pendingCreation?.name ?: source.displayName,
             initialType = pendingCreation?.type ?: cashImportAccountTypeForName(source.displayName),
+            sourceCurrencies = true,
             initialCurrencies = pendingCreation?.currencies ?: source.currencies,
             onDirty = { accountDirty = it }, onClose = {
                 if (account.state.value.busy || task.state.value.busy) showBusyNotice()

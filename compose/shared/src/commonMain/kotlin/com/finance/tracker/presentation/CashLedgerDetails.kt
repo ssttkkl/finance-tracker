@@ -81,7 +81,7 @@ internal fun CashRecordModalPanel(
     PlatformModalEscapeHandler(enabled = isWebPlatform, onEscape = onBack)
     if (isWebPlatform) {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f))) {
-            key(sizeClass, title, semanticStateKey) {
+            key(title, semanticStateKey) {
                 CashRecordModalOverlay(
                     sizeClass = sizeClass,
                     title = title,
@@ -104,7 +104,7 @@ internal fun CashRecordModalPanel(
                 dismissOnClickOutside = !fullScreen,
             ),
         ) {
-            key(sizeClass, title, semanticStateKey) {
+            key(title, semanticStateKey) {
                 CashRecordModalOverlay(
                     sizeClass = sizeClass,
                     title = title,

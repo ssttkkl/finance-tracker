@@ -263,7 +263,8 @@ class DemoFinanceRepository : FinanceRepository {
         if (filters.importReceiptId != null) throw demoFailure("invalid_filter", 400)
         fun bound(input: String) = filterAmountText(input) ?: throw demoFailure("invalid_filter", 400)
         val normalized = filters.copy(amountMin = filters.amountMin?.let(::bound), amountMax = filters.amountMax?.let(::bound))
-        val filtered = records.filter { transferRoot(it.id) == it.id }.filter { row ->
+        val roots = records.filter { transferRoot(it.id) == it.id }
+        val filtered = roots.filter { row ->
             val view = projection(row)
             if (filters.importTransactionIds != null && projectionMembers(row.id).none { it in filters.importTransactionIds }) return@filter false
             val displayedAmount = view.amount
@@ -506,10 +507,39 @@ class DemoFinanceRepository : FinanceRepository {
         return recordDetail(record)
     }
 
-    override suspend fun fetchCashCategories(): CashCategoryDirectory = CashCategoryDirectory(categoryRevision, categories.sortedBy(CashCategory::sortOrder))
+    override suspend fun fetchCashCategories(): CashCategoryDirectory = CashCategoryDirectory(categoryRevision, orderedCategories())
+
+    private fun orderedCategories(): List<CashCategory> {
+        val children = categories.groupBy { it.parentId }
+        return buildList {
+            fun visit(parent: CashCategory?) {
+                children[parent?.id].orEmpty().sortedWith(compareBy<CashCategory> { it.sortOrder }.thenBy { it.id }).forEach {
+                    add(it)
+                    visit(it)
+                }
+            }
+            visit(null)
+        }
+    }
+
+    private fun rebuildCategoryPaths() {
+        val parents = mutableMapOf<String, CashCategory>()
+        for (row in orderedCategories()) {
+            val parent = parents[row.parentId]
+            parents[row.id] = row.copy(
+                path = parent?.path.orEmpty() + listOfNotNull(parent?.let { CashCategoryPathItem(it.id, it.name) }),
+                depth = (parent?.depth ?: 0) + 1,
+            )
+        }
+        categories.indices.forEach { categories[it] = parents.getValue(categories[it].id) }
+        records.indices.forEach { index ->
+            val record = records[index]
+            parents[record.categoryId]?.let { records[index] = record.copy(category = it) }
+        }
+    }
 
     override suspend fun createCashCategory(name: String, parentId: String?, description: String, expectedRevision: Long): CashCategoryWriteResult {
-        if (categories.any { it.parentId == parentId && it.name.equals(name, true) }) throw demoFailure("cash_category_duplicate", 409)
+        if (categories.any { it.parentId == parentId && it.name.equals(name, true) }) throw demoFailure("category.duplicate_name", 409)
         val parent = categoryById(parentId)
         val category = CashCategory(
             id = "demo-category-${nextCategoryNumber++}",
@@ -530,11 +560,16 @@ class DemoFinanceRepository : FinanceRepository {
         val index = categories.indexOfFirst { it.id == id }
         if (index < 0) throw demoFailure("cash_category_not_found", 404)
         val old = categories[index]
+        if (parentId != null) {
+            val parent = categoryById(parentId) ?: throw demoFailure("cash_category_not_found", 404)
+            if (id == parentId || parent.path.any { it.id == id }) throw demoFailure("category.invalid_parent", 400)
+        }
+        if (categories.any { it.id != id && it.parentId == parentId && it.name.equals(name, true) }) {
+            throw demoFailure("category.duplicate_name", 409)
+        }
         val updated = old.copy(name = name, parentId = parentId, description = description, revision = old.revision + 1)
         categories[index] = updated
-        records.indices.forEach { recordIndex ->
-            if (records[recordIndex].categoryId == id) records[recordIndex] = records[recordIndex].copy(category = updated)
-        }
+        rebuildCategoryPaths()
         categoryRevision++
         return CashCategoryWriteResult(updated.id, categoryRevision)
     }
@@ -751,7 +786,11 @@ class DemoFinanceRepository : FinanceRepository {
                 "combined" -> projected.composition.distinct().size > 1
                 else -> filters.composition in projected.composition
             }) &&
-            (filters.state == null || projected.state == filters.state) &&
+            (when (filters.state) {
+                null -> true
+                "relation_pending" -> "relation_pending" in projected.attentionCodes
+                else -> projected.state == filters.state
+            }) &&
             (filters.confirmationStatus == null || projected.confirmationStatus == filters.confirmationStatus)
     }
 

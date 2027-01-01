@@ -4,6 +4,7 @@ import com.finance.tracker.domain.*
 import com.finance.tracker.presentation.cashDetailRelationKinds
 import com.finance.tracker.presentation.cashAssociationParts
 import com.finance.tracker.presentation.cashDetailAlternativeCount
+import com.finance.tracker.presentation.requiresManualRelationSearch
 import com.finance.tracker.presentation.cashJointRejectOnly
 import com.finance.tracker.presentation.cashRelationInitialCandidate
 import com.finance.tracker.presentation.cashRelationIsJoint
@@ -22,11 +23,15 @@ class CashDetailRelationsTest {
         val empty = ImportPairOption("suggestion", "refund_offset", "defer", null, emptyList(), emptyList(), listOf("ignore"), null)
         assertEquals(0, cashDetailAlternativeCount(empty))
         assertFalse(cashJointRejectOnly(empty))
+        assertTrue(requiresManualRelationSearch(empty))
+        assertFalse(requiresManualRelationSearch(empty.copy(allowedActions = listOf("accept", "ignore"))))
+        assertFalse(requiresManualRelationSearch(empty.copy(kind = null)))
         val joint = empty.copy(relations = listOf(
             ImportPairRelation("payment_mirror", listOf(ImportMemberRef(null, "11"), ImportMemberRef(null, "12"))),
             ImportPairRelation("refund_offset", listOf(ImportMemberRef(null, "11"), ImportMemberRef(null, "13"))),
         ))
         assertTrue(cashJointRejectOnly(joint))
+        assertFalse(requiresManualRelationSearch(joint))
         assertFalse(cashJointRejectOnly(joint.copy(allowedActions = listOf("accept", "ignore"))))
         assertEquals(1, cashDetailAlternativeCount(empty.copy(allowedActions = listOf("accept", "ignore"))))
         val candidates = listOf("one", "two").map { ImportPairCandidate(it, null, listOf(ImportMemberRef(null, it)), null) }

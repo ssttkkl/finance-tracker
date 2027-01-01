@@ -107,6 +107,7 @@ fn filters_match_components_and_members_without_crossing_text_fields() {
         row: &row,
         state: "posted",
         account: Some("1"),
+        relation_pending: false,
         component_accounts: &["2"],
         members: &["5", "6"],
         category_id: Some("b"),
@@ -116,6 +117,12 @@ fn filters_match_components_and_members_without_crossing_text_fields() {
         counterparty: "Straße%_",
         note: "123",
     };
+    let suggestions = query(json!({"state":"relation_pending"}), None).unwrap();
+    assert!(!suggestions.accepts(&fields));
+    assert!(suggestions.accepts(&Fields {
+        relation_pending: true,
+        ..fields
+    }));
     let q=query(json!({"account_id":"2","category_id":"a","import_transaction_ids":["6"],"amount_min":"-2",
         "amount_max":"-2.0","composition":"combined","counterparty":"STRASSE%_","confirmation_status":"pending"}),None).unwrap();
     assert!(q.accepts(&fields));
@@ -198,6 +205,7 @@ fn missing_category_path_does_not_erase_an_assignment() {
         row: &row,
         state: "draft",
         account: None,
+        relation_pending: false,
         component_accounts: &[],
         members: &["5"],
         category_id: Some("unresolved"),

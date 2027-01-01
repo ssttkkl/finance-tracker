@@ -99,6 +99,7 @@ internal fun <T> SettingsDirectoryLayout(
     snackbarTag: String,
     /** 末段较矮时是否补足视口高度，使其能顶到工具栏下方；内容本就够长时不受影响。 */
     tailAlignment: Boolean = true,
+    useBottomSheet: Boolean = false,
     status: @Composable () -> Unit = {},
     content: @Composable (T) -> Unit,
 ) {
@@ -110,12 +111,15 @@ internal fun <T> SettingsDirectoryLayout(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val windowInfo = LocalWindowInfo.current
-    val insetPx = with(density) { 24.dp.roundToPx() }
+    val insetPx = if (useBottomSheet) with(density) { -(24.dp.roundToPx()) } else with(density) { 24.dp.roundToPx() }
     val measured by remember(entries, insetPx) {
         derivedStateOf { currentSettingsEntry(entries, offsets, scroll.value + insetPx + 1) }
     }
     // 点击目录后该项保持选中，直到用户自己滚动；否则末段无法顶到顶部就选不中。
     var pinnedKey by remember(entries) { mutableStateOf<String?>(null) }
+    LaunchedEffect(scroll) {
+        snapshotFlow { scroll.isScrollInProgress }.collect { if (it && tailAlignment) pinnedKey = null }
+    }
     val current = pinnedKey ?: measured
     val navigate: (SettingsEntry<T>) -> Unit = { entry ->
         initialAnchoring = false
@@ -148,14 +152,14 @@ internal fun <T> SettingsDirectoryLayout(
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Column(
                     Modifier.weight(1f).fillMaxHeight()
-                        .onPreviewKeyEvent { initialAnchoring = false; pinnedKey = null; false }
+                        .onPreviewKeyEvent { initialAnchoring = false; false }
                         .pointerInput(initialKey) {
                             awaitPointerEventScope {
                                 while (true) {
                                     val event = awaitPointerEvent(PointerEventPass.Initial)
                                     if (event.type == PointerEventType.Press || event.type == PointerEventType.Scroll) {
                                         initialAnchoring = false
-                                        pinnedKey = null
+                                        if (event.type == PointerEventType.Scroll) pinnedKey = null
                                     }
                                 }
                             }
@@ -197,7 +201,7 @@ internal fun <T> SettingsDirectoryLayout(
                     if (tailAlignment) {
                         val lastKey = entries.lastOrNull()?.key
                         val lastHeight = with(density) { (lastKey?.let { heights[it] } ?: 0).toDp() }
-                        Spacer(Modifier.height((viewportHeight - lastHeight - 48.dp).coerceAtLeast(0.dp)))
+                        Spacer(Modifier.height((viewportHeight - lastHeight - (if (useBottomSheet) 24.dp else 48.dp)).coerceAtLeast(0.dp)))
                     } else {
                         Spacer(Modifier.height(24.dp))
                     }
@@ -218,7 +222,21 @@ internal fun <T> SettingsDirectoryLayout(
         }
     }
     if (directoryOpen && sizeClass == WindowSizeClass.COMPACT) {
-        SecondaryPageContainer(
+        if (useBottomSheet) {
+            val title = localizedText("management_directory")
+            AdaptiveTaskDialog(compact = true, title = title, onDismiss = { onCloseDirectory(true) }) {
+                Column(Modifier.fillMaxWidth().testTag("$tagPrefix.directory.dialog")) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                        TextButton(onClick = { onCloseDirectory(true) }, modifier = Modifier.testTag("$tagPrefix.directory.close")) {
+                            Text(localizedText("copy_4d0b4688c7"))
+                        }
+                    }
+                    SettingsDirectory(entries, current, navigate, tagPrefix,
+                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp))
+                }
+            }
+        } else SecondaryPageContainer(
             title = localizedText("management_directory"),
             sizeClass = sizeClass,
             onClose = { onCloseDirectory(true) },

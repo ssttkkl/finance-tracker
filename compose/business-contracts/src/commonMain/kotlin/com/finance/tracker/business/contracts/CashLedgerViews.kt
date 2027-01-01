@@ -223,6 +223,9 @@ data class OnlineProcessingRequestDto(
     @SerialName("plan_id") val planId: String,
     val limit: Int,
     val cursor: String?,
+    val group: String? = null,
+    @SerialName("start_index") val startIndex: Int? = null,
+    @SerialName("original_row_ref") val originalRowRef: String? = null,
 )
 
 @Serializable
@@ -276,6 +279,11 @@ data class OnlineSkippedRowDto(
     val message: String,
     @SerialName("position_kind") val positionKind: String? = null,
     @SerialName("row_number") val rowNumber: Int? = null,
+    @SerialName("occurred_at") val occurredAt: String? = null,
+    val counterparty: String? = null,
+    val currency: String? = null,
+    val amount: String? = null,
+    @SerialName("source_payload") val sourcePayload: kotlinx.serialization.json.JsonObject? = null,
 )
 
 @Serializable

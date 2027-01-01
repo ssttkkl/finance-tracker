@@ -37,6 +37,7 @@ pub struct Fields<'a> {
     pub row: &'a Row<'a>,
     pub state: &'a str,
     pub account: Option<&'a str>,
+    pub relation_pending: bool,
     pub component_accounts: &'a [&'a str],
     pub members: &'a [&'a str],
     pub category_id: Option<&'a str>,
@@ -143,7 +144,7 @@ impl Filters {
         ) || !matches!(
             composition,
             None | Some("single" | "payment_mirror" | "refund_offset" | "combined")
-        ) || !matches!(state, "all" | "posted" | "draft")
+        ) || !matches!(state, "all" | "posted" | "draft" | "relation_pending")
             || !matches!(confirmation, None | Some("pending" | "confirmed"))
         {
             return Err(invalid());
@@ -262,7 +263,11 @@ impl Query {
             .ids
             .as_ref()
             .is_some_and(|ids| !f.members.iter().any(|id| ids.contains(*id)))
-            || get("state").is_some_and(|s| s != "all" && s != f.state)
+            || get("state").is_some_and(|s| match s {
+                "all" => false,
+                "relation_pending" => !f.relation_pending,
+                _ => s != f.state,
+            })
             || get("confirmation_status").is_some_and(|s| (s == "pending") != (row.attention > 0))
             || (get("hide_zero_amount") == Some("True") && row.amount.is_some_and(Amount::is_zero))
             || self

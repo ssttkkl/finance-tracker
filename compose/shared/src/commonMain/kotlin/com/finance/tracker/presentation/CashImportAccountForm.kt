@@ -21,6 +21,8 @@ internal fun CashImportAccountForm(loading: Boolean, busy: Boolean, sizeClass: W
     errorCode: String?, snackbar: SnackbarHostState, retrySave: Boolean = false, initialName: String = "", initialType: String = "cash", initialCurrencies: List<String> = emptyList(),
     onDirty: (Boolean) -> Unit, onClose: () -> Unit,
     onSave: (String, String, List<String>) -> Unit,
+    existingAccounts: List<ImportAccountListItem> = emptyList(),
+    sourceCurrencies: Boolean = false,
     readOriginalResult: (() -> Unit)? = null,
 ) {
     val connection = LocalSessionConnection.current
@@ -28,20 +30,22 @@ internal fun CashImportAccountForm(loading: Boolean, busy: Boolean, sizeClass: W
     // 提交期间未决操作会变化，本次打开表单时的输入基准保持不变。
     val originalName = remember { initialName }
     val originalType = remember { initialType }
-    val originalCurrencies = remember { initialCurrencies.joinToString(", ").ifEmpty { "CNY" } }
+    val originalCurrencies = remember { initialCurrencies.joinToString(", ").ifEmpty { if (sourceCurrencies) "" else "CNY" } }
     var name by remember { mutableStateOf(originalName) }
     var type by remember { mutableStateOf(originalType) }
     var currencies by remember { mutableStateOf(originalCurrencies) }
     val dirty = name != originalName || type != originalType || currencies != originalCurrencies
     LaunchedEffect(dirty) { onDirty(dirty) }
     val codes = currencies.split(',', '，').map(String::trim).filter(String::isNotEmpty).distinct()
-    val nameValid = name.isNotBlank() && name.trim().length <= 128
-    val currenciesValid = codes.isNotEmpty() && codes.all { it.matches(Regex("[A-Z]{3}")) }
+    val duplicate = !retrySave && name.isNotBlank() && existingAccounts.any { it.name.trim() == name.trim() }
+    val nameValid = !duplicate && name.isNotBlank() && name.trim().length <= 128
+    val currenciesValid = (sourceCurrencies || codes.isNotEmpty()) && codes.all { it.matches(Regex("[A-Z]{3}")) }
     val valid = nameValid && currenciesValid
     val canSave = connection.canSubmit && canWrite && !loading && !busy
     var attemptedName by remember { mutableStateOf<String?>(null) }
     val submitted = attemptedName != null
     val nameError = when {
+        duplicate -> "cash_import_taken"
         !nameValid && (submitted || name.isNotEmpty()) -> "cash_import_account_name_invalid"
         !busy && errorCode == "account_name_unavailable" && attemptedName == name.trim() -> "cash_import_account_name_unavailable"
         else -> null
@@ -106,6 +110,11 @@ internal fun CashImportAccountForm(loading: Boolean, busy: Boolean, sizeClass: W
                         ChoicePicker(localizedText("cash_import_account_type"), type,
                             listOf("cash", "loan", "lend").map { it to localizedText(when (it) { "cash" -> "copy_ca5bd21330"; "loan" -> "copy_099f8b5c68"; else -> "copy_4a2637c23f" }) }, { type = it },
                             enabled = editEnabled, semanticId = "cash.import.account-form.type")
+                        if (sourceCurrencies) {
+                            Text(if (codes.isEmpty()) localizedText("import_no_currency")
+                                else localizedText("import_required_currency", codes.joinToString(" / ")),
+                                Modifier.testTag("cash.import.account-form.required-currencies"))
+                        } else {
                         val currencyLabel = localizedText("cash_import_currencies")
                         val currencyMessage = if ((submitted || currencies.isNotEmpty()) && !currenciesValid)
                             localizedText("cash_invalid_currency") else null
@@ -114,6 +123,7 @@ internal fun CashImportAccountForm(loading: Boolean, busy: Boolean, sizeClass: W
                             supportingText = { if (currencyMessage != null) Text(currencyMessage) },
                             singleLine = true, enabled = editEnabled, modifier = Modifier.fillMaxWidth().focusRequester(currenciesFocus)
                                 .webFormLabel(currencyLabel, currencyMessage).testTag("cash.import.account-form.currencies"))
+                        }
                     }
                 }
             }

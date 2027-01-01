@@ -58,6 +58,7 @@ data class ImportProjectedItem(
     val itemId: String, val confirmationStatus: String, val anticipatedState: String, val display: ImportDisplay,
     val statisticsEligible: Boolean, val members: List<ImportMemberRef>, val attentionReasons: List<ImportIssue>, val detailAvailable: Boolean,
     val fileRef: String? = null, val isUpdate: Boolean = false, val netAmount: String? = null,
+    val excluded: ImportExcludedRow? = null,
 )
 data class ImportPlanFile(
     val fileRef: String, val displayName: String?, val status: String, val recognizedRowCount: Int?,
@@ -76,6 +77,7 @@ data class ImportItemPage(
     val items: List<ImportProjectedItem>, val nextCursor: String?,
     val startIndex: Int? = null, val totalCount: Int? = null,
 )
+data class ImportExcludedRow(val group: String, val index: Int, val fileName: String?, val sourceType: String?, val reason: ImportProcessingDetail)
 data class ImportProcessingDetail(
     val fileRef: String, val plannedAction: String, val message: String,
     val positionKind: String? = null, val rowNumber: Int? = null,

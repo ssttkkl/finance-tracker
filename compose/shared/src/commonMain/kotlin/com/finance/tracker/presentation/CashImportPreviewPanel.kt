@@ -25,8 +25,7 @@ internal fun ImportProjectedItem.reviewAccounts(): String {
 internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportItemDetail?, planId: String, busy: Boolean,
     sizeClass: WindowSizeClass, accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions,
     errorCode: String?, canRetry: Boolean, onUpdateChoice: (ImportRecordChoice) -> Unit, onRetry: () -> Unit, onClose: () -> Unit) {
-    var expanded by remember(planId, item.itemId) { mutableStateOf<String?>(null) }
-    var associationExpanded by remember(planId, item.itemId) { mutableStateOf(true) }
+
     CashRecordModalPanel(sizeClass, localizedText("copy_8cb72a44a5"), true,
         semanticStateKey = "$planId:${item.itemId}", onDismiss = onClose, onBack = onClose) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -40,14 +39,17 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
             val showParts = components != null && components.values.size > 1 && !item.isUpdate
             CashRecordSummary(
                 amountLabel, amount?.startsWith("-") == true, item.display.counterparty.takeUnless { item.isUpdate },
-                listOfNotNull(if (item.isUpdate) item.reviewAccounts() else recordType,
+                listOfNotNull(item.excluded?.location() ?: if (item.isUpdate) item.reviewAccounts() else recordType,
                     localDateTimeDisplayLabel(item.display.occurredAt)).joinToString(" · "),
-                if (item.isUpdate) emptyList() else buildList {
+                if (item.isUpdate || item.excluded != null) emptyList() else buildList {
                     if (!showParts) add("copy_c3d92b20c8" to item.reviewAccounts())
                     add("copy_a42e73f0a7" to cashCategoryDisplayPath(categories.firstOrNull { it.id == item.display.categoryId }))
                     item.display.note?.takeIf { it.isNotBlank() }?.let { add("copy_e0361480e3" to it) }
                 }, amountTag = "cash.import.amount")
+            val relationChoices = detail?.relationChoices.orEmpty().distinctBy { it.suggestionId }
             val issues = (detail?.issues.orEmpty() + item.attentionReasons).distinctBy { it.code to it.fieldPath }
+                .filterNot { it.code == "relation_pending" && relationChoices.any { choice -> choice.action == "defer" } }
+            item.excluded?.let { CashRecordStatusBanner(localizedText(it.statusTag().labelId), it.reason.message, Modifier.testTag("cash.import.status")) }
             val statusTitle = when {
                 item.isUpdate -> null
                 item.anticipatedState == "draft" -> localizedText("cash_import_draft_tag")
@@ -55,7 +57,7 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                 else -> null
             }
             val statusBody = when {
-                item.anticipatedState == "draft" -> cashDraftIncompleteMessage(issues)
+                item.anticipatedState == "draft" -> cashDraftIncompleteMessage(issues, preview = true) + "\n" + localizedText("cash_import_preview_path")
                 issues.isNotEmpty() -> issues.joinToString("\n") { it.message }.ifBlank { localizedText("cash_import_excluded_statistics") }
                 else -> null
             }
@@ -90,21 +92,31 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                         }
                     }
                 }
-                val relationChoices = detail.relationChoices.distinctBy { it.suggestionId }
                 val relationEffects = detail.relationEffects.distinctBy { it.relationId }
                 val hasAssociation = detail.members.size > 1 || relationChoices.isNotEmpty() || relationEffects.isNotEmpty()
-                val suggestionsOnly = relationEffects.isEmpty() && detail.members.size == 1 &&
-                    relationChoices.isNotEmpty() && relationChoices.all { it.action == "defer" }
-                if (hasAssociation) CashImportDisclosure(
-                    localizedText(if (suggestionsOnly) "cash_detail_suggestion" else "copy_f46e36d281"), associationExpanded,
-                    onClick = { associationExpanded = !associationExpanded },
-                    testTag = "cash.import.associations-toggle") {
+                if (hasAssociation) CashAssociationSection("cash.import.associations") {
+                    val current = detail.members.map { ImportMemberRef(it.rowRef, it.transactionId) }.toSet()
                     val peers = detail.relationMembers.associateBy { ImportMemberRef(it.rowRef, it.transactionId) }
+                    val pending = relationChoices.filter { it.action == "defer" }
+                    val pendingByType = pending.flatMap { group ->
+                        if (group.candidates.size <= 1) suggestionSegments(group).toList()
+                        else group.candidates.flatMap { suggestionSegments(group.copy(candidates = listOf(it))).toList() }
+                    }.groupBy({ it.first }, { it.second })
+                    pendingByType.forEach { (kind, sets) ->
+                        val refs = sets.flatten().distinct().filterNot { it in current }
+                        val resolved = importRelationMembers(refs, peers)
+                        CashAssociationHint(cashRelationTypeLabel(kind, options), resolved?.size,
+                            "cash.import.pending-relations-$kind", sizeClass == WindowSizeClass.COMPACT)
+                        if (resolved != null) SelectedAssociationRows(sets.size == 1) {
+                            resolved.forEach { AssociationRow(it.rowRef ?: it.transactionId.orEmpty(), it.fields, accounts, categories, options,
+                                relationLabels = listOf(cashRelationTypeLabel(kind, options))) }
+                        }
+                    }
                     val grouped = relationEffects.flatMap { it.members }.toSet() + relationChoices.flatMap { it.members }
                     val ungroupedMembers = detail.members.filterNot { ImportMemberRef(it.rowRef, it.transactionId) in grouped }
                     if (ungroupedMembers.size > 1) {
                         Text(localizedText("ledger_detail_other_records"), style = MaterialTheme.typography.titleSmall)
-                        ungroupedMembers.forEach { CashImportMemberSummary(it, accounts) }
+                        ungroupedMembers.forEach { AssociationRow(it.rowRef ?: it.transactionId.orEmpty(), it.fields, accounts, categories, options) }
                     }
                     relationEffects.forEach { effect ->
                         val title = when (effect.effect) {
@@ -113,7 +125,7 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                             else -> cashRelationTypeLabel(effect.kind, options)
                         }
                         Text(title, style = MaterialTheme.typography.titleSmall)
-                        CashImportRelationMembers(effect.members, peers + detail.members.associateBy { ImportMemberRef(it.rowRef, it.transactionId) }, accounts)
+                        CashImportRelationMembers(effect.members, peers + detail.members.associateBy { ImportMemberRef(it.rowRef, it.transactionId) }, accounts, categories, options)
                     }
                     relationChoices.forEach { group ->
                         Column(Modifier.fillMaxWidth().testTag("cash.import.relation-${group.suggestionId}"),
@@ -123,7 +135,7 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                                 group.kind != null -> cashRelationTypeLabel(group.kind, options)
                                 else -> localizedText("cash_import_related_entries")
                             }
-                            Text(title, style = MaterialTheme.typography.titleSmall)
+                            if (group.action != "defer" || group.reviewTogether) Text(title, style = MaterialTheme.typography.titleSmall)
                             val status = when {
                                 group.reviewTogether -> "cash_import_review_together"
                                 group.action == "accept" -> "cash_import_pair_proposed"
@@ -131,8 +143,12 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                             }
                             Text(localizedText(status), style = MaterialTheme.typography.bodyMedium)
                             group.code?.let { code -> cashRelationErrorText(code)?.let { Text(it, color = MaterialTheme.colorScheme.error) } }
-                            if (group.candidates.isEmpty()) {
-                                CashImportRelationMembers(group.members, peers, accounts)
+                            if (group.action == "defer") {
+                                group.candidates.mapNotNull { it.code }.distinct().forEach { code ->
+                                    cashRelationErrorText(code)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                                }
+                            } else if (group.candidates.isEmpty()) {
+                                CashImportRelationMembers(group.members, peers, accounts, categories, options)
                             } else {
                                 group.candidates.forEachIndexed { index, candidate ->
                                     if (index > 0) HorizontalDivider()
@@ -141,7 +157,7 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                                         Text(localizedText("cash_relation_candidate_label"), style = MaterialTheme.typography.labelLarge,
                                             color = MaterialTheme.colorScheme.primary)
                                         candidate.code?.let { code -> cashRelationErrorText(code)?.let { Text(it, color = MaterialTheme.colorScheme.error) } }
-                                        CashImportRelationMembers(candidate.members, peers, accounts)
+                                        CashImportRelationMembers(candidate.members, peers, accounts, categories, options)
                                     }
                                 }
                             }
@@ -158,17 +174,18 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                     }
                 }
                 HorizontalDivider()
-                CashImportDisclosure(localizedText("cash_statement_content"), expanded == "sources",
-                    onClick = { expanded = if (expanded == "sources") null else "sources" },
-                    testTag = "cash.import.sources") {
-                    detail.members.distinctBy { ImportMemberRef(it.rowRef, it.transactionId) }.forEach { member ->
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            CashImportMemberSummary(member, accounts)
-                            val lines = cashStatementLines(member.fields.fields["source_payload"])
-                            if (lines.isEmpty()) Text(localizedText("cash_statement_empty"))
-                            else lines.forEach { (label, value) -> Text(if (label.isEmpty()) value else "$label：$value", style = MaterialTheme.typography.bodyMedium) }
+                Text(localizedText("cash_statement_content"), style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.testTag("cash.import.sources"))
+                val originals = detail.members.distinctBy { ImportMemberRef(it.rowRef, it.transactionId) }
+                originals.forEach { member ->
+                    Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (originals.size > 1) {
+                                CashImportMemberSummary(member, accounts)
+                                HorizontalDivider()
+                            }
+                            StatementValues(member.fields.fields["source_payload"] as? StructuredObject)
                         }
-                        HorizontalDivider()
                     }
                 }
             }
@@ -177,25 +194,10 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
 }
 
 @Composable
-private fun CashImportDisclosure(title: String, expanded: Boolean, onClick: () -> Unit,
-    testTag: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
-        TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().testTag(testTag)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                Text(localizedText(if (expanded) "cash_import_collapse" else "cash_import_process"))
-            }
-        }
-        if (expanded) Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
-    }
-}
-
-@Composable
-private fun CashImportRelationMembers(refs: List<ImportMemberRef>, members: Map<ImportMemberRef, ImportMemberDetail>, accounts: List<Account>) {
+private fun CashImportRelationMembers(refs: List<ImportMemberRef>, members: Map<ImportMemberRef, ImportMemberDetail>, accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions) {
     val actual = importRelationMembers(refs, members)
     if (actual == null) Text(localizedText("cash_import_member_missing"), color = MaterialTheme.colorScheme.error)
-    else actual.forEach { CashImportMemberSummary(it, accounts) }
+    else actual.distinctBy { it.rowRef to it.transactionId }.forEach { AssociationRow(it.rowRef ?: it.transactionId.orEmpty(), it.fields, accounts, categories, options) }
 }
 
 internal fun importRelationMembers(refs: List<ImportMemberRef>, members: Map<ImportMemberRef, ImportMemberDetail>): List<ImportMemberDetail>? {
@@ -220,9 +222,18 @@ internal fun CashImportMemberSummary(member: ImportMemberDetail, accounts: List<
 }
 
 @Composable
-private fun cashImportMemberAccountLabel(fields: Map<String, StructuredValue>, accounts: List<Account>): String {
+internal fun cashImportMemberAccountLabel(fields: Map<String, StructuredValue>, accounts: List<Account>): String {
     val ids = fields["account_id"].cashText()?.let(::listOf) ?: (fields["components"] as? StructuredArray)?.values.orEmpty()
         .mapNotNull { (it as? StructuredObject)?.fields?.get("account_id").cashText() }
     return ids.distinct().map { id -> accounts.firstOrNull { it.id.toString() == id }?.name ?: localizedText("display_not_provided") }
         .joinToString("、").ifEmpty { localizedText("display_not_provided") }
 }
+
+internal fun ImportExcludedRow.statusTag() =
+    if (group == "duplicate") CashLedgerRowStatusTag.DUPLICATE else CashLedgerRowStatusTag.SKIPPED
+
+@Composable
+internal fun ImportExcludedRow.location(): String = listOfNotNull(
+    fileName ?: cashImportSourceChannelLabel(sourceType.orEmpty()),
+    reason.rowNumber?.let { importSourcePositionText(reason.positionKind, it) }
+).joinToString(" · ")

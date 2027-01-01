@@ -18,6 +18,24 @@ import kotlin.test.assertTrue
 
 class ComposeDemoModeTest {
     @Test
+    fun pendingCountMatchesCurrentTypeAndStatus() = runTest {
+        val repo = createDemoFinanceTrackerGraph().financeRepository as DemoFinanceRepository
+        val all = CashFilters(hideZeroAmount = false)
+        suspend fun page(f: CashFilters) = repo.fetchCashPage(f, startIndex = 0, limit = 200)
+        val pending = page(all.copy(confirmationStatus = "pending"))
+        assertTrue(pending.pendingItemCount > 0)
+        for (type in listOf("income", "expense", "internal_transfer")) {
+            val typed = all.copy(economicType = type)
+            assertEquals(page(typed.withConfirmationStatus("pending")).totalCount!!.toLong(), page(typed).pendingItemCount)
+            assertEquals(0L, page(typed.withConfirmationStatus("confirmed")).pendingItemCount)
+        }
+        val suggestions = page(all.copy(state = "relation_pending"))
+        assertTrue(suggestions.items.isNotEmpty())
+        assertTrue(suggestions.items.all { "relation_pending" in it.attentionCodes })
+        assertEquals(pending.items.filter { "relation_pending" in it.attentionCodes }, suggestions.items)
+    }
+
+    @Test
     fun demoGraphStartsWithFixedSessionWithoutProductionClient() = runTest {
         val graph = createDemoFinanceTrackerGraph()
 
@@ -121,6 +139,17 @@ class ComposeDemoModeTest {
         assertEquals(3, first.totalCount)
         assertEquals(listOf(CashMonthPosition("2026-10", 0, 3)), first.monthPositions)
         assertTrue(next.monthPositions.isEmpty())
+    }
+
+    @Test
+    fun demoSubcategoryFollowsItsParentAfterMoving() = runTest {
+        val repo = createDemoFinanceTrackerGraph().financeRepository
+        val roots = repo.fetchCashCategories().items.filter { it.parentId == null }
+        val child = repo.createCashCategory("710", roots.last().id, "", repo.fetchCashCategories().revision.toLong())
+        repo.updateCashCategory(child.id, "710", roots.first().id, "", repo.fetchCashCategories().revision.toLong())
+        val items = repo.fetchCashCategories().items
+        assertEquals(roots.first().id, items.single { it.id == child.id }.path.last().id)
+        assertTrue(items.indexOfFirst { it.id == child.id } < items.indexOfFirst { it.id == roots[1].id })
     }
 
     @Test
