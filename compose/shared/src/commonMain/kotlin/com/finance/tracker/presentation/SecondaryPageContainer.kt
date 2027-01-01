@@ -41,6 +41,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
+internal expect fun secondaryPageDialogProperties(
+    dismissOnBackPress: Boolean,
+    dismissOnClickOutside: Boolean,
+): DialogProperties
+
 /** Hosts a multi-step modal task using M3's compact full-screen and wider side-sheet variants. */
 @Composable
 internal fun SecondaryPageContainer(
@@ -57,12 +62,9 @@ internal fun SecondaryPageContainer(
     PlatformModalEscapeHandler(enabled = isWebPlatform && escapeEnabled, onEscape = onClose)
     Dialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
+        properties = secondaryPageDialogProperties(
             dismissOnBackPress = !isWebPlatform && escapeEnabled,
             dismissOnClickOutside = sizeClass != WindowSizeClass.COMPACT,
-            // 全屏对话框要铺到系统栏之后，否则系统栏区域会透出主窗口内容。
-            decorFitsSystemWindows = false,
         ),
     ) {
         if (sizeClass == WindowSizeClass.COMPACT) {

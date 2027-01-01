@@ -3,14 +3,10 @@ package com.finance.tracker.presentation
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
 import com.finance.tracker.resources.Res
-import com.finance.tracker.resources.ic_add
-import com.finance.tracker.resources.ic_checklist
-import com.finance.tracker.resources.ic_close
-import com.finance.tracker.resources.ic_delete
-import com.finance.tracker.resources.ic_file_download
+import com.finance.tracker.resources.ic_account_balance_wallet
+import com.finance.tracker.resources.ic_description
 import com.finance.tracker.resources.ic_keyboard_arrow_down
 import com.finance.tracker.resources.ic_label
-import com.finance.tracker.resources.ic_refresh
 import com.finance.tracker.resources.ic_search
 
 import androidx.compose.foundation.clickable
@@ -24,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -57,15 +54,13 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButtonMenu
-import androidx.compose.material3.FloatingActionButtonMenuItem
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,7 +77,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ToggleFloatingActionButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -96,17 +90,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -114,6 +111,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.compose.ui.window.Dialog
@@ -126,7 +124,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
-import com.finance.tracker.core.design.GeneratedTokens
+import com.finance.tracker.core.design.GeneratedTokens.Core.Space
+import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 
 @Composable
@@ -150,6 +149,11 @@ internal fun CashLedgerScreen(
     accountRecovery: ImportAccountRecovery,
     importPendingFilters: CashFilters?,
     onImportPendingFiltersApplied: () -> Unit,
+    scaffold: @Composable (
+        selectionTitle: (@Composable () -> Unit)?,
+        actions: @Composable () -> Unit,
+        content: @Composable () -> Unit,
+    ) -> Unit,
 ) {
     val viewModel: CashLedgerViewModel = viewModel(
         key = "cash-ledger:${session.user.email}:${session.activeWorkspaceId.orEmpty()}:${repository.hashCode()}",
@@ -251,8 +255,6 @@ internal fun CashLedgerScreen(
     val snackbar = remember(session.activeWorkspaceId) { SnackbarHostState() }
     var notice by remember(session.activeWorkspaceId) { mutableStateOf<String?>(null) }
     val listProgressLabel = localizedText("copy_fcabadb2a7")
-    var actionsButtonHeight by remember { mutableStateOf(0) }
-    var actionsMenuExpanded by remember { mutableStateOf(false) }
     var batchCategoryDialogOpen by remember { mutableStateOf(false) }
     var batchCategoryDraft by remember(batchCategoryDialogOpen) { mutableStateOf(state.selectedCategory) }
     val deleteDialog = state.deleteProjectionImpact != null
@@ -296,356 +298,272 @@ internal fun CashLedgerScreen(
     }
     val canPullRefresh by rememberUpdatedState(listReady && !selectionMode && !state.refreshingFacts)
     val currentListRefresh by rememberUpdatedState(requestListRefresh)
-    val actionsMenuEnabled = actionsMenuExpanded || canWrite || selectionMode || canPullRefresh
-    PlatformControlAccessibility(SemanticIds.ledgerActionsFab, ControlAccessibilityState.Button(actionsMenuEnabled))
-
-    LaunchedEffect(selectionMode) {
-        actionsMenuExpanded = selectionMode
+    val compact = sizeClass == WindowSizeClass.COMPACT
+    val selectionTitle: (@Composable () -> Unit)? = if (!selectionMode) null else {
+        {
+            Text(
+                localizedText("ledger_selection_count", state.selectedIds.size.toString()),
+                modifier = Modifier.testTag(SemanticIds.ledgerSelectedCount),
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
     }
-
-    Box(Modifier.fillMaxSize()) {
-        FeaturePage(
-            localizedText("copy_c1f4f28c6c"),
-            SemanticIds.ledgerScreen,
-            modifier = Modifier.fillMaxSize(),
-            showTitle = false,
-            scrollable = false,
-            contentPadding = PaddingValues(
-                start = GeneratedTokens.Core.Space.Token4,
-                top = GeneratedTokens.Core.Space.Token3,
-                end = GeneratedTokens.Core.Space.Token4,
-                bottom = 0.dp,
-            ),
-        ) {
-        if (!batchCategoryDialogOpen && !deleteDialog && (state.classifyBusy || state.deleteProjectionBusy)) TaskProgressIndicator()
-        if (!batchCategoryDialogOpen && !state.refreshingFacts && classifyFailure != null && !classifyFailure.short) {
-            ActionFailureStatus(classifyFailure, localizedText("ledger_action_failed", localizedText("ledger_category_error_title"), ledgerErrorText(classifyFailure.code)),
-                canRefresh = connection.canSubmit && !state.refreshingFacts, onRefresh = viewModel::reviewActionResult, refreshError = reviewError)
+    scaffold(selectionTitle, {
+        if (selectionMode) {
+            CashSelectionActions(
+                showActions = canWrite && !state.needsActionReview,
+                canSubmit = connection.canSubmit && !state.refreshingFacts && !state.loadingDeleteImpact &&
+                    !state.classifyBusy && !state.deleteProjectionBusy,
+                onSetCategory = { batchCategoryDialogOpen = true },
+                onDelete = { viewModel.requestDeleteSelection(canWrite && connection.canSubmit) },
+                onCancel = viewModel::clearSelection,
+            )
+        } else {
+            CashLedgerActions(compact, canWrite, canPullRefresh, requestListRefresh, openImport, openCreate)
         }
-        if (!deleteDialog && !state.refreshingFacts && deleteFailure != null && !deleteFailure.short) {
-            ActionFailureStatus(deleteFailure, localizedText("ledger_action_failed", localizedText("ledger_delete_error_title"), ledgerErrorText(deleteFailure.code)),
-                canRefresh = connection.canSubmit && !state.refreshingFacts, onRefresh = viewModel::reviewActionResult, refreshError = reviewError)
-        }
-        if (referencesError != null) StateMessage(referencesError, isError = true) {
-            TextButton(onClick = viewModel::loadReferences) { Text(localizedText("copy_e2d53a6d3a")) }
-        }
-        ElevatedCard(
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(GeneratedTokens.Core.Space.Token4)) {
-                CashFilterPanel(
-                    value = state.filters,
-                    pendingItemCount = state.page?.pendingItemCount ?: 0L,
-                    sizeClass = sizeClass,
-                    onChange = viewModel::updateFilters,
-                    accounts = state.accounts,
-                    categories = state.categories,
-                    currencies = state.filterOptions.currencies,
-                    typeOptions = state.filterOptions.economicTypes,
-                    onInvalidAmount = viewModel::reportInvalidAmountFilter,
-                )
+    }) {
+        Box(Modifier.fillMaxSize()) {
+            val shortWindow = LocalWindowInfo.current.containerDpSize.height < 440.dp
+            val gutter = when {
+                shortWindow -> Space.Token1
+                compact -> Space.Token2
+                else -> Space.Token3
             }
-        }
-        val summariesByMonth = if (listReady) state.page?.monthlySummaries.orEmpty().associateBy(CashMonthlySummary::month) else emptyMap()
-        val monthPositions = if (listReady) state.page?.monthPositions.orEmpty() else emptyList()
-        val totalCount = if (listReady) state.page?.totalCount ?: pagedRows.itemCount else 0
-        val appendReachedEnd = listReady && (pagedRows.loadState.append as? LoadState.NotLoading)?.endOfPaginationReached == true
-        Column(Modifier.fillMaxWidth().weight(1f)) {
-            if (pageLoadError != null && pagedRows.itemCount > 0) {
-                StateMessage(pageLoadError, isError = true) {
-                    TextButton(onClick = { pagedRows.retry() }, modifier = Modifier.testTag(SemanticIds.ledgerRetry)) {
-                        Text(localizedText("copy_e2d53a6d3a"))
+            Column(
+                modifier = Modifier.fillMaxSize().padding(top = gutter)
+                    .padding(horizontal = if (compact || shortWindow) gutter else Space.Token4)
+                    .testTag(SemanticIds.ledgerScreen),
+                verticalArrangement = Arrangement.spacedBy(gutter),
+            ) {
+                if (!batchCategoryDialogOpen && !deleteDialog && (state.classifyBusy || state.deleteProjectionBusy)) TaskProgressIndicator()
+                if (!batchCategoryDialogOpen && !state.refreshingFacts && classifyFailure != null && !classifyFailure.short) {
+                    ActionFailureStatus(classifyFailure, localizedText("ledger_action_failed", localizedText("ledger_category_error_title"), ledgerErrorText(classifyFailure.code)),
+                        canRefresh = connection.canSubmit && !state.refreshingFacts, onRefresh = viewModel::reviewActionResult, refreshError = reviewError)
+                }
+                if (!deleteDialog && !state.refreshingFacts && deleteFailure != null && !deleteFailure.short) {
+                    ActionFailureStatus(deleteFailure, localizedText("ledger_action_failed", localizedText("ledger_delete_error_title"), ledgerErrorText(deleteFailure.code)),
+                        canRefresh = connection.canSubmit && !state.refreshingFacts, onRefresh = viewModel::reviewActionResult, refreshError = reviewError)
+                }
+                if (referencesError != null) StateMessage(referencesError, isError = true) {
+                    TextButton(onClick = viewModel::loadReferences) { Text(localizedText("copy_e2d53a6d3a")) }
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Column(Modifier.padding(
+                        horizontal = when {
+                            shortWindow -> Space.Token1
+                            sizeClass == WindowSizeClass.WIDE -> Space.Token4
+                            else -> Space.Token2
+                        },
+                        vertical = if (shortWindow) Space.Token1 else Space.Token2,
+                    )) {
+                        CashFilterPanel(
+                            shortWindow = shortWindow,
+                            value = state.filters,
+                            pendingItemCount = state.page?.pendingItemCount ?: 0L,
+                            sizeClass = sizeClass,
+                            onChange = viewModel::updateFilters,
+                            accounts = state.accounts,
+                            categories = state.categories,
+                            currencies = state.filterOptions.currencies,
+                            typeOptions = state.filterOptions.economicTypes,
+                            onInvalidAmount = viewModel::reportInvalidAmountFilter,
+                        )
                     }
                 }
-            }
-            PullToRefreshBox(
-                isRefreshing = isPullRefreshing,
-                onRefresh = requestListRefresh,
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                enabled = listReady && !selectionMode,
-            ) {
-                CashWaterfallViewport(
-                    listState = listState,
-                    totalCount = if (listReady) totalCount else 0,
-                    monthAt = { ordinal -> if (ordinal in 0 until pagedRows.itemCount) pagedRows.peek(ordinal)?.let { localMonthKey(it.occurredAt) } else null },
-                    monthStartAt = { ordinal -> cashLedgerMonthPositionForOrdinal(monthPositions, ordinal)?.startIndex ?: 0 },
-                    monthPositions = monthPositions,
-                    isOrdinalLoaded = { ordinal -> ordinal in 0 until pagedRows.itemCount && pagedRows.peek(ordinal) != null },
-                    summaryForMonth = { summariesByMonth[it] },
-                    showTotals = true,
-                    sizeClass = sizeClass,
-                    showSelection = true,
-                    auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
-                    modifier = Modifier.fillMaxSize().pointerInput(listState) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(
-                                requireUnconsumed = false,
-                                pass = PointerEventPass.Initial,
-                            )
-                            val startedAtTop = canPullRefresh && !listState.canScrollBackward
-                            var dragDistance = 0f
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) break
-                                dragDistance += change.positionChangeIgnoreConsumed().y
-                            }
-                            if (startedAtTop && canPullRefresh && dragDistance >= pullRefreshThresholdPx) {
-                                currentListRefresh()
-                            }
-                        }
-                    },
-                ) { onHeaderHeight ->
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize()
-                    .testTag(SemanticIds.ledgerList),
-                contentPadding = PaddingValues(bottom = 104.dp),
-                verticalArrangement = Arrangement.spacedBy(0.dp),
-            ) {
-            when {
-                fullRefreshError != null ->
-                    item(key = "cash-ledger-refresh-error") {
-                        StateMessage(fullRefreshError, isError = true) {
-                            TextButton(
-                                onClick = {
-                                    if (retryableReadFailure) pagedRows.retry() else viewModel.refresh()
-                                },
-                                modifier = Modifier.testTag(SemanticIds.ledgerRetry),
-                            ) {
+                val summariesByMonth = if (listReady) state.page?.monthlySummaries.orEmpty().associateBy(CashMonthlySummary::month) else emptyMap()
+                val monthPositions = if (listReady) state.page?.monthPositions.orEmpty() else emptyList()
+                val totalCount = if (listReady) state.page?.totalCount ?: pagedRows.itemCount else 0
+                val appendReachedEnd = listReady && (pagedRows.loadState.append as? LoadState.NotLoading)?.endOfPaginationReached == true
+                Column(Modifier.fillMaxWidth().weight(1f)) {
+                    if (pageLoadError != null && pagedRows.itemCount > 0) {
+                        StateMessage(pageLoadError, isError = true) {
+                            TextButton(onClick = { pagedRows.retry() }, modifier = Modifier.testTag(SemanticIds.ledgerRetry)) {
                                 Text(localizedText("copy_e2d53a6d3a"))
                             }
                         }
                     }
-                !listReady ->
-                    items(count = 5, key = { index -> "cash-ledger-loading-$index" }) {
-                        CashProjectionPlaceholderRow(compact = sizeClass == WindowSizeClass.COMPACT)
-                    }
-                pagedRows.itemCount == 0 && pagedRows.loadState.refresh is LoadState.Loading ->
-                    items(count = 5, key = { index -> "cash-ledger-filtering-$index" }) {
-                        CashProjectionPlaceholderRow(compact = sizeClass == WindowSizeClass.COMPACT)
-                    }
-                pagedRows.itemCount == 0 ->
-                    item(key = "cash-ledger-empty") {
-                        val filtersActive = state.filters.hasActiveFilters
-                        StateMessage(
-                            localizedText(when {
-                                state.filters.hasImportScope -> "ledger_import_pending_empty"
-                                filtersActive -> "copy_8eb3d2788b"
-                                else -> "ledger_empty_no_records"
-                            }),
-                            modifier = Modifier.testTag(SemanticIds.ledgerEmpty),
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (filtersActive) {
-                                    FilledTonalButton(onClick = viewModel::clearFilters,
-                                        modifier = Modifier.testTag(SemanticIds.ledgerEmptyClear)) {
-                                        Text(localizedText("ledger_clear_filters"))
+                    PullToRefreshBox(
+                        isRefreshing = isPullRefreshing,
+                        onRefresh = requestListRefresh,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        enabled = listReady && !selectionMode,
+                    ) {
+                        CashWaterfallViewport(
+                            listState = listState,
+                            totalCount = if (listReady) totalCount else 0,
+                            monthAt = { ordinal -> if (ordinal in 0 until pagedRows.itemCount) pagedRows.peek(ordinal)?.let { localMonthKey(it.occurredAt) } else null },
+                            monthPositions = monthPositions,
+                            isOrdinalLoaded = { ordinal -> ordinal in 0 until pagedRows.itemCount && pagedRows.peek(ordinal) != null },
+                            summaryForMonth = { summariesByMonth[it] },
+                            showTotals = true,
+                            sizeClass = sizeClass,
+                            showSelection = true,
+                            auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
+                            modifier = Modifier.fillMaxSize().pointerInput(listState) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(
+                                        requireUnconsumed = false,
+                                        pass = PointerEventPass.Initial,
+                                    )
+                                    val startedAtTop = canPullRefresh && !listState.canScrollBackward
+                                    var dragDistance = 0f
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) break
+                                        dragDistance += change.positionChangeIgnoreConsumed().y
                                     }
-                                } else if (canWrite) {
-                                    Button(onClick = openCreate,
-                                        modifier = Modifier.testTag(SemanticIds.ledgerEmptyCreate)) {
-                                        Text(localizedText("copy_1f62e3f53f"))
+                                    if (startedAtTop && canPullRefresh && dragDistance >= pullRefreshThresholdPx) {
+                                        currentListRefresh()
                                     }
-                                    OutlinedButton(onClick = openImport,
-                                        modifier = Modifier.testTag(SemanticIds.ledgerEmptyImport)) {
-                                        Text(localizedText("copy_aee4e0d769"))
+                                }
+                            },
+                        ) { headerLayout ->
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize()
+                                    .testTag(SemanticIds.ledgerList),
+                                verticalArrangement = Arrangement.spacedBy(0.dp),
+                            ) {
+                                when {
+                                    fullRefreshError != null ->
+                                        item(key = "cash-ledger-refresh-error") {
+                                            StateMessage(fullRefreshError, isError = true) {
+                                                TextButton(
+                                                    onClick = {
+                                                        if (retryableReadFailure) pagedRows.retry() else viewModel.refresh()
+                                                    },
+                                                    modifier = Modifier.testTag(SemanticIds.ledgerRetry),
+                                                ) {
+                                                    Text(localizedText("copy_e2d53a6d3a"))
+                                                }
+                                            }
+                                        }
+                                    !listReady ->
+                                        items(count = 5, key = { index -> "cash-ledger-loading-$index" }) {
+                                            CashProjectionPlaceholderRow(sizeClass)
+                                        }
+                                    pagedRows.itemCount == 0 && pagedRows.loadState.refresh is LoadState.Loading ->
+                                        items(count = 5, key = { index -> "cash-ledger-filtering-$index" }) {
+                                            CashProjectionPlaceholderRow(sizeClass)
+                                        }
+                                    pagedRows.itemCount == 0 ->
+                                        item(key = "cash-ledger-empty") {
+                                            val filtersActive = state.filters.hasActiveFilters
+                                            StateMessage(
+                                                localizedText(when {
+                                                    state.filters.hasImportScope -> "ledger_import_pending_empty"
+                                                    filtersActive -> "copy_8eb3d2788b"
+                                                    else -> "ledger_empty_no_records"
+                                                }),
+                                                modifier = Modifier.testTag(SemanticIds.ledgerEmpty),
+                                            ) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    if (filtersActive) {
+                                                        FilledTonalButton(onClick = viewModel::clearFilters,
+                                                            modifier = Modifier.testTag(SemanticIds.ledgerEmptyClear)) {
+                                                            Text(localizedText("ledger_clear_filters"))
+                                                        }
+                                                    } else if (canWrite) {
+                                                        Button(onClick = openCreate,
+                                                            modifier = Modifier.testTag(SemanticIds.ledgerEmptyCreate)) {
+                                                            Text(localizedText("copy_1f62e3f53f"))
+                                                        }
+                                                        OutlinedButton(onClick = openImport,
+                                                            modifier = Modifier.testTag(SemanticIds.ledgerEmptyImport)) {
+                                                            Text(localizedText("copy_aee4e0d769"))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                }
+                                if (listReady) {
+                                    items(
+                                        count = pagedRows.itemCount,
+                                        key = pagedRows.itemKey { it.projectionId },
+                                    ) { index ->
+                                        val row = pagedRows[index]
+                                        if (row != null) {
+                                            val month = localMonthKey(row.occurredAt)
+                                            val previousMonth = if (index == 0) null else pagedRows.peek(index - 1)?.let { localMonthKey(it.occurredAt) }
+                                            val nextMonth = if (index == pagedRows.itemCount - 1) null else pagedRows.peek(index + 1)?.let { localMonthKey(it.occurredAt) }
+                                            val monthStart = month != previousMonth
+                                            val monthEnd = if (nextMonth != null) {
+                                                month != nextMonth
+                                            } else {
+                                                index == pagedRows.itemCount - 1 && (appendReachedEnd || pagedRows.loadState.append is LoadState.Loading || appendError != null)
+                                            }
+                                            CashWaterfallItem(
+                                                month = month,
+                                                first = monthStart,
+                                                last = monthEnd,
+                                                gapBefore = monthStart && index > 0,
+                                                summary = summariesByMonth[month],
+                                                showTotals = true,
+                                                sizeClass = sizeClass,
+                                                showSelection = true,
+                                                auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
+                                                headerLayout = headerLayout,
+                                            ) {
+                                                Column(Modifier.fillMaxWidth().testTag("${SemanticIds.ledgerTable}-$month")) {
+                                                    CashProjectionRow(
+                                                        item = row,
+                                                        options = state.options,
+                                                        checked = selectionMode && row.projectionId in state.selectedIds,
+                                                        canWrite = canWrite && !state.displayingPreviousRows,
+                                                        sizeClass = sizeClass,
+                                                        selectionMode = selectionMode,
+                                                        lastInMonth = monthEnd,
+                                                        onChecked = { viewModel.toggleSelection(row.projectionId, it) },
+                                                        onOpen = {
+                                                            if (!currentState.unresolved) {
+                                                                openedProjection = row
+                                                                currentTask.open(row.transactionId)
+                                                            }
+                                                            showCurrentDetail = true
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            CashProjectionPlaceholderRow(sizeClass)
+                                        }
+                                    }
+                                    if (pagedRows.loadState.append is LoadState.Loading) {
+                                        item(key = "cash-ledger-append-loading") {
+                                            Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                                CircularProgressIndicator(Modifier.semantics { contentDescription = listProgressLabel })
+                                            }
+                                        }
+                                    }
+                                    if (appendError != null) {
+                                        item(key = "cash-ledger-append-error") {
+                                            StateMessage(
+                                                appendError,
+                                                isError = true,
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+                                            ) {
+                                                TextButton(onClick = { pagedRows.retry() }, modifier = Modifier.testTag("${SemanticIds.ledgerRetry}-append")) {
+                                                    Text(localizedText("copy_e2d53a6d3a"))
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-            }
-            if (listReady) {
-            items(
-                count = pagedRows.itemCount,
-                key = pagedRows.itemKey { it.projectionId },
-            ) { index ->
-                val row = pagedRows[index]
-                if (row != null) {
-                    val month = localMonthKey(row.occurredAt)
-                    val previousMonth = if (index == 0) null else pagedRows.peek(index - 1)?.let { localMonthKey(it.occurredAt) }
-                    val nextMonth = if (index == pagedRows.itemCount - 1) null else pagedRows.peek(index + 1)?.let { localMonthKey(it.occurredAt) }
-                    val monthStart = month != previousMonth
-                    val monthEnd = if (nextMonth != null) {
-                        month != nextMonth
-                    } else {
-                        index == pagedRows.itemCount - 1 && (appendReachedEnd || pagedRows.loadState.append is LoadState.Loading || appendError != null)
-                    }
-                    CashWaterfallItem(
-                        month = month,
-                        first = monthStart,
-                        last = monthEnd,
-                        gapBefore = monthStart && index > 0,
-                        summary = summariesByMonth[month],
-                        showTotals = true,
-                        sizeClass = sizeClass,
-                        showSelection = true,
-                        auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
-                        onHeaderHeight = onHeaderHeight,
-                    ) {
-                        Column(Modifier.fillMaxWidth().testTag("${SemanticIds.ledgerTable}-$month")) {
-                            CashProjectionRow(
-                                item = row,
-                                options = state.options,
-                                checked = selectionMode && row.projectionId in state.selectedIds,
-                                canWrite = canWrite && !state.displayingPreviousRows,
-                                sizeClass = sizeClass,
-                                selectionMode = selectionMode,
-                                lastInMonth = monthEnd,
-                                onChecked = { viewModel.toggleSelection(row.projectionId, it) },
-                                onOpen = {
-                                    if (!currentState.unresolved) {
-                                        openedProjection = row
-                                        currentTask.open(row.transactionId)
-                                    }
-                                    showCurrentDetail = true
-                                },
-                            )
-                        }
-                    }
-                } else {
-                    CashProjectionPlaceholderRow(compact = sizeClass == WindowSizeClass.COMPACT)
                 }
             }
-            if (pagedRows.loadState.append is LoadState.Loading) {
-                item(key = "cash-ledger-append-loading") {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.semantics { contentDescription = listProgressLabel })
-                    }
-                }
-            }
-            if (appendError != null) {
-                item(key = "cash-ledger-append-error") {
-                    StateMessage(
-                        appendError,
-                        isError = true,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
-                    ) {
-                        TextButton(onClick = { pagedRows.retry() }, modifier = Modifier.testTag("${SemanticIds.ledgerRetry}-append")) {
-                            Text(localizedText("copy_e2d53a6d3a"))
-                        }
-                    }
-                }
-            }
-            }
-            }
-            }
+            SnackbarHost(
+                snackbar, Modifier.align(Alignment.BottomCenter).testTag("cash-ledger.snackbar"),
+            )
         }
-        }
-        }
-
-        FloatingActionButtonMenu(
-            expanded = actionsMenuExpanded,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp),
-            button = {
-                Row(
-                    modifier = Modifier.onSizeChanged { actionsButtonHeight = it.height },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (selectionMode) {
-                        Surface(
-                            shape = MaterialTheme.shapes.extraLarge,
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        ) {
-                            Text(
-                                localizedText("ledger_selection_count", state.selectedIds.size.toString()),
-                                modifier = Modifier.testTag(SemanticIds.ledgerSelectedCount).padding(horizontal = 12.dp, vertical = 8.dp),
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                        }
-                    }
-                    ToggleFloatingActionButton(
-                        checked = actionsMenuExpanded,
-                        onCheckedChange = { if (actionsMenuEnabled) actionsMenuExpanded = it },
-                        modifier = Modifier.testTag(SemanticIds.ledgerActionsFab)
-                            .semantics { if (!actionsMenuEnabled) disabled() },
-                    ) {
-                        Icon(
-                            painter = painterResource(
-                                when {
-                                    selectionMode -> Res.drawable.ic_checklist
-                                    actionsMenuExpanded -> Res.drawable.ic_close
-                                    else -> Res.drawable.ic_add
-                                },
-                            ),
-                            contentDescription = localizedText("ledger_actions"),
-                        )
-                    }
-                }
-            },
-        ) {
-            if (selectionMode) {
-                if (canWrite && !state.needsActionReview) {
-                    FloatingActionButtonMenuItem(
-                        onClick = {
-                            actionsMenuExpanded = false
-                            batchCategoryDialogOpen = true
-                        },
-                        icon = { Icon(painterResource(Res.drawable.ic_label), contentDescription = null) },
-                        text = { Text(localizedText("ledger_action_set_category")) },
-                        modifier = Modifier.testTag(SemanticIds.ledgerBatchCategory),
-                    )
-                    FloatingActionButtonMenuItem(
-                        onClick = {
-                            actionsMenuExpanded = false
-                            viewModel.requestDeleteSelection(canWrite && connection.canSubmit)
-                        },
-                        icon = { Icon(painterResource(Res.drawable.ic_delete), contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                        text = { Text(localizedText("ledger_action_delete"), color = MaterialTheme.colorScheme.error) },
-                        modifier = Modifier.testTag(SemanticIds.ledgerBatchDelete),
-                    )
-                }
-                FloatingActionButtonMenuItem(
-                    onClick = {
-                        actionsMenuExpanded = false
-                        viewModel.clearSelection()
-                    },
-                    icon = { Icon(painterResource(Res.drawable.ic_close), contentDescription = null) },
-                    text = { Text(localizedText("ledger_action_cancel_selection")) },
-                    modifier = Modifier.testTag(SemanticIds.ledgerCancelSelection),
-                )
-            } else {
-                if (canWrite) {
-                    FloatingActionButtonMenuItem(
-                        onClick = {
-                            actionsMenuExpanded = false
-                            openCreate()
-                        },
-                        icon = { Icon(painterResource(Res.drawable.ic_add), contentDescription = null) },
-                        text = { Text(localizedText("copy_1f62e3f53f")) },
-                        modifier = Modifier.testTag(SemanticIds.ledgerAdd),
-                    )
-                    FloatingActionButtonMenuItem(
-                        onClick = {
-                            actionsMenuExpanded = false
-                            openImport()
-                        },
-                        icon = { Icon(painterResource(Res.drawable.ic_file_download), contentDescription = null, modifier = Modifier.testTag("ledger.import.icon")) },
-                        text = { Text(localizedText("copy_aee4e0d769")) },
-                        modifier = Modifier.testTag(SemanticIds.ledgerImport),
-                    )
-                }
-                if (listReady && !state.refreshingFacts) {
-                    FloatingActionButtonMenuItem(
-                        onClick = {
-                            actionsMenuExpanded = false
-                            requestListRefresh()
-                        },
-                        icon = { Icon(painterResource(Res.drawable.ic_refresh), contentDescription = null) },
-                        text = { Text(localizedText("ledger_refresh")) },
-                        modifier = Modifier.testTag(SemanticIds.ledgerRefresh),
-                    )
-                }
-            }
-        }
-        SnackbarHost(snackbar,
-            Modifier.align(Alignment.BottomCenter)
-                .padding(bottom = with(LocalDensity.current) { actionsButtonHeight.toDp() } + 16.dp)
-                .testTag("cash-ledger.snackbar"),
-        )
     }
 
     if (showCurrentDetail) CashLedgerTaskOverlay {
@@ -719,7 +637,7 @@ internal fun CashLedgerScreen(
             onDismissRequest = { batchCategoryDialogOpen = false },
             title = { Text(localizedText("ledger_category_dialog_title")) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.Token3)) {
                     SessionConnectionNotice()
                     val selectedCount = state.selectedIds.size
                     when {
@@ -844,22 +762,26 @@ internal fun CashLedgerScreen(
 }
 
 private enum class CashLedgerColumn(val weight: Float) {
-    SELECTION(0.05f), DATE(0.12f), ACCOUNT(0.15f), TRANSACTION(0.24f),
-    CATEGORY(0.12f), TYPE(0.11f), AMOUNT(0.13f),
+    SELECTION(0.05f), DATE(0.135f), ACCOUNT(0.14f), TRANSACTION(0.215f),
+    CATEGORY(0.13f), TYPE(0.13f), AMOUNT(0.13f),
 }
 
+private fun cashLedgerCellPadding(sizeClass: WindowSizeClass) =
+    if (sizeClass == WindowSizeClass.REGULAR) Space.Token1 else Space.Token2
+
 @Composable
-internal fun CashProjectionPlaceholderRow(compact: Boolean) {
-    if (compact) {
+internal fun CashProjectionPlaceholderRow(sizeClass: WindowSizeClass, showSelection: Boolean = true) {
+    val cellPadding = cashLedgerCellPadding(sizeClass)
+    if (sizeClass == WindowSizeClass.COMPACT) {
         Surface(
             modifier = Modifier.fillMaxWidth()
-                .padding(bottom = GeneratedTokens.Core.Space.Token2)
+                .padding(bottom = Space.Token2)
                 .testTag(SemanticIds.ledgerLoadingSkeletonCard),
             shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.Token4, vertical = 18.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -875,21 +797,21 @@ internal fun CashProjectionPlaceholderRow(compact: Boolean) {
     } else {
         Column(Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.Token4, vertical = Space.Token2)
                     .testTag(SemanticIds.ledgerLoadingSkeletonTableRow),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.weight(CashLedgerColumn.SELECTION.weight), contentAlignment = Alignment.Center) {
+                if (showSelection) Box(Modifier.weight(CashLedgerColumn.SELECTION.weight), contentAlignment = Alignment.Center) {
                     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                         Spacer(Modifier.size(18.dp).background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.small))
                     }
                 }
-                CashLedgerSkeletonLines(Modifier.weight(CashLedgerColumn.DATE.weight).padding(horizontal = 8.dp), 0.82f, 0.54f)
-                CashLedgerSkeletonLines(Modifier.weight(CashLedgerColumn.ACCOUNT.weight).padding(horizontal = 8.dp), 0.76f, 0.48f)
-                CashLedgerSkeletonLines(Modifier.weight(CashLedgerColumn.TRANSACTION.weight).padding(horizontal = 8.dp), 0.78f, 0.6f, prominent = true)
-                CashLedgerSkeletonLines(Modifier.weight(CashLedgerColumn.CATEGORY.weight).padding(horizontal = 8.dp), 0.74f)
-                CashLedgerSkeletonLines(Modifier.weight(CashLedgerColumn.TYPE.weight).padding(horizontal = 8.dp), 0.7f, 0.5f)
-                Box(Modifier.weight(CashLedgerColumn.AMOUNT.weight).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                CashLedgerSkeletonLines(Modifier.weight(CashLedgerColumn.DATE.weight).padding(horizontal = cellPadding), 0.82f, 0.54f)
+                CashLedgerSkeletonLines(Modifier.weight(CashLedgerColumn.ACCOUNT.weight).padding(horizontal = cellPadding), 0.76f, 0.48f)
+                CashLedgerSkeletonLines(Modifier.weight(CashLedgerColumn.TRANSACTION.weight).padding(horizontal = cellPadding), 0.78f, 0.6f, prominent = true)
+                CashLedgerSkeletonLines(Modifier.weight(CashLedgerColumn.CATEGORY.weight).padding(horizontal = cellPadding), 0.74f)
+                CashLedgerSkeletonLines(Modifier.weight(CashLedgerColumn.TYPE.weight).padding(horizontal = cellPadding), 0.7f, 0.5f)
+                Box(Modifier.weight(CashLedgerColumn.AMOUNT.weight).padding(horizontal = cellPadding), contentAlignment = Alignment.CenterEnd) {
                     Spacer(Modifier.fillMaxWidth(0.76f).height(18.dp).background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.small))
                 }
             }
@@ -925,7 +847,7 @@ private fun CashLedgerSkeletonLines(
 internal fun CashLedgerGroupSurface(first: Boolean, last: Boolean, gapBefore: Boolean = false, content: @Composable () -> Unit) {
     val baseShape = MaterialTheme.shapes.medium
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(top = if (gapBefore) GeneratedTokens.Core.Space.Token3 else 0.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = if (gapBefore) Space.Token3 else 0.dp),
         shape = RoundedCornerShape(
             topStart = if (first) baseShape.topStart else CornerSize(0.dp),
             topEnd = if (first) baseShape.topEnd else CornerSize(0.dp),
@@ -941,19 +863,37 @@ internal fun CashLedgerGroupSurface(first: Boolean, last: Boolean, gapBefore: Bo
 internal enum class CashLedgerAuxiliaryColumn { TYPE }
 
 @Composable
-internal fun CashLedgerTableHeader(modifier: Modifier = Modifier, showSelection: Boolean = true,
-    auxiliaryColumn: CashLedgerAuxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE) {
+internal fun CashLedgerTableHeader(
+    modifier: Modifier, showSelection: Boolean, auxiliaryColumn: CashLedgerAuxiliaryColumn,
+    sizeClass: WindowSizeClass, short: Boolean,
+) {
+    val verticalPadding = if (short) Space.Token1 else 10.dp
+    val cellPadding = cashLedgerCellPadding(sizeClass)
     Row(
-        modifier = modifier.fillMaxWidth().testTag(SemanticIds.ledgerTableHeader),
+        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.045f))
+            .then(modifier).testTag(SemanticIds.ledgerTableHeader),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showSelection) Spacer(Modifier.weight(CashLedgerColumn.SELECTION.weight))
-        FinanceTableCell(localizedText("ledger_column_occurred_at"), weight = CashLedgerColumn.DATE.weight, header = true, modifier = Modifier.testTag(SemanticIds.ledgerColumnDate))
-        FinanceTableCell(localizedText("copy_c3d92b20c8"), weight = CashLedgerColumn.ACCOUNT.weight, header = true, modifier = Modifier.testTag(SemanticIds.ledgerColumnAccount))
-        FinanceTableCell(localizedText("ledger_column_transaction_info"), weight = CashLedgerColumn.TRANSACTION.weight, header = true, modifier = Modifier.testTag(SemanticIds.ledgerColumnTransactionInfo))
-        FinanceTableCell(localizedText("copy_435c5259e4"), weight = CashLedgerColumn.CATEGORY.weight, header = true, modifier = Modifier.testTag(SemanticIds.ledgerColumnCategory))
-        FinanceTableCell(localizedText("copy_e81089915c"), weight = CashLedgerColumn.TYPE.weight, header = true, modifier = Modifier.testTag(SemanticIds.ledgerColumnEconomicType))
-        FinanceTableCell(localizedText("copy_34943c40c9"), weight = CashLedgerColumn.AMOUNT.weight, header = true, textAlign = TextAlign.End, modifier = Modifier.testTag(SemanticIds.ledgerColumnAmount))
+        @Composable
+        fun heading(key: String, column: CashLedgerColumn, tag: String) {
+            FinanceTableCell(
+                localizedText(key),
+                weight = column.weight,
+                header = true,
+                modifier = Modifier.testTag(tag),
+                textAlign = if (column == CashLedgerColumn.AMOUNT) TextAlign.End else TextAlign.Start,
+                horizontalPadding = cellPadding,
+                verticalPadding = verticalPadding,
+            )
+        }
+        heading("ledger_column_occurred_at", CashLedgerColumn.DATE, SemanticIds.ledgerColumnDate)
+        heading("copy_c3d92b20c8", CashLedgerColumn.ACCOUNT, SemanticIds.ledgerColumnAccount)
+        heading("ledger_column_transaction_info", CashLedgerColumn.TRANSACTION, SemanticIds.ledgerColumnTransactionInfo)
+        heading("copy_435c5259e4", CashLedgerColumn.CATEGORY, SemanticIds.ledgerColumnCategory)
+        val type = if (sizeClass == WindowSizeClass.REGULAR) "ledger_column_type_short" else "copy_e81089915c"
+        heading(type, CashLedgerColumn.TYPE, SemanticIds.ledgerColumnEconomicType)
+        heading("copy_34943c40c9", CashLedgerColumn.AMOUNT, SemanticIds.ledgerColumnAmount)
     }
     HorizontalDivider()
 }
@@ -961,30 +901,60 @@ internal fun CashLedgerTableHeader(modifier: Modifier = Modifier, showSelection:
 @Composable
 internal fun CashProjectionMonthHeader(group: CashProjectionMonthGroup, compact: Boolean, modifier: Modifier = Modifier) {
     val summaries = group.summary?.currencies.orEmpty()
-    val summaryContent: @Composable () -> Unit = {
-        // 无已定价收支时不显示“无收支”：该月可能仍有金额未知的待核对行，避免把缺失金额读成零。
-        Column(Modifier.padding(end = 8.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            summaries.forEach { summary ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(summary.currency, Modifier.width(40.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(localizedText("copy_b2dfe7c9d3", displaySignedSummaryAmount("income", summary.income)),
-                        Modifier.width(92.dp), textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall.withTabularNumbers(), color = MaterialTheme.colorScheme.primary)
-                    Text(localizedText("copy_bdbfa1d0c9", displaySignedSummaryAmount("expense", summary.expense)),
-                        Modifier.width(96.dp), textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall.withTabularNumbers(), color = MaterialTheme.colorScheme.error)
+    BoxWithConstraints(modifier.fillMaxWidth().testTag(SemanticIds.ledgerSummary)) {
+        val short = maxHeight / LocalDensity.current.fontScale < if (compact) 110.dp else 82.dp
+        val title: @Composable () -> Unit = {
+            Text(localMonthLabel(group.month), fontWeight = FontWeight.SemiBold,
+                style = if (short) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium)
+        }
+        val totals: @Composable (Modifier) -> Unit = { tableModifier ->
+            val spacing = if (short) 0.dp else 2.dp
+            Column(tableModifier, verticalArrangement = Arrangement.spacedBy(spacing)) {
+                CashSummaryLine(localizedText("copy_a81ab5e100"), localizedText("ledger_quick_income"),
+                    localizedText("ledger_quick_expense"), short, header = true)
+                BoxWithConstraints {
+                    val rowHeight = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
+                    val limit = if (short) rowHeight * (maxHeight / rowHeight).toInt().coerceAtLeast(1) else maxHeight
+                    Column(Modifier.heightIn(max = limit).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(spacing)) {
+                        summaries.forEach { summary ->
+                            CashSummaryLine(summary.currency, displaySignedSummaryAmount("income", summary.income),
+                                displaySignedSummaryAmount("expense", summary.expense), short)
+                        }
+                    }
+                }
+            }
+        }
+        if (summaries.isEmpty()) {
+            title()
+        } else if (compact) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (short) 0.dp else Space.Token1)) {
+                title()
+                totals(Modifier.align(Alignment.End).widthIn(max = 360.dp).fillMaxWidth())
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.Token3), verticalAlignment = Alignment.CenterVertically) {
+                title()
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    totals(Modifier.widthIn(max = 336.dp).fillMaxWidth())
                 }
             }
         }
     }
-    Column(modifier.fillMaxWidth().testTag(SemanticIds.ledgerSummary), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (compact) {
-            Text(localMonthLabel(group.month), style = MaterialTheme.typography.titleMedium)
-            Box(Modifier.align(Alignment.End)) { summaryContent() }
-        } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(localMonthLabel(group.month), style = MaterialTheme.typography.titleMedium)
-                summaryContent()
-            }
-        }
+}
+
+@Composable
+private fun CashSummaryLine(currency: String, income: String, expense: String, short: Boolean, header: Boolean = false) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val label = MaterialTheme.typography.labelMedium
+    val amountStyle = if (short) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
+    val amount = if (header) label else amountStyle.withTabularNumbers()
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.Token2), verticalAlignment = Alignment.CenterVertically) {
+        Text(currency, Modifier.weight(0.72f), textAlign = TextAlign.End, style = label, color = muted)
+        Text(income, Modifier.weight(1f), textAlign = TextAlign.End, style = amount, fontWeight = FontWeight.Medium,
+            color = if (header) muted else MaterialTheme.colorScheme.primary)
+        Text(expense, Modifier.weight(1f), textAlign = TextAlign.End, style = amount, fontWeight = FontWeight.Medium,
+            color = if (header) muted else MaterialTheme.colorScheme.error)
     }
 }
 
@@ -1002,9 +972,36 @@ private fun ledgerPagingErrorCode(cause: Throwable): String = when (cause) {
     else -> "unknown_error"
 }
 
+@Composable
+private fun CashQuickFilter(
+    label: String,
+    selected: Boolean,
+    tag: String,
+    compactLabel: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier.testTag(tag),
+        shape = MaterialTheme.shapes.small,
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Text(
+            label, Modifier.padding(horizontal = if (compactLabel) Space.Token1 else 6.dp, vertical = Space.Token2),
+            style = if (compactLabel) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun CashFilterPanel(
+    shortWindow: Boolean,
     value: CashFilters,
     pendingItemCount: Long,
     sizeClass: WindowSizeClass,
@@ -1029,96 +1026,91 @@ private fun CashFilterPanel(
     val openDetailedFilters: () -> Unit = { draft = value; detailedVisible = true }
     val applyDetailedFilters: () -> Unit = { onChange(draft); detailedVisible = false }
 
-    Column(
-        modifier = Modifier.fillMaxWidth().testTag(SemanticIds.ledgerFilters),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    val search: @Composable (Modifier, Dp) -> Unit = { modifier, availableWidth ->
+        val label = localizedText("ledger_search_counterparty")
+        val hint = if (availableWidth < 224.dp) localizedText("ledger_search_short") else label
+        val fill = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.075f)
         OutlinedTextField(
             value = value.counterparty.orEmpty(),
             onValueChange = { onChange(value.copy(counterparty = it.ifBlank { null })) },
-            modifier = Modifier.fillMaxWidth()
-                .accessibleTextFieldLabel(localizedText("ledger_search_counterparty"))
-                .testTag(SemanticIds.ledgerSearch),
-            placeholder = { Text(localizedText("ledger_search_counterparty")) },
-            leadingIcon = {
-                Icon(
-                    painter = painterResource(Res.drawable.ic_search),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            modifier = modifier.accessibleTextFieldLabel(label).testTag(SemanticIds.ledgerSearch),
+            placeholder = { Text(hint, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingIcon = if (availableWidth < 116.dp) null else {
+                { Icon(painterResource(Res.drawable.ic_search), null, Modifier.size(20.dp)) }
             },
+            shape = RoundedCornerShape(50),
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedContainerColor = fill, focusedContainerColor = fill, unfocusedBorderColor = Color.Transparent,
+            ),
             singleLine = true,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    }
+    val quickFilters: @Composable (Modifier, Boolean) -> Unit = { modifier, compactLabel ->
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
             FlowRow(
                 modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (sizeClass == WindowSizeClass.WIDE) Space.Token1 else 0.dp),
             ) {
-                if (pendingItemCount > 0 || value.confirmationStatus == "pending") {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilterChip(
-                            selected = value.confirmationStatus == "pending",
-                            onClick = {
-                                onChange(value.withConfirmationStatus("pending".takeUnless { value.confirmationStatus == it }))
-                            },
-                            label = { Text(when {
+                Row(Modifier.width(IntrinsicSize.Max), verticalAlignment = Alignment.CenterVertically) {
+                    if (pendingItemCount > 0 || value.confirmationStatus == "pending") {
+                        CashQuickFilter(
+                            label = when {
                                 value.hasImportScope -> localizedText("ledger_import_pending")
                                 pendingItemCount > 0 -> localizedText("cash_pending_count", pendingItemCount.toString())
                                 else -> localizedText("cash_confirmation_pending")
-                            }) },
-                            border = financeInteractiveBorder(enabled = true, selected = value.confirmationStatus == "pending"),
-                            modifier = Modifier.testTag("ledger.filter.pending"),
-                        )
-                        VerticalDivider(
-                            modifier = Modifier.height(24.dp).testTag("ledger.filter.pending-divider"),
-                        )
-                        FilterChip(
-                            selected = selectedType.isEmpty(),
-                            onClick = { onChange(value.copy(economicType = null, businessLabel = null)) },
-                            label = { Text(localizedText("ledger_quick_all_types")) },
-                            border = financeInteractiveBorder(enabled = true, selected = selectedType.isEmpty()),
-                            modifier = Modifier.testTag("${SemanticIds.ledgerQuickType}-all"),
-                        )
+                            },
+                            selected = value.confirmationStatus == "pending",
+                            tag = "ledger.filter.pending",
+                            compactLabel = compactLabel,
+                            modifier = Modifier.weight(1f, fill = false),
+                        ) {
+                            onChange(value.withConfirmationStatus("pending".takeUnless { value.confirmationStatus == it }))
+                        }
+                        VerticalDivider(Modifier.padding(horizontal = Space.Token1).height(18.dp).testTag("ledger.filter.pending-divider"))
                     }
-                } else {
-                    FilterChip(
-                        selected = selectedType.isEmpty(),
-                        onClick = { onChange(value.copy(economicType = null, businessLabel = null)) },
-                        label = { Text(localizedText("ledger_quick_all_types")) },
-                        border = financeInteractiveBorder(enabled = true, selected = selectedType.isEmpty()),
-                        modifier = Modifier.testTag("${SemanticIds.ledgerQuickType}-all"),
-                    )
+                    CashQuickFilter(localizedText("ledger_quick_all_types"), selectedType.isEmpty(), "${SemanticIds.ledgerQuickType}-all", compactLabel) {
+                        onChange(value.copy(economicType = null, businessLabel = null))
+                    }
                 }
                 orderedTypes.forEach { economicType ->
-                    FilterChip(
-                        selected = selectedType == economicType,
-                        onClick = { onChange(value.copy(economicType = economicType, businessLabel = null)) },
-                        label = { Text(cashEconomicTypeQuickFilterLabel(economicType)) },
-                        border = financeInteractiveBorder(enabled = true, selected = selectedType == economicType),
-                        modifier = Modifier.testTag("${SemanticIds.ledgerQuickType}-$economicType"),
-                    )
+                    CashQuickFilter(cashEconomicTypeQuickFilterLabel(economicType), selectedType == economicType,
+                        "${SemanticIds.ledgerQuickType}-$economicType", compactLabel) {
+                        onChange(value.copy(economicType = economicType, businessLabel = null))
+                    }
                 }
             }
             TextButton(
                 onClick = openDetailedFilters,
                 modifier = Modifier.testTag(SemanticIds.ledgerMoreFilters),
-                contentPadding = PaddingValues(horizontal = 4.dp),
+                contentPadding = PaddingValues(horizontal = Space.Token1),
             ) {
                 Text(detailedFiltersLabel)
-                Icon(
-                    painter = painterResource(Res.drawable.ic_keyboard_arrow_down),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Icon(painterResource(Res.drawable.ic_keyboard_arrow_down), null, Modifier.size(18.dp))
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag(SemanticIds.ledgerFilters)) {
+        val scale = LocalDensity.current.fontScale
+        val scaledWidth = maxWidth / scale
+        val tight = shortWindow && scaledWidth < 480.dp
+        if (scaledWidth >= 480.dp || (shortWindow && scaledWidth >= 340.dp)) {
+            val searchWidth = when {
+                tight -> minOf(160.dp * scale, maxWidth - 248.dp * scale)
+                scaledWidth < 600.dp -> minOf(160.dp * scale, maxWidth - 356.dp * scale)
+                else -> minOf(384.dp, maxWidth * 0.36f)
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (scaledWidth < 600.dp) Space.Token1 else Space.Token4),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                search(Modifier.width(searchWidth), searchWidth / scale)
+                quickFilters(Modifier.weight(1f), tight)
+            }
+        } else {
+            Column {
+                search(Modifier.fillMaxWidth(), scaledWidth)
+                quickFilters(Modifier.fillMaxWidth(), tight)
             }
         }
     }
@@ -1531,6 +1523,63 @@ internal fun cashAttentionTags(
     if (confirmationStatus == "pending" && isEmpty()) add(CashLedgerRowStatusTag.NEEDS_REVIEW)
 }
 
+@Composable
+private fun CashRowNote(item: CashLedgerRowContent) {
+    if (item.note.isNotBlank()) {
+        Text(
+            item.note, Modifier.testTag("ledger.note-${item.id}"), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+    }
+    item.attentionSummary?.let {
+        Text(it, Modifier.testTag("ledger.attention-${item.id}"), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun CashRowField(icon: DrawableResource, label: String) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Icon(painterResource(icon), null, Modifier.size(14.dp), tint = color)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = color)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompactCashFields(item: CashLedgerRowContent, fieldLabels: Boolean) {
+    val confirmation = if (item.showConfirmationStatus) localizedText(
+        if (item.confirmationStatus == "pending") "cash_confirmation_pending" else "cash_confirmation_confirmed",
+    ) else null
+    val type = listOfNotNull(item.economicLabel, item.businessLabel, item.sourceLabel, confirmation).joinToString(" · ")
+    val style = MaterialTheme.typography.bodySmall
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    if (fieldLabels) {
+        CashLedgerRowStatusTags(item)
+        Text("${localizedText("ledger_column_occurred_at")}：${localDateTimeDisplayLabel(item.occurredAt)}", style = style, color = muted)
+        Text("${localizedText("copy_c3d92b20c8")}：${item.accountLabel}", style = style)
+        Text("${localizedText("copy_435c5259e4")}：${item.categoryLabel}", style = style)
+        if (type.isNotBlank()) Text("${localizedText("copy_e81089915c")}：$type", style = style, color = muted)
+        return
+    }
+    val date = localDateTimeDisplayParts(item.occurredAt)
+    val time = if (date == null) localizedText("display_not_provided")
+        else localizedText("display_month_day", date.date.month, date.date.day) + " " + date.time
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+        FlowRow(
+            Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            CashLedgerRowStatusTags(item)
+            CashRowField(Res.drawable.ic_account_balance_wallet, item.accountLabel)
+            CashRowField(Res.drawable.ic_label, item.categoryLabel)
+            if (type.isNotBlank()) CashRowField(Res.drawable.ic_description, type)
+        }
+        Text(time, style = style.withTabularNumbers(), textAlign = TextAlign.End, color = muted)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CashLedgerRow(
@@ -1546,21 +1595,32 @@ internal fun CashLedgerRow(
         item.counterparty.takeIf(String::isNotBlank) ?: item.note.takeIf(String::isNotBlank),
         item.amountLabel,
     ).joinToString(" ")
-    val recordBackground = if (item.statusTags.isNotEmpty()) LocalFinanceColorRoles.current.warningSurface else null
+    val colors = LocalFinanceColorRoles.current
+    val dark = colors.surface.luminance() < 0.5f
+    val warning = item.statusTags.isNotEmpty()
+    val recordBackground = when {
+        warning -> colors.warningSurface
+        checked && !dark -> MaterialTheme.colorScheme.primaryContainer
+        else -> null
+    }
+    val amountColor = financeAmountColor(item.negative)
+    val readableAmount = if (dark && warning) colors.foreground.copy(alpha = 0.22f).compositeOver(amountColor) else amountColor
     val recordModifier = Modifier.testTag("${SemanticIds.ledgerRecord}-${item.id}")
         .then(recordBackground?.let { Modifier.background(it) } ?: Modifier)
+        .then(if (checked) Modifier.drawBehind {
+            drawRect(colors.accent, size = Size(Space.Token1.toPx(), size.height))
+        } else Modifier)
     if (sizeClass == WindowSizeClass.COMPACT) {
         Column(
             modifier = recordModifier.fillMaxWidth().combinedClickable(
                 enabled = (selectionMode && canWrite) || showOpenAction,
                 onClick = { if (selectionMode) onChecked(!checked) else onOpen() },
-                onLongClick = { if (canWrite && !selectionMode) onChecked(true) },
+                onLongClick = if (canWrite && !selectionMode) ({ onChecked(true) }) else null,
             ),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(GeneratedTokens.Core.Space.Token4),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = if (selectionMode && showSelection) 0.dp else 12.dp, end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (selectionMode && showSelection) {
                     if (singleSelection && canWrite) RadioButton(
@@ -1577,52 +1637,35 @@ internal fun CashLedgerRow(
                     )
                 }
                 Column(
-                    Modifier.weight(1f).testTag(SemanticIds.ledgerOpenRecord),
+                    Modifier.weight(1f).padding(vertical = 10.dp).testTag(SemanticIds.ledgerOpenRecord),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(item.counterparty.ifBlank { "—" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(item.note.ifBlank { "—" }, Modifier.testTag("ledger.note-${item.id}"), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    item.attentionSummary?.let {
-                        Text(it, Modifier.testTag("ledger.attention-${item.id}"), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                        Text(item.counterparty.ifBlank { "—" }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (item.amountUnknown) {
+                            Text(item.amountLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            ProvideTextStyle(MaterialTheme.typography.titleMedium) {
+                                FinanceAmount(item.amountLabel, Modifier.widthIn(max = 176.dp), color = readableAmount, textAlign = TextAlign.End)
+                            }
+                        }
                     }
-                    CashLedgerRowStatusTags(item)
-                    Text(if (fieldLabels) "${localizedText("ledger_column_occurred_at")}：${localDateTimeDisplayLabel(item.occurredAt)}"
-                        else localDateTimeDisplayLabel(item.occurredAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (fieldLabels) {
-                        Text("${localizedText("copy_c3d92b20c8")}：${item.accountLabel}", style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text("${localizedText("copy_435c5259e4")}：${item.categoryLabel}", style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    } else {
-                        Text("${item.accountLabel} · ${item.categoryLabel}", style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    val source = item.sourceLabel
-                    val confirmation = if (item.showConfirmationStatus) localizedText(
-                        if (item.confirmationStatus == "pending") "cash_confirmation_pending" else "cash_confirmation_confirmed",
-                    ) else null
-                    listOfNotNull(item.economicLabel, item.businessLabel, source, confirmation).takeIf { it.isNotEmpty() }?.let { labels ->
-                        Text(if (fieldLabels) "${localizedText("copy_e81089915c")}：${labels.joinToString(" · ")}" else labels.joinToString(" · "),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    CashRowNote(item)
+                    CompactCashFields(item, fieldLabels)
                 }
-                if (item.amountUnknown) Text(item.amountLabel, style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                else FinanceAmount(item.amountLabel, negative = item.negative)
             }
-            if (!lastInMonth) HorizontalDivider(Modifier.padding(start = GeneratedTokens.Core.Space.Token4))
+            if (!lastInMonth) HorizontalDivider(Modifier.padding(start = Space.Token4))
         }
     } else {
+        val cellPadding = cashLedgerCellPadding(sizeClass)
         Column(recordModifier.fillMaxWidth().clickable(
             enabled = showOpenAction,
             onClickLabel = localizedText("copy_faea8c1db9"),
             onClick = onOpen,
         )) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(vertical = 8.dp)
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 52.dp)
                     .testTag("${SemanticIds.ledgerTableRowContent}-${item.id}"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1642,42 +1685,36 @@ internal fun CashLedgerRow(
                 }
                 if (sizeClass == WindowSizeClass.REGULAR) {
                     val dateParts = localDateTimeDisplayParts(item.occurredAt)
-                    Column(Modifier.weight(CashLedgerColumn.DATE.weight).padding(horizontal = 8.dp, vertical = 8.dp),
+                    Column(Modifier.weight(CashLedgerColumn.DATE.weight).padding(horizontal = cellPadding, vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        if (dateParts == null) Text(localizedText("display_not_provided"), style = MaterialTheme.typography.bodyMedium)
+                        if (dateParts == null) Text(localizedText("display_not_provided"), style = MaterialTheme.typography.bodySmall)
                         else {
                             Text(localizedText("display_month_day", dateParts.date.month, dateParts.date.day),
-                                style = MaterialTheme.typography.bodyMedium)
+                                style = MaterialTheme.typography.bodySmall)
                             Text(dateParts.time, style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                } else FinanceTableCell(localDateTimeDisplayLabel(item.occurredAt), weight = CashLedgerColumn.DATE.weight)
-                FinanceTableCell(item.accountLabel, weight = CashLedgerColumn.ACCOUNT.weight)
+                } else FinanceTableCell(localDateTimeDisplayLabel(item.occurredAt), weight = CashLedgerColumn.DATE.weight, horizontalPadding = cellPadding)
+                FinanceTableCell(item.accountLabel, weight = CashLedgerColumn.ACCOUNT.weight, horizontalPadding = cellPadding)
                 Column(
-                    Modifier.weight(CashLedgerColumn.TRANSACTION.weight).padding(horizontal = 8.dp, vertical = 8.dp),
+                    Modifier.weight(CashLedgerColumn.TRANSACTION.weight).padding(horizontal = cellPadding, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        item.counterparty.ifBlank { "—" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        item.note.ifBlank { "—" },
-                        Modifier.testTag("ledger.note-${item.id}"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    item.attentionSummary?.let {
-                        Text(it, Modifier.testTag("ledger.attention-${item.id}"), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(item.counterparty.ifBlank { "—" }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        if (item.attentionSummary == null) CashLedgerRowStatusTags(item)
                     }
-                    CashLedgerRowStatusTags(item)
+                    CashRowNote(item)
+                    if (item.attentionSummary != null) CashLedgerRowStatusTags(item)
                 }
-                FinanceTableCell(item.categoryLabel, weight = CashLedgerColumn.CATEGORY.weight)
+                FinanceTableCell(item.categoryLabel, weight = CashLedgerColumn.CATEGORY.weight, horizontalPadding = cellPadding)
                 Column(
-                    Modifier.weight(CashLedgerColumn.TYPE.weight).padding(horizontal = 8.dp, vertical = 8.dp),
+                    Modifier.weight(CashLedgerColumn.TYPE.weight).padding(horizontal = cellPadding, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     item.economicLabel?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -1693,17 +1730,19 @@ internal fun CashLedgerRow(
                 }
                 if (item.amountUnknown) Text(
                     item.amountLabel,
-                    modifier = Modifier.weight(CashLedgerColumn.AMOUNT.weight).padding(horizontal = 8.dp),
+                    modifier = Modifier.weight(CashLedgerColumn.AMOUNT.weight).padding(horizontal = cellPadding),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.End,
                 )
-                else FinanceAmount(
-                    item.amountLabel,
-                    modifier = Modifier.weight(CashLedgerColumn.AMOUNT.weight).padding(horizontal = 8.dp),
-                    negative = item.negative,
-                    textAlign = TextAlign.End,
-                )
+                else ProvideTextStyle(if (sizeClass == WindowSizeClass.REGULAR) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge) {
+                    FinanceAmount(
+                        item.amountLabel,
+                        modifier = Modifier.weight(CashLedgerColumn.AMOUNT.weight).padding(horizontal = cellPadding),
+                        color = readableAmount,
+                        textAlign = TextAlign.End,
+                    )
+                }
             }
             if (!lastInMonth) HorizontalDivider(Modifier.testTag("${SemanticIds.ledgerTableRowDivider}-${item.id}"))
         }
@@ -1715,15 +1754,15 @@ internal fun CashLedgerRow(
 private fun CashLedgerRowStatusTags(item: CashLedgerRowContent) {
     if (item.statusTags.isEmpty()) return
     val colorRoles = LocalFinanceColorRoles.current
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.Token1), verticalArrangement = Arrangement.spacedBy(Space.Token1)) {
         item.statusTags.forEach { tag ->
             Surface(
                 modifier = Modifier.testTag("ledger.status-tag-${item.id}-${tag.testKey}"),
-                color = colorRoles.warning,
-                contentColor = colorRoles.background,
+                color = colorRoles.warning.copy(alpha = 0.12f),
+                contentColor = colorRoles.foreground.copy(alpha = 0.16f).compositeOver(colorRoles.warning),
                 shape = MaterialTheme.shapes.small,
             ) {
-                Text(localizedText(tag.labelId), Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                Text(localizedText(tag.labelId), Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
             }
         }

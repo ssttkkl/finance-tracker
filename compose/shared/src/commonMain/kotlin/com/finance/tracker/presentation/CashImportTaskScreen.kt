@@ -20,7 +20,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
@@ -547,11 +546,10 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     if (isWebPlatform) {
         importContent()
     } else {
-        Dialog(onDismissRequest = { requestExit(onBack) }, properties = DialogProperties(
-            usePlatformDefaultWidth = false, dismissOnBackPress = !isWebPlatform, dismissOnClickOutside = false,
-            // 全屏对话框必须铺到系统栏之后，否则系统栏区域会透出主窗口（壳层抽屉页脚）。
-            decorFitsSystemWindows = false,
-        )) { importContent() }
+        Dialog(
+            onDismissRequest = { requestExit(onBack) },
+            properties = secondaryPageDialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false),
+        ) { importContent() }
     }
     if (processingOpen && state.plan != null) CashImportProcessingPanel(
         state, sizeClass, snackbar,

@@ -81,7 +81,7 @@ object SemanticIds {
     const val ledgerOpenRecord = "ledger.open-record"
     const val ledgerAdd = "ledger.add"
     const val ledgerImport = "ledger.import"
-    const val ledgerActionsFab = "ledger.actions-fab"
+    const val ledgerMoreActions = "ledger.more-actions"
     const val ledgerSelectedCount = "ledger.selected-count"
     const val ledgerRecordCheckbox = "ledger.record-checkbox"
     const val ledgerBatchCategory = "ledger.batch-category"

@@ -21,7 +21,7 @@
     <string name="copy_01152a1690">没有匹配的分类。</string>
     <string name="copy_0153e1a001">选择流水</string>
     <string name="copy_01c5cd44b0">请检查工作区名称。</string>
-    <string name="copy_021b37112e">删除后将同时移除该工作区的账本数据、成员和邀请。</string>
+    <string name="copy_021b37112e">全部账本数据、成员关系和邀请将永久删除，无法恢复。</string>
     <string name="copy_02ec7f0183">请为每个来源账户选择系统账户。</string>
     <string name="copy_0386a8ce78">分类已更新，请刷新后重试。</string>
     <string name="copy_03c994116c">所选账户已不可用，请重新选择。</string>
@@ -171,7 +171,8 @@
     <string name="copy_55e800686b">新工作区</string>
     <string name="copy_560165a6d7">权限</string>
     <string name="copy_5630b886f9">你</string>
-    <string name="copy_5656d6acd8">删除工作区？</string>
+    <string name="copy_5656d6acd8">删除“%1$s”？</string>
+    <string name="workspace_delete_confirmation_label">输入“%1$s”以确认</string>
     <string name="copy_56bc6903d6">%1$s · %2$s 个来源账户</string>
     <string name="copy_5707975153">已识别 %1$s</string>
     <string name="copy_58b0da22c2">普通转账</string>
@@ -387,6 +388,8 @@
     <string name="copy_db47592d34">流入</string>
     <string name="copy_dc35af8d69">排序</string>
     <string name="copy_dcce9a144a">筛选</string>
+    <string name="ledger_search_short">搜索</string>
+    <string name="ledger_column_type_short">流水类型</string>
     <string name="ledger_search_counterparty">搜索交易对方</string>
     <string name="ledger_column_occurred_at">发生时间</string>
     <string name="ledger_column_transaction_info">交易信息</string>
@@ -580,6 +583,7 @@
     <string name="cash_import_filter_pending">待确认 %1$s</string>
     <string name="cash_import_filter_linked">已关联 %1$s</string>
     <string name="cash_import_more_actions">更多关联操作</string>
+    <string name="ledger_add_short">记一笔</string>
     <string name="ledger_actions">账单操作</string>
     <string name="ledger_action_set_category">设置分类</string>
     <string name="ledger_action_delete">删除</string>

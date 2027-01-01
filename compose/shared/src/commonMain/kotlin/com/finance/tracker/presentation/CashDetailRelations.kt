@@ -3,7 +3,6 @@ package com.finance.tracker.presentation
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -847,57 +846,42 @@ private fun AssociationTable(records: List<CashCurrentRecord>, sizeClass: Window
     if (records.isEmpty()) return
     val selectable = onSelectRecord != null
     val listState = rememberLazyListState()
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val visibleWidth = maxWidth
-        val tableWidth = maxOf(1000.dp, visibleWidth)
-        val horizontalScroll = rememberScrollState()
-        val tableModifier = if (sizeClass == WindowSizeClass.COMPACT) Modifier.fillMaxWidth()
-            else Modifier.horizontalScroll(horizontalScroll)
-        Box(tableModifier.then(if (selectable) Modifier.selectableGroup() else Modifier)) {
-            CashWaterfallViewport(
-                listState = listState,
-                totalCount = records.size,
-                monthAt = { index -> records.getOrNull(index)?.let { localMonthKey(it.fields.fields["occurred_at"].cashText()) } },
-                monthStartAt = { index ->
-                    val month = localMonthKey(records[index].fields.fields["occurred_at"].cashText())
-                    var start = index
-                    while (start > 0 && localMonthKey(records[start - 1].fields.fields["occurred_at"].cashText()) == month) start--
-                    start
-                },
-                monthPositions = emptyList(),
-                isOrdinalLoaded = { it in records.indices },
-                summaryForMonth = { null },
-                showTotals = false,
-                sizeClass = sizeClass,
-                showSelection = selectable,
-                auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
-                modifier = (if (sizeClass == WindowSizeClass.COMPACT) Modifier.fillMaxWidth() else Modifier.width(tableWidth))
-                    .height(minOf(400, 88 + records.size * 112).dp),
-                horizontalScroll = if (sizeClass != WindowSizeClass.COMPACT && visibleWidth < 1000.dp)
-                    CashWaterfallHorizontalScroll(horizontalScroll, visibleWidth) else null,
-            ) { onHeaderHeight ->
-                LazyColumn(Modifier.fillMaxSize(), state = listState) {
-                    items(records.size) { index ->
-                        val record = records[index]
-                        val month = localMonthKey(record.fields.fields["occurred_at"].cashText())
-                        val first = index == 0 || month != localMonthKey(records[index - 1].fields.fields["occurred_at"].cashText())
-                        val last = index == records.lastIndex || month != localMonthKey(records[index + 1].fields.fields["occurred_at"].cashText())
-                        CashWaterfallItem(month, first, last, first && index > 0, null, false, sizeClass,
-                            selectable, CashLedgerAuxiliaryColumn.TYPE, onHeaderHeight) {
-                            val f = record.fields.fields
-                            val enabled = record.state == "posted" && (!selectable || record.componentChoices.isNotEmpty())
-                            val item = CashLedgerRowContent(record.transactionId, f["occurred_at"].cashText(), f["counterparty"].cashText().orEmpty(), f["note"].cashText().orEmpty(),
-                                f["account_name"].cashText() ?: accounts.firstOrNull { it.id.toString() == f["account_id"].cashText() }?.name.orEmpty(),
-                                cashCategoryDisplayPath(categories.firstOrNull { it.id == f["category_id"].cashText() }),
-                                cashRecordTypeAndSubtypeLabel(f["record_type"].cashText(), f["record_subtype"].cashText(), options),
-                                null, record.confirmationStatus,
-                                cashAmountWithCurrencyLabel(f["amount"].cashText(), f["currency"].cashText()), f["amount"].cashText()?.startsWith("-") == true,
-                                showConfirmationStatus = false)
-                            val choose = { if (enabled) onSelectRecord?.invoke(record); Unit }
-                            CashLedgerRow(item, selectable && selectedId == record.transactionId, enabled, sizeClass, selectable, last,
-                                { choose() }, choose, showSelection = selectable, singleSelection = selectable, showOpenAction = selectable)
-                        }
-                    }
+    CashWaterfallViewport(
+        listState = listState,
+        totalCount = records.size,
+        monthAt = { index -> records.getOrNull(index)?.let { localMonthKey(it.fields.fields["occurred_at"].cashText()) } },
+        monthPositions = emptyList(),
+        isOrdinalLoaded = { it in records.indices },
+        summaryForMonth = { null },
+        showTotals = false,
+        sizeClass = sizeClass,
+        showSelection = selectable,
+        auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
+        modifier = Modifier.fillMaxWidth()
+            .height(minOf(400, 88 + records.size * 112).dp)
+            .then(if (selectable) Modifier.selectableGroup() else Modifier),
+        minimumTableWidth = 1000.dp,
+    ) { headerLayout ->
+        LazyColumn(Modifier.fillMaxSize(), state = listState) {
+            items(records.size) { index ->
+                val record = records[index]
+                val month = localMonthKey(record.fields.fields["occurred_at"].cashText())
+                val first = index == 0 || month != localMonthKey(records[index - 1].fields.fields["occurred_at"].cashText())
+                val last = index == records.lastIndex || month != localMonthKey(records[index + 1].fields.fields["occurred_at"].cashText())
+                CashWaterfallItem(month, first, last, first && index > 0, null, false, sizeClass,
+                    selectable, CashLedgerAuxiliaryColumn.TYPE, headerLayout) {
+                    val f = record.fields.fields
+                    val enabled = record.state == "posted" && (!selectable || record.componentChoices.isNotEmpty())
+                    val item = CashLedgerRowContent(record.transactionId, f["occurred_at"].cashText(), f["counterparty"].cashText().orEmpty(), f["note"].cashText().orEmpty(),
+                        f["account_name"].cashText() ?: accounts.firstOrNull { it.id.toString() == f["account_id"].cashText() }?.name.orEmpty(),
+                        cashCategoryDisplayPath(categories.firstOrNull { it.id == f["category_id"].cashText() }),
+                        cashRecordTypeAndSubtypeLabel(f["record_type"].cashText(), f["record_subtype"].cashText(), options),
+                        null, record.confirmationStatus,
+                        cashAmountWithCurrencyLabel(f["amount"].cashText(), f["currency"].cashText()), f["amount"].cashText()?.startsWith("-") == true,
+                        showConfirmationStatus = false)
+                    val choose = { if (enabled) onSelectRecord?.invoke(record); Unit }
+                    CashLedgerRow(item, selectable && selectedId == record.transactionId, enabled, sizeClass, selectable, last,
+                        { choose() }, choose, showSelection = selectable, singleSelection = selectable, showOpenAction = selectable)
                 }
             }
         }

@@ -13,6 +13,16 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CashLedgerDisplayTest {
+    @Test fun nextMonthPushesOnlyTheVisiblePartOfThePreviousHeaderOutOfTheList() {
+        assertEquals(0, cashStickyHeaderOffset(96, null))
+        assertEquals(0, cashStickyHeaderOffset(96, 200))
+        assertEquals(0, cashStickyHeaderOffset(96, 96))
+        assertEquals(-58, cashStickyHeaderOffset(96, 38))
+        assertEquals(-96, cashStickyHeaderOffset(96, 0))
+        assertEquals(-6, cashStickyHeaderOffset(44, 38))
+        assertEquals(-67, cashStickyHeaderOffset(105, 38))
+    }
+
     @Test fun amountFilterChecksTheExpandedDigitsWithoutRounding() {
         val boundary = "-000" + "9".repeat(20) + "." + "0".repeat(18)
         for (text in listOf(boundary, "0", "+1", "1e19", "-1.00e-16", "001e-18", "0e999999999999999999")) {

@@ -21,7 +21,7 @@
     <string name="copy_01152a1690">No matching categories.</string>
     <string name="copy_0153e1a001">Select a transaction</string>
     <string name="copy_01c5cd44b0">Check the workspace name.</string>
-    <string name="copy_021b37112e">This also removes the workspace's ledger data, members, and invitations.</string>
+    <string name="copy_021b37112e">All ledger data, memberships, and invitations will be permanently deleted. This cannot be undone.</string>
     <string name="copy_02ec7f0183">Choose an account for each source account.</string>
     <string name="copy_0386a8ce78">The category changed. Refresh and try again.</string>
     <string name="copy_03c994116c">The selected account is no longer available. Choose another one.</string>
@@ -171,7 +171,8 @@
     <string name="copy_55e800686b">New workspace</string>
     <string name="copy_560165a6d7">Role</string>
     <string name="copy_5630b886f9">You</string>
-    <string name="copy_5656d6acd8">Delete workspace?</string>
+    <string name="copy_5656d6acd8">Delete “%1$s”?</string>
+    <string name="workspace_delete_confirmation_label">Enter “%1$s” to confirm</string>
     <string name="copy_56bc6903d6">%1$s · %2$s source accounts</string>
     <string name="copy_5707975153">Recognized %1$s</string>
     <string name="copy_58b0da22c2">Regular transfer</string>
@@ -387,6 +388,8 @@
     <string name="copy_db47592d34">Inflow</string>
     <string name="copy_dc35af8d69">Sort</string>
     <string name="copy_dcce9a144a">Filter</string>
+    <string name="ledger_search_short">Search</string>
+    <string name="ledger_column_type_short">Type</string>
     <string name="ledger_search_counterparty">Search counterparty</string>
     <string name="ledger_column_occurred_at">Date &amp; time</string>
     <string name="ledger_column_transaction_info">Transaction info</string>
@@ -580,6 +583,7 @@
     <string name="cash_import_filter_pending">Pending %1$s</string>
     <string name="cash_import_filter_linked">Matched %1$s</string>
     <string name="cash_import_more_actions">More match actions</string>
+    <string name="ledger_add_short">Add</string>
     <string name="ledger_actions">Ledger actions</string>
     <string name="ledger_action_set_category">Set category</string>
     <string name="ledger_action_delete">Delete</string>

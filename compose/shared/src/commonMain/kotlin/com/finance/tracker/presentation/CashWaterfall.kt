@@ -1,55 +1,59 @@
 package com.finance.tracker.presentation
 
-import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import com.finance.tracker.core.design.GeneratedTokens
+import com.finance.tracker.core.design.GeneratedTokens.Core.Space
 import com.finance.tracker.core.SemanticIds
 import com.finance.tracker.domain.CashMonthPosition
 import com.finance.tracker.domain.CashMonthlySummary
 import com.finance.tracker.core.WindowSizeClass
-import kotlin.math.roundToInt
 
-internal data class CashWaterfallHorizontalScroll(val state: ScrollState, val visibleWidth: Dp)
+internal data class CashWaterfallHeaderLayout(val heightLimit: Dp, val summaryBounds: Modifier)
 
 @Composable
-internal fun CashWaterfallSectionHeader(
+private fun CashWaterfallSectionHeader(
     month: String,
     summary: CashMonthlySummary?,
     showTotals: Boolean,
     sizeClass: WindowSizeClass,
     showSelection: Boolean,
     auxiliaryColumn: CashLedgerAuxiliaryColumn,
-    modifier: Modifier = Modifier,
+    modifier: Modifier,
+    header: CashWaterfallHeaderLayout,
 ) {
-    Column(modifier.fillMaxWidth()) {
+    Column(modifier.fillMaxWidth().heightIn(max = header.heightLimit)) {
         if (showTotals) {
             CashProjectionMonthHeader(
                 CashProjectionMonthGroup(month, emptyList(), summary),
                 compact = sizeClass == WindowSizeClass.COMPACT,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = header.summaryBounds.weight(1f, fill = false).padding(
+                    horizontal = Space.Token4,
+                    vertical = if (header.heightLimit < 156.dp) Space.Token1 else Space.Token2,
+                ),
             )
         } else {
-            Text(localMonthLabel(month), Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            Text(localMonthLabel(month), header.summaryBounds.padding(horizontal = Space.Token4, vertical = Space.Token2),
                 style = MaterialTheme.typography.titleMedium)
         }
         if (sizeClass != WindowSizeClass.COMPACT) {
-            CashLedgerTableHeader(Modifier.padding(horizontal = 16.dp), showSelection, auxiliaryColumn)
+            CashLedgerTableHeader(Modifier.padding(horizontal = Space.Token4), showSelection, auxiliaryColumn, sizeClass,
+                short = header.heightLimit < 156.dp)
         }
     }
 }
@@ -65,25 +69,26 @@ internal fun CashWaterfallItem(
     sizeClass: WindowSizeClass,
     showSelection: Boolean,
     auxiliaryColumn: CashLedgerAuxiliaryColumn,
-    onHeaderHeight: (String, Int) -> Unit,
+    headerLayout: CashWaterfallHeaderLayout,
     row: @Composable () -> Unit,
 ) {
     CashLedgerGroupSurface(first, last, gapBefore) {
         Column(Modifier.fillMaxWidth()) {
             if (first) CashWaterfallSectionHeader(month, summary, showTotals, sizeClass, showSelection,
-                auxiliaryColumn, Modifier.onSizeChanged { onHeaderHeight(month, it.height) }
-                    .testTag("ledger.month-header-$month"))
+                auxiliaryColumn, Modifier.testTag("ledger.month-header-$month"), headerLayout)
             row()
         }
     }
 }
+
+internal fun cashStickyHeaderOffset(headerHeight: Int, nextGroupOffset: Int?): Int =
+    if (nextGroupOffset == null) 0 else minOf(0, nextGroupOffset - headerHeight)
 
 @Composable
 internal fun CashWaterfallViewport(
     listState: LazyListState,
     totalCount: Int,
     monthAt: (Int) -> String?,
-    monthStartAt: (Int) -> Int,
     monthPositions: List<CashMonthPosition>,
     isOrdinalLoaded: (Int) -> Boolean,
     summaryForMonth: (String) -> CashMonthlySummary?,
@@ -92,54 +97,59 @@ internal fun CashWaterfallViewport(
     showSelection: Boolean,
     auxiliaryColumn: CashLedgerAuxiliaryColumn,
     modifier: Modifier = Modifier,
-    horizontalScroll: CashWaterfallHorizontalScroll? = null,
-    content: @Composable BoxScope.((String, Int) -> Unit) -> Unit,
+    minimumTableWidth: Dp = 488.dp,
+    content: @Composable BoxScope.(CashWaterfallHeaderLayout) -> Unit,
 ) {
-    val heights = remember(listState) { mutableStateMapOf<String, Int>() }
-    Box(modifier) {
-        content { month, height -> if (heights[month] != height) heights[month] = height }
-        val visible = listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { item ->
-            if (item.index in 0 until totalCount) monthAt(item.index)?.let { item to it } else null
-        }
-        val stickyMonth = if (visible == null || !listState.canScrollBackward) null else {
-            val (item, month) = visible
-            val start = monthStartAt(item.index)
-            val header = heights[month] ?: 0
-            val startItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == start }
-            val inset = with(LocalDensity.current) {
-                ((if (start > 0) GeneratedTokens.Core.Space.Token3 else 0.dp) + 8.dp).toPx().roundToInt()
+    BoxWithConstraints(modifier.clipToBounds()) {
+        // 行内和固定汇总共用实测上限。横屏和多币种时仍给流水留下操作空间。
+        val headerHeightLimit = if (showTotals) maxOf(maxHeight - 56.dp, maxHeight * 0.45f) else Dp.Infinity
+        val tableWidth = minimumTableWidth * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val scroll = rememberScrollState()
+        val scrollTable = sizeClass != WindowSizeClass.COMPACT && maxWidth < tableWidth && totalCount > 0
+        val table = if (scrollTable) Modifier.horizontalScroll(scroll).width(tableWidth) else Modifier.fillMaxWidth()
+        // 侧栏展开后，允许局部横向查看表格，汇总仍按可见宽度排版。
+        val summaryBounds = if (scrollTable) Modifier.width(maxWidth).offset { IntOffset(scroll.value, 0) } else Modifier
+        val headerLayout = CashWaterfallHeaderLayout(headerHeightLimit, summaryBounds)
+        Box(table) {
+            content(headerLayout)
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val first = visible.firstOrNull { it.index in 0 until totalCount }
+            val gap = with(LocalDensity.current) { Space.Token3.roundToPx() }
+            // 与行内分组采用同一边界。首项的顶部间距还可见时，直接显示行内标题。
+            val stickyMonth = if (first == null || !listState.canScrollBackward) null else {
+                monthAt(first.index)?.takeUnless { month ->
+                    first.index > 0 && first.offset + gap >= 0 && monthAt(first.index - 1) != month
+                }
             }
-            val incomingBelowTop = start > 0 && startItem != null && startItem.offset + inset > 0
-            when {
-                incomingBelowTop -> monthPositions.lastOrNull { it.startIndex < start }?.month
-                    ?: monthAt((start - 1).coerceAtLeast(0))
-                item.index > start -> month
-                item.index == start && start == 0 && header > 0 && item.offset + header <= 0 -> month
-                item.index == start -> month
-                else -> null
-            }
-        }
-        if (stickyMonth != null) {
-            val stickyTag = if (sizeClass == WindowSizeClass.COMPACT) null else Modifier.testTag(SemanticIds.ledgerStickyTableHeader)
-            Surface(
-                Modifier.align(Alignment.TopStart).fillMaxWidth().testTag(SemanticIds.ledgerStickySummary),
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 0.dp,
-            ) {
-                CashWaterfallSectionHeader(stickyMonth, summaryForMonth(stickyMonth), showTotals,
-                    sizeClass, showSelection, auxiliaryColumn, stickyTag ?: Modifier)
+            if (stickyMonth != null) {
+                val nextGroupIndex = visible.firstOrNull { item ->
+                    item.index in 0 until totalCount && monthAt(item.index)?.let { it != stickyMonth } == true
+                }?.index
+                val stickyTag = if (sizeClass == WindowSizeClass.COMPACT) null else Modifier.testTag(SemanticIds.ledgerStickyTableHeader)
+                Surface(
+                    Modifier.align(Alignment.TopStart).fillMaxWidth().layout { measurable, constraints ->
+                        val header = measurable.measure(constraints)
+                        layout(header.width, header.height) {
+                            // 滚动时列表可只重排位置。此处读取当前帧坐标，避免沿用重组时的旧偏移。
+                            val nextOffset = nextGroupIndex?.let { index ->
+                                listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.offset
+                            }
+                            header.placeRelative(0, cashStickyHeaderOffset(header.height, nextOffset))
+                        }
+                    }.testTag(SemanticIds.ledgerStickySummary),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    tonalElevation = 0.dp,
+                ) {
+                    CashWaterfallSectionHeader(stickyMonth, summaryForMonth(stickyMonth), showTotals,
+                        sizeClass, showSelection, auxiliaryColumn, stickyTag ?: Modifier, headerLayout)
+                }
             }
         }
         if (totalCount > 0) {
-            val density = LocalDensity.current
-            val railPosition = if (horizontalScroll == null) Modifier else Modifier.offset {
-                IntOffset(horizontalScroll.state.value + with(density) { horizontalScroll.visibleWidth.roundToPx() }
-                    - listState.layoutInfo.viewportSize.width, 0)
-            }
             CashLedgerScrollbar(listState, totalCount, monthPositions, isOrdinalLoaded,
                 compact = sizeClass == WindowSizeClass.COMPACT,
-                modifier = Modifier.align(Alignment.CenterEnd).then(railPosition).zIndex(1f))
+                modifier = Modifier.align(Alignment.CenterEnd).zIndex(1f))
         }
     }
 }

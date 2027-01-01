@@ -84,6 +84,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -1076,56 +1077,42 @@ internal fun DestinationScaffold(
         }
     }
     val canWrite = state.session.workspaces.firstOrNull { it.id == state.session.activeWorkspaceId }?.role?.canWrite == true
-    val shellColors = LocalFinanceColorRoles.current
-    Scaffold(
-        modifier = modifier,
-        containerColor = shellColors.background,
-        topBar = {
-            TopAppBar(
-                title = { DestinationTopBarTitle(page) },
-                navigationIcon = state.navigationIcon,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = shellColors.surface,
-                    titleContentColor = shellColors.foreground,
-                    navigationIconContentColor = shellColors.foreground,
-                    actionIconContentColor = shellColors.foreground,
-                ),
-                actions = {
-                    if (primaryPageFor(state.route.page) == AppPage.WORKSPACE_MANAGEMENT && state.sizeClass == WindowSizeClass.COMPACT) {
-                        IconButton(
-                            onClick = { directoryOpen = true },
-                            modifier = Modifier.focusRequester(directoryFocus).testTag("management.directory.open"),
-                        ) {
-                            Icon(painterResource(Res.drawable.ic_checklist), localizedText("management_open_directory"))
-                        }
-                    }
-                },
-            )
-        },
-    ) { contentPadding ->
-        Column(Modifier.fillMaxSize().padding(contentPadding)) {
-            if (state.route.page != AppPage.CASH_IMPORT) SessionConnectionNotice(Modifier.padding(horizontal = 24.dp))
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (primaryPageFor(page)) {
-                AppPage.CASH_LEDGER -> androidx.compose.runtime.key(sessionOwner) {
-                    CompositionLocalProvider(LocalViewModelStoreOwner provides sessionOwner) {
-                        CashLedgerScreen(
-                            state.financeRepository,
-                            state.session,
-                            state.sizeClass,
-                            state.onNavigate,
-                            state.diagnosticLogger,
-                            state.cashLedgerReloadRevision,
-                            maintenanceRepository = state.cashMaintenanceRepository,
-                            creationRepository = state.cashCreationRepository,
-                            maintenanceRecovery = state.cashMaintenanceRecovery,
-                            accountRepository = state.cashImportRepository,
-                            accountRecovery = state.bookingAccountRecovery,
-                            importPendingFilters = state.importPendingFilters,
-                            onImportPendingFiltersApplied = state.onImportPendingFiltersApplied,
-                        )
-                    }
+    if (primaryPageFor(page) == AppPage.CASH_LEDGER) {
+        key(sessionOwner) {
+            CompositionLocalProvider(LocalViewModelStoreOwner provides sessionOwner) {
+                CashLedgerScreen(
+                    state.financeRepository,
+                    state.session,
+                    state.sizeClass,
+                    state.onNavigate,
+                    state.diagnosticLogger,
+                    state.cashLedgerReloadRevision,
+                    maintenanceRepository = state.cashMaintenanceRepository,
+                    creationRepository = state.cashCreationRepository,
+                    maintenanceRecovery = state.cashMaintenanceRecovery,
+                    accountRepository = state.cashImportRepository,
+                    accountRecovery = state.bookingAccountRecovery,
+                    importPendingFilters = state.importPendingFilters,
+                    onImportPendingFiltersApplied = state.onImportPendingFiltersApplied,
+                    scaffold = { selectionTitle, actions, content ->
+                        DestinationFrame(state, page, modifier, selectionTitle, actions, content)
+                    },
+                )
+            }
+        }
+    } else {
+        DestinationFrame(state, page, modifier, actions = {
+            if (primaryPageFor(page) == AppPage.WORKSPACE_MANAGEMENT && state.sizeClass == WindowSizeClass.COMPACT) {
+                IconButton(
+                    onClick = { directoryOpen = true },
+                    modifier = Modifier.focusRequester(directoryFocus).testTag("management.directory.open"),
+                ) {
+                    Icon(painterResource(Res.drawable.ic_checklist), localizedText("management_open_directory"))
                 }
+            }
+        }) {
+            when (primaryPageFor(page)) {
+                AppPage.CASH_LEDGER,
                 AppPage.LEDGER_ASSISTANT -> Unit
                 AppPage.CASH_IMPORT -> Unit
                 AppPage.CASH_CATEGORIES -> Unit
@@ -1185,7 +1172,6 @@ internal fun DestinationScaffold(
                     StateMessage(localizedText("copy_c2bed2ec5b"))
                 }
             }
-            }
         }
     }
     if (state.route.page == AppPage.CASH_IMPORT) key(importAccountOwner) {
@@ -1196,6 +1182,43 @@ internal fun DestinationScaffold(
             importTask, accounts, state.session.activeWorkspaceId.orEmpty(),
             state.sizeClass, canWrite, state.registerImportExit, state.onCloseSecondaryPage, state.onImportDone,
             state.onReviewImportPending, importFileSource, state.demoStatement)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DestinationFrame(
+    state: DestinationState,
+    page: AppPage,
+    modifier: Modifier,
+    selectionTitle: (@Composable () -> Unit)? = null,
+    actions: @Composable () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val colors = LocalFinanceColorRoles.current
+    Scaffold(
+        modifier = modifier,
+        containerColor = colors.background,
+        topBar = {
+            TopAppBar(
+                title = selectionTitle ?: { DestinationTopBarTitle(page) },
+                navigationIcon = if (selectionTitle == null) state.navigationIcon else ({}),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = if (selectionTitle != null && colors.surface.luminance() > 0.5f) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else colors.surface,
+                    titleContentColor = if (selectionTitle == null) colors.foreground else MaterialTheme.colorScheme.onPrimaryContainer,
+                    navigationIconContentColor = colors.foreground,
+                    actionIconContentColor = colors.foreground,
+                ),
+                actions = { actions() },
+            )
+        },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (state.route.page != AppPage.CASH_IMPORT) SessionConnectionNotice(Modifier.padding(horizontal = 24.dp))
+            Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        }
     }
 }
 

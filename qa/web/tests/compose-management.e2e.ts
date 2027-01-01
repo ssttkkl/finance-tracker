@@ -455,3 +455,67 @@ test('删除分类前临时读取失败在管理任务提示，删除请求尚�
   expect(diagnostics.staticHttpErrors).toEqual([]);
   expect(diagnostics.expectedApiErrors).toEqual([expect.stringMatching(/^503 .*\/deletion-impact$/)]);
 });
+
+test('手机成员邮箱不与权限争宽，删除提示使用改名后已保存的全名', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const { calls, state } = await installComposeApiFixtures(page);
+  const emails = ['shared.long.name.workgroup.alpha@example.test', 'shared.long.name.workgroup.bravo@example.test'];
+  await page.route(/\/api\/v1\/auth\/members(?:\?.*)?$/, route => route.fulfill({ json: {
+    workspace: { id: 'workspace-1', name: state.workspaceName },
+    members: [
+      { user_id: 'owner-id', email: 'owner@example.com', role: 'admin', is_self: true, created_at: '2026-12-01T12:00:00' },
+      ...emails.map((email, index) => ({
+        user_id: `member-${index}`, email, role: 'editor', is_self: false, created_at: '2026-12-01T12:00:01',
+      })),
+    ],
+  } }));
+  await page.goto(`${root}/workspace-management`);
+  await expect(id(page, 'workspace-management.name')).toBeVisible();
+  await page.mouse.move(180, 500);
+  await page.mouse.wheel(0, 390);
+  await expect(page.getByText(emails[1], { exact: true })).toBeInViewport();
+  for (const [index, email] of emails.entries()) {
+    const identity = await stableComposeBounds(page, page.getByText(email, { exact: true }));
+    const remove = await stableComposeBounds(page, id(page, `workspace-management.remove-member.member-${index}`));
+    const role = await stableComposeBounds(page, page.locator('[id="workspace-management.member-role"]').nth(index));
+    expect(identity.width).toBeGreaterThan(200);
+    expect(identity.height).toBeGreaterThan(30);
+    expect(role.y).toBeGreaterThanOrEqual(identity.y + identity.height);
+    expect(remove.x).toBeGreaterThanOrEqual(role.x + role.width);
+  }
+  await page.mouse.wheel(0, -800);
+  await expect(id(page, 'workspace-management.name')).toBeInViewport();
+  const name = '共同生活账本';
+  await typeIntoComposeInput(page, '[id="workspace-management.name"]', name, { replace: true });
+  await click(page, id(page, 'management.save-name'));
+  await expect(page.getByText('已保存。')).toBeVisible();
+  await clickStableComposeTarget(page, id(page, 'workspace.management.delete'));
+  await expect(page.getByRole('heading').filter({ hasText: `删除“${name}”？` })).toBeVisible();
+  const field = id(page, 'workspace.management.delete-name');
+  const label = `输入“${name}”以确认`;
+  await expect(field).toHaveAttribute('aria-label', label);
+  const confirm = id(page, 'workspace.management.delete-confirm');
+  await expect(confirm).toBeDisabled();
+  // 比较输入框中段，避开描边和光标。空框聚焦后标签必须移到上边框。
+  const fieldInterior = async () => {
+    const box = await stableComposeBounds(page, field);
+    return page.screenshot({ clip: {
+      x: Math.round(box.x + 32), y: Math.round(box.y + box.height / 2 - 5),
+      width: Math.floor(box.width - 56), height: 14,
+    } });
+  };
+  const resting = await fieldInterior();
+  await clickStableComposeTarget(page, field);
+  await expect.poll(fieldInterior).not.toEqual(resting);
+  await expect(field).toHaveAttribute('aria-label', label);
+  await typeIntoComposeInput(page, '[id="workspace.management.delete-name"]', '家庭账本');
+  await expect(confirm).toBeDisabled();
+  await typeIntoComposeInput(page, '[id="workspace.management.delete-name"]', name, { replace: true });
+  await expect(confirm).toBeEnabled();
+  await expect(field).toHaveAttribute('aria-label', label);
+  await typeIntoComposeInput(page, '[id="workspace.management.delete-name"]', '', { replace: true });
+  await expect(confirm).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(id(page, 'workspace.management.delete-name')).toHaveCount(0);
+  expect(calls.filter(c => c.method === 'DELETE')).toEqual([]);
+});

@@ -421,7 +421,7 @@ test(name, async ({ page }) => {
   });
   await page.goto("/w/workspace-1");
   const press = (id: string) => clickStableComposeTarget(page, page.locator(`[id="${id}"]:visible`).last());
-  await press("ledger.actions-fab");
+  await expect(page.locator('[id="ledger.add"]:visible').last()).toBeVisible();
   await press("ledger.add");
   await typeIntoComposeInput(page, '[id="cash.create.amount"]', "12.50");
   await press("cash.create.save");

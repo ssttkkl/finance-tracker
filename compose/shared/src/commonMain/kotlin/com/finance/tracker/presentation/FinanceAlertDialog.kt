@@ -93,7 +93,7 @@ internal fun FinanceAlertDialog(
             ) {
                 Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     title?.invoke()
-                    text?.invoke()
+                    if (text != null) Box(Modifier.weight(1f, fill = false)) { text() }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         dismissButton?.invoke()
                         confirmButton()

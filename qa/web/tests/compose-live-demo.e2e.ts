@@ -134,7 +134,7 @@ test("Compose 登录、创建工作区、恢复收支页与请求失败重试直
   await expect(detail).toContainText("早餐");
   await page.reload();
   await expect(row).toContainText("早餐");
-  await click("ledger.actions-fab");
+  await expect(page.locator('[id="ledger.add"]:visible').last()).toBeVisible();
   await click("ledger.add");
   await expect(page.locator('[id="cash.create.amount"]:visible')).toBeVisible();
   await click("cash.create.mode-transfer");
@@ -158,7 +158,7 @@ test("Compose 登录、创建工作区、恢复收支页与请求失败重试直
   const pending = page.locator('[id="cash.create.unknown"]:visible');
   await expect(pending).toBeVisible();
   await page.reload();
-  await click("ledger.actions-fab");
+  await expect(page.locator('[id="ledger.add"]:visible').last()).toBeVisible();
   await click("ledger.add");
   await expect(pending).toBeVisible();
   expect(operationKey).toBeTruthy();
@@ -183,7 +183,7 @@ test("Compose 登录、创建工作区、恢复收支页与请求失败重试直
   ]));
 
   await page.reload();
-  await click("ledger.actions-fab");
+  await expect(page.locator('[id="ledger.add"]:visible').last()).toBeVisible();
   await click("ledger.add");
   await click("cash.create.mode-transfer");
   await typeIntoComposeInput(page, '[id="cash.create.from-amount"]', "8.13");

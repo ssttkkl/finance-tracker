@@ -50,7 +50,7 @@ test("cash creation uses one group and keeps both forms when switching", async (
   const diagnostics = captureBrowserDiagnostics(page);
   await openCashLedger(page, [coffee]);
   const click = (id: string) => clickStableComposeTarget(page, page.locator(`[id="${id}"]:visible`).last());
-  await click("ledger.actions-fab");
+  await expect(page.locator('[id="ledger.add"]:visible').last()).toBeVisible();
   await click("ledger.add");
   const panel = page.locator('[id="ledger.record-panel"]:visible').last();
   await expect(panel).toBeVisible();
@@ -141,7 +141,7 @@ test("wide cash panels overlay the toolbar and dismiss from their backdrop", asy
   const toolbarTitle = page.locator('[id="destination.top-bar-title"]:visible').last();
   await expect(toolbarTitle).toBeVisible();
   const toolbarBounds = (await composeTargetBounds(page, toolbarTitle));
-  await clickStableComposeTarget(page, page.locator('[id="ledger.actions-fab"]:visible').last());
+  await expect(page.locator('[id="ledger.add"]:visible').last()).toBeVisible();
   await clickStableComposeTarget(page, page.locator('[id="ledger.add"]:visible').last());
   const panel = page.locator('[id="ledger.record-panel"]:visible').last();
   await expect(panel).toBeVisible();
@@ -175,7 +175,7 @@ test("cash creation opens one picker for the date and time", async ({ page }, in
   await openCashLedger(page, [coffee]);
   const byId = (id: string) => page.locator(`[id="${id}"]:visible`).last();
   const click = (id: string) => clickStableComposeTarget(page, byId(id));
-  await click("ledger.actions-fab");
+  await expect(page.locator('[id="ledger.add"]:visible').last()).toBeVisible();
   await click("ledger.add");
   const field = byId("cash.create.occurred_at");
   await expect(field).toHaveAccessibleName("发生时间");

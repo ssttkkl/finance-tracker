@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.finance.tracker.core.LocalFinanceColorRoles
 
@@ -80,17 +81,23 @@ internal fun FinanceSurface(
 }
 
 @Composable
+internal fun financeAmountColor(negative: Boolean): Color {
+    val colors = LocalFinanceColorRoles.current
+    return if (negative) colors.danger else colors.accent
+}
+
+@Composable
 internal fun FinanceAmount(
     value: String,
     modifier: Modifier = Modifier,
     negative: Boolean = value.startsWith("-"),
     textAlign: TextAlign? = null,
+    color: Color = financeAmountColor(negative),
 ) {
-    val colors = LocalFinanceColorRoles.current
     Text(
         value,
         modifier = modifier,
-        color = if (negative) colors.danger else colors.accent,
+        color = color,
         style = LocalTextStyle.current.withTabularNumbers(),
         textAlign = textAlign,
     )
@@ -117,10 +124,12 @@ internal fun RowScope.FinanceTableCell(
     header: Boolean = false,
     textAlign: TextAlign = TextAlign.Start,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = GeneratedTokens.Core.Space.Token2,
+    verticalPadding: Dp = 10.dp,
 ) {
     Text(
         text = value,
-        modifier = Modifier.weight(weight).padding(horizontal = 8.dp, vertical = 10.dp).then(modifier),
+        modifier = Modifier.weight(weight).padding(horizontal = horizontalPadding, vertical = verticalPadding).then(modifier),
         style = if (header) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodySmall,
         color = if (header) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
         textAlign = textAlign,

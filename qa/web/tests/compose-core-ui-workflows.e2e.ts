@@ -264,7 +264,7 @@ test("手工转账写入时退出浏览器，冷启动核实原收据", async ({
         replays.push(pending.headers()["idempotency-key"]);
     });
     await page.goto(`${baseURL}/w/${workspace}/`);
-    await click(page, "ledger.actions-fab");
+    await expect(byId(page, "ledger.add")).toBeVisible();
     await click(page, "ledger.add");
     await expect(byId(page, "cash.create.from-amount")).toHaveText("5.80");
     const verified = page.waitForResponse(response => {
@@ -378,7 +378,8 @@ test("移除成员在确认前不写入，邀请防重复且显示生成角色",
   });
   await page.goto("/w/workspace-1/workspace-management");
   await click(page, "management.directory.item.members");
-  await clickStableComposeTarget(page, page.getByRole("button", { name: "移除", exact: true }).last());
+  const removeMember = page.getByRole("button", { name: "移除 · member@example.com", exact: true });
+  await clickStableComposeTarget(page, removeMember);
   const modal = byId(page, "workspace-management.member-confirmation.dialog");
   await expect(modal.getByRole("button", { name: "移除", exact: true })).toBeVisible();
   expect(fixtures.calls.filter(call => call.method === "DELETE" && call.path.includes("/auth/members/"))).toHaveLength(0);
@@ -387,7 +388,7 @@ test("移除成员在确认前不写入，邀请防重复且显示生成角色",
   expect(fixtures.calls.filter(call => call.method === "DELETE" && call.path.includes("/auth/members/"))).toHaveLength(0);
 
   await expect(modal).toHaveCount(0);
-  await clickStableComposeTarget(page, page.getByRole("button", { name: "移除", exact: true }).last());
+  await clickStableComposeTarget(page, removeMember);
   const removed = page.waitForResponse(response => response.request().method() === "DELETE" &&
     new URL(response.url()).pathname === "/api/v1/auth/members/member-id");
   await clickStableComposeTarget(page, modal.getByRole("button", { name: "移除", exact: true }));
@@ -395,7 +396,7 @@ test("移除成员在确认前不写入，邀请防重复且显示生成角色",
   expect(removal.ok()).toBe(true);
   expect(new URL(removal.url()).searchParams.get("workspace_id")).toBe("workspace-1");
   await expect(modal).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "移除", exact: true })).toHaveCount(0);
+  await expect(removeMember).toHaveCount(0);
   await page.goto("/w/workspace-1/workspace-management");
   await click(page, "management.directory.item.invitations");
   const create = byId(page, "workspace.management.invite");
@@ -1268,7 +1269,7 @@ test("批量设置分类只刷新在线收支列表", async ({ page, baseURL }, 
   await page.screenshot({ path: info.outputPath("delete-impact.png") });
   await click(page, "ledger.delete-projection.cancel");
   await expect(byId(page, "ledger.selected-count")).toBeVisible();
-  if (!await byId(page, "ledger.batch-delete").isVisible()) await click(page, "ledger.actions-fab");
+  await expect(byId(page, "ledger.batch-delete")).toBeVisible();
   await preview();
   const deleted = page.waitForResponse(r => r.url().endsWith("/cash-projections") && r.request().method() === "DELETE");
   await page.route("**/cash-ledger/page", route => route.abort("failed"));
@@ -1307,7 +1308,7 @@ test("关闭 Web 详情、导入和分类弹窗后主画布保持可交互", asy
   await click(page, "ledger.record-panel.close");
   await expect(byId(page, "ledger.screen")).toBeVisible();
 
-  await click(page, "ledger.actions-fab");
+  await expect(byId(page, "ledger.import")).toBeVisible();
   await click(page, "ledger.import");
   await click(page, "cash.import.close");
   await expect(byId(page, "ledger.screen")).toBeVisible();
@@ -1330,7 +1331,7 @@ test("现金金额错误显示、聚焦并在修正后清除", async ({ page }, 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/w/workspace-1/");
   await expect(page.locator('[id="session.connection"]:visible')).toHaveCount(0);
-  await click(page, "ledger.actions-fab");
+  await expect(byId(page, "ledger.add")).toBeVisible();
   await click(page, "ledger.add");
   await typeIntoComposeInput(page, '[id="cash.create.amount"]', "abc");
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -1357,4 +1358,40 @@ test("现金金额错误显示、聚焦并在修正后清除", async ({ page }, 
   await expect(byId(page, "cash.create.amount")).toHaveText("12");
   await expect(summary).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("cash-field-error-focus-clear.png") });
+});
+
+test("手机长按切换顶栏，取消后保留位置并可打开二级详情", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  const response = await openCashLedger(page, [{
+    occurred_at: "2026-10-24T02:30:00Z", amount: "-28.50", currency: "CNY",
+    counterparty: "咖啡店", note: "", record_type: "consumption",
+  }]);
+  const id = (await response.json()).items[0].projection_id;
+  const row = byId(page, `ledger.record-${id}`);
+  await expect(byId(page, "ledger.actions-fab")).toHaveCount(0);
+  await expect(byId(page, `ledger.record-checkbox-${id}`)).toHaveCount(0);
+  expect((await stableComposeBounds(page, byId(page, "ledger.add"))).y).toBeLessThan(64);
+  await click(page, "ledger.more-actions");
+  await click(page, "ledger.import");
+  await expect(byId(page, "cash.import.close")).toBeVisible();
+  await click(page, "cash.import.close");
+  await click(page, "ledger.more-actions");
+  const refresh = page.waitForResponse(r => r.url().endsWith("/cash-ledger/page"));
+  await click(page, "ledger.refresh");
+  await refresh;
+  const before = await stableComposeBounds(page, row);
+  await page.mouse.click(before.x + before.width / 2, before.y + before.height / 2, { delay: 700 });
+  await expect(byId(page, "ledger.selected-count")).toContainText("1");
+  await expect(byId(page, "ledger.add")).toHaveCount(0);
+  for (const action of ["ledger.batch-category", "ledger.batch-delete", "ledger.cancel-selection"]) {
+    expect((await stableComposeBounds(page, byId(page, action))).y).toBeLessThan(64);
+  }
+  await click(page, "ledger.cancel-selection");
+  await expect(byId(page, "ledger.add")).toBeVisible();
+  expect((await stableComposeBounds(page, row)).y).toBeCloseTo(before.y, 0);
+  await clickStableComposeTarget(page, row);
+  await expect(byId(page, "cash.current.detail")).toBeVisible();
+  expect((await stableComposeBounds(page, byId(page, "ledger.record-panel"))).width).toBe(390);
+  await click(page, "ledger.record-panel.close");
+  await expect(byId(page, "ledger.add")).toBeVisible();
 });

@@ -70,13 +70,7 @@ internal fun CashImportReviewList(
         CashWaterfallViewport(
             listState = listState,
             totalCount = rows.itemCount,
-            monthAt = { ordinal -> rows.peek(ordinal)?.display?.occurredAt?.let(::localMonthKey) },
-            monthStartAt = { ordinal ->
-                val month = rows.peek(ordinal)?.display?.occurredAt?.let(::localMonthKey)
-                var start = ordinal
-                while (start > 0 && rows.peek(start - 1)?.display?.occurredAt?.let(::localMonthKey) == month) start--
-                start
-            },
+            monthAt = { ordinal -> rows.peek(ordinal)?.let { localMonthKey(it.display.occurredAt) } },
             monthPositions = emptyList(),
             isOrdinalLoaded = { ordinal -> rows.peek(ordinal) != null },
             summaryForMonth = { summariesByMonth[it] },
@@ -85,7 +79,7 @@ internal fun CashImportReviewList(
             showSelection = false,
             auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) { onHeaderHeight ->
+        ) { headerLayout ->
             LazyColumn(
                 Modifier.fillMaxSize().testTag("cash.import.items"),
                 state = listState,
@@ -97,11 +91,11 @@ internal fun CashImportReviewList(
                 ) { index ->
                     val item = rows[index]
                     if (item == null) {
-                        CashProjectionPlaceholderRow(compact = sizeClass == WindowSizeClass.COMPACT)
+                        CashProjectionPlaceholderRow(sizeClass, showSelection = false)
                     } else {
                         val month = localMonthKey(item.display.occurredAt)
-                        val previousMonth = if (index == 0) null else rows.peek(index - 1)?.display?.occurredAt?.let(::localMonthKey)
-                        val nextMonth = if (index == rows.itemCount - 1) null else rows.peek(index + 1)?.display?.occurredAt?.let(::localMonthKey)
+                        val previousMonth = if (index == 0) null else rows.peek(index - 1)?.let { localMonthKey(it.display.occurredAt) }
+                        val nextMonth = if (index == rows.itemCount - 1) null else rows.peek(index + 1)?.let { localMonthKey(it.display.occurredAt) }
                         val monthStart = month != previousMonth
                         val monthEnd = nextMonth?.let { it != month } ?: (index == rows.itemCount - 1)
                         val statusTags = cashAttentionTags(item.anticipatedState, item.confirmationStatus,
@@ -125,7 +119,7 @@ internal fun CashImportReviewList(
                             sizeClass = sizeClass,
                             showSelection = false,
                             auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
-                            onHeaderHeight = onHeaderHeight,
+                            headerLayout = headerLayout,
                         ) {
                             Column(Modifier.fillMaxWidth()) {
                                 val amount = item.reviewAmount
