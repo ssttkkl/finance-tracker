@@ -79,9 +79,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -94,18 +96,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -119,6 +126,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -129,6 +137,7 @@ import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.finance.tracker.core.design.GeneratedTokens.Core.Space
+import kotlin.math.roundToInt
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 
@@ -221,6 +230,22 @@ internal fun CashLedgerScreen(
     }
     val pagedRows = viewModel.cashProjections.collectAsLazyPagingItems()
     val listState = rememberLazyListState()
+    val filterScroll = if (sizeClass == WindowSizeClass.COMPACT) {
+        val bar = rememberTopAppBarState()
+        TopAppBarDefaults.enterAlwaysScrollBehavior(
+            state = bar,
+            canScroll = { bar.heightOffset < 0f || listState.canScrollForward || listState.canScrollBackward },
+        )
+    } else null
+    if (isWebPlatform && filterScroll != null) {
+        // 浏览器滚轮可能没有惯性结束事件，停下后仍使用 Material 的吸附规则。
+        LaunchedEffect(filterScroll, listState.isScrollInProgress) {
+            if (!listState.isScrollInProgress) {
+                androidx.compose.runtime.withFrameNanos { }
+                filterScroll.nestedScrollConnection.onPostFling(Velocity.Zero, Velocity.Zero)
+            }
+        }
+    }
     LaunchedEffect(viewModel, cashLedgerReloadRevision) {
         if (cashLedgerReloadRevision == 0) viewModel.initialize()
         else viewModel.reloadAfterImport()
@@ -232,6 +257,7 @@ internal fun CashLedgerScreen(
         }
     }
     LaunchedEffect(state.filters, state.listRevision, cashLedgerReloadRevision) {
+        filterScroll?.state?.heightOffset = 0f
         listState.scrollToItem(0)
     }
 
@@ -334,7 +360,7 @@ internal fun CashLedgerScreen(
                 else -> Space.Token3
             }
             Column(
-                modifier = Modifier.fillMaxSize().padding(top = gutter)
+                modifier = Modifier.fillMaxSize().padding(top = if (compact) 0.dp else gutter)
                     .padding(horizontal = if (compact || shortWindow) gutter else Space.Token4)
                     .testTag(SemanticIds.ledgerScreen),
                 verticalArrangement = Arrangement.spacedBy(gutter),
@@ -351,8 +377,29 @@ internal fun CashLedgerScreen(
                 if (referencesError != null) StateMessage(referencesError, isError = true) {
                     TextButton(onClick = viewModel::loadReferences) { Text(localizedText("copy_e2d53a6d3a")) }
                 }
+                val filterModifier = if (filterScroll == null) Modifier else {
+                    val focusManager = LocalFocusManager.current
+                    var filtersFocused by remember { mutableStateOf(false) }
+                    if (filtersFocused && filterScroll.state.heightOffset < 0f) {
+                        LaunchedEffect(filterScroll) {
+                            if (filtersFocused && filterScroll.state.heightOffset < 0f) focusManager.clearFocus()
+                        }
+                    }
+                    Modifier.onFocusChanged {
+                        filtersFocused = it.hasFocus
+                        if (it.hasFocus) filterScroll.state.heightOffset = 0f
+                    }.focusGroup().clipToBounds().layout { measurable, constraints ->
+                        val panel = measurable.measure(constraints)
+                        val bar = filterScroll.state
+                        bar.heightOffsetLimit = -panel.height.toFloat()
+                        val offset = bar.heightOffset.roundToInt().coerceIn(-panel.height, 0)
+                        layout(panel.width, panel.height + offset) {
+                            panel.placeRelative(0, offset)
+                        }
+                    }.padding(top = gutter)
+                }
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = filterModifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
@@ -407,25 +454,30 @@ internal fun CashLedgerScreen(
                             sizeClass = sizeClass,
                             showSelection = true,
                             auxiliaryColumn = CashLedgerAuxiliaryColumn.TYPE,
-                            modifier = Modifier.fillMaxSize().pointerInput(listState) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(
-                                        requireUnconsumed = false,
-                                        pass = PointerEventPass.Initial,
-                                    )
-                                    val startedAtTop = canPullRefresh && !listState.canScrollBackward
-                                    var dragDistance = 0f
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) break
-                                        dragDistance += change.positionChangeIgnoreConsumed().y
+                            modifier = Modifier.fillMaxSize()
+                                .then(if (filterScroll == null) Modifier else Modifier.nestedScroll(filterScroll.nestedScrollConnection))
+                                .pointerInput(listState, filterScroll) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(
+                                            requireUnconsumed = false,
+                                            pass = PointerEventPass.Initial,
+                                        )
+                                        val startedAtTop = canPullRefresh && !listState.canScrollBackward
+                                        // 先扣除展开筛选区的距离，再判断是否达到刷新阈值。
+                                        var dragDistance = filterScroll?.state?.heightOffset ?: 0f
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!change.pressed) break
+                                            dragDistance += change.positionChangeIgnoreConsumed().y
+                                        }
+                                        if (startedAtTop && canPullRefresh && !listState.canScrollBackward &&
+                                            (filterScroll?.state?.heightOffset ?: 0f) == 0f && dragDistance >= pullRefreshThresholdPx
+                                        ) {
+                                            currentListRefresh()
+                                        }
                                     }
-                                    if (startedAtTop && canPullRefresh && dragDistance >= pullRefreshThresholdPx) {
-                                        currentListRefresh()
-                                    }
-                                }
-                            },
+                                },
                         ) { headerLayout ->
                             LazyColumn(
                                 state = listState,
@@ -912,18 +964,23 @@ internal fun CashProjectionMonthHeader(group: CashProjectionMonthGroup, compact:
                 style = if (short) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium)
         }
         val totals: @Composable (Modifier) -> Unit = { tableModifier ->
-            val spacing = if (short) 0.dp else 2.dp
-            Column(tableModifier, verticalArrangement = Arrangement.spacedBy(spacing)) {
-                CashSummaryLine(localizedText("copy_a81ab5e100"), localizedText("ledger_quick_income"),
-                    localizedText("ledger_quick_expense"), short, header = true)
-                BoxWithConstraints {
-                    val rowHeight = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
-                    val limit = if (short) rowHeight * (maxHeight / rowHeight).toInt().coerceAtLeast(1) else maxHeight
-                    Column(Modifier.heightIn(max = limit).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(spacing)) {
-                        summaries.forEach { summary ->
-                            CashSummaryLine(summary.currency, displaySignedSummaryAmount("income", summary.income),
-                                displaySignedSummaryAmount("expense", summary.expense), short)
+            val single = summaries.singleOrNull()
+            if (single != null) {
+                SingleCurrencySummary(single, short, tableModifier)
+            } else {
+                val spacing = if (short) 0.dp else 2.dp
+                Column(tableModifier, verticalArrangement = Arrangement.spacedBy(spacing)) {
+                    CashSummaryLine(localizedText("copy_a81ab5e100"), localizedText("ledger_quick_income"),
+                        localizedText("ledger_quick_expense"), short, header = true)
+                    BoxWithConstraints {
+                        val rowHeight = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
+                        val limit = if (short) rowHeight * (maxHeight / rowHeight).toInt().coerceAtLeast(1) else maxHeight
+                        Column(Modifier.heightIn(max = limit).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(spacing)) {
+                            summaries.forEach { summary ->
+                                CashSummaryLine(summary.currency, displaySignedSummaryAmount("income", summary.income),
+                                    displaySignedSummaryAmount("expense", summary.expense), short)
+                            }
                         }
                     }
                 }
@@ -942,6 +999,30 @@ internal fun CashProjectionMonthHeader(group: CashProjectionMonthGroup, compact:
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                     totals(Modifier.widthIn(max = 336.dp).fillMaxWidth())
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SingleCurrencySummary(summary: CashMonthlyCurrencySummary, short: Boolean, modifier: Modifier) {
+    val label = MaterialTheme.typography.labelMedium
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val amount = if (short) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
+    FlowRow(
+        modifier.verticalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(Space.Token3, Alignment.End),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(summary.currency, style = label, color = muted)
+        ProvideTextStyle(amount.copy(fontWeight = FontWeight.Medium)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.Token1), verticalAlignment = Alignment.CenterVertically) {
+                Text(localizedText("ledger_quick_income"), style = label, color = muted)
+                FinanceAmount(displaySignedSummaryAmount("income", summary.income), negative = false)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.Token1), verticalAlignment = Alignment.CenterVertically) {
+                Text(localizedText("ledger_quick_expense"), style = label, color = muted)
+                FinanceAmount(displaySignedSummaryAmount("expense", summary.expense), negative = true)
             }
         }
     }

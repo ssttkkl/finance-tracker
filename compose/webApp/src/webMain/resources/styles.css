@@ -26,6 +26,13 @@ html, body {
     height: 100%;
 }
 
+/* 筛选先消费纵向拖动时，浏览器不能中途接管全屏 Compose 画布的手势。 */
+@media (width < 600px) {
+    #compose-viewport {
+        touch-action: pan-x pinch-zoom;
+    }
+}
+
 #startup-screen {
     position: fixed;
     top: 0;
