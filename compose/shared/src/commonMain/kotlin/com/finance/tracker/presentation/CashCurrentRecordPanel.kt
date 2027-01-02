@@ -132,10 +132,20 @@ internal fun CashCurrentRecordPanel(
                 CircularProgressIndicator(Modifier.testTag("cash.current.loading").semantics { contentDescription = label })
             }
             if (!associationOpen && state.unresolved && !state.busy) {
-                Text(localizedText("cash_save_unknown"), style = MaterialTheme.typography.bodyMedium)
-                if (onResolve != null) {
-                    Button(onClick = onResolve, enabled = connection.canSubmit, modifier = Modifier.testTag("cash.current.resolve")) { Text(localizedText("copy_fadf24dbc5")) }
-                }
+                FinanceNoticeBanner(
+                    message = localizedText("cash_save_unknown"),
+                    tone = NoticeTone.WARNING,
+                    liveRegion = true,
+                    action = onResolve?.let { resolve ->
+                        {
+                            Button(
+                                onClick = resolve,
+                                enabled = connection.canSubmit,
+                                modifier = Modifier.testTag("cash.current.resolve"),
+                            ) { Text(localizedText("copy_fadf24dbc5")) }
+                        }
+                    },
+                )
             }
             val recordTransfer = record?.let { cashTransferEntryMembers(it, state.transferMembers) != null } == true
             val recordSplit = record?.let { cashDraftInitialValues(it)["cash_granularity"] == "aggregate" } == true
@@ -144,13 +154,26 @@ internal fun CashCurrentRecordPanel(
             val editorVisible = (entryEditing && onSaveEntry != null) || draftEditing
             val showRecordFormError = state.errorCode != null && (mappedRecordError == null || !editorVisible)
             if (showRecordFormError) state.errorCode?.let {
-                StateMessage(ledgerErrorText(it), isError = true, modifier = Modifier.testTag("cash.current.error")) {
-                    if (!state.unresolved && !cashRelationConstraintError(it)) TextButton(onClick = requestReload, enabled = !state.busy) { Text(localizedText("copy_e2d53a6d3a")) }
-                }
+                StateMessage(
+                    ledgerErrorText(it),
+                    isError = true,
+                    modifier = Modifier.testTag("cash.current.error"),
+                    action = if (!state.unresolved && !cashRelationConstraintError(it)) ({
+                        TextButton(onClick = requestReload, enabled = !state.busy) { Text(localizedText("copy_e2d53a6d3a")) }
+                    }) else null,
+                )
             }
             if (state.receipt != null && state.currentRecordStatus != "available" && state.errorCode == null) {
-                Text(localizedText("cash_saved_read_unavailable"), Modifier.testTag("cash.current.saved-unavailable"))
-                TextButton(onClick = requestReload, enabled = !state.busy) { Text(localizedText("copy_e2d53a6d3a")) }
+                FinanceNoticeBanner(
+                    message = localizedText("cash_saved_read_unavailable"),
+                    tone = NoticeTone.WARNING,
+                    modifier = Modifier.testTag("cash.current.saved-unavailable"),
+                    liveRegion = true,
+                ) {
+                    TextButton(onClick = requestReload, enabled = !state.busy) {
+                        Text(localizedText("copy_e2d53a6d3a"))
+                    }
+                }
             }
             if (waitingForProjection) CashSourceReadStatus(sourceError, state.canReloadRecord, onLoadSources)
             if (statement != null && record != null) {
@@ -233,30 +256,24 @@ internal fun CashCurrentRecordPanel(
         dismissButton = { TextButton(onClick = { discardAction = null }) { Text(localizedText("ledger_record_discard_continue")) } })
 }
 
-@Composable
-private fun CashPendingCard(id: String, message: String, action: String, onAction: (() -> Unit)?, busy: Boolean) {
-    Surface(color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer,
-        shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().testTag("cash.current.pending-$id")) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(message, style = MaterialTheme.typography.bodyMedium)
-            if (onAction != null) TextButton(onClick = onAction, enabled = !busy, modifier = Modifier.testTag("cash.current.process-$id")) { Text(action) }
-        }
-    }
-}
+internal fun cashPendingNoticeTone(): NoticeTone = NoticeTone.WARNING
 
 @Composable
-internal fun CashReadonlyFields(fields: StructuredObject) {
-    val labels = listOf("occurred_at" to "copy_51f85a78ca", "amount" to "copy_34943c40c9", "currency" to "copy_a81ab5e100",
-        "counterparty" to "copy_4b5a03c119", "counterparty_account" to "copy_27a7edc87c", "note" to "copy_e0361480e3")
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        labels.forEach { (field, label) ->
-            val value = fields.fields[field].cashText()
-            if (!value.isNullOrBlank()) {
-                Text(localizedText(label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(if (field == "occurred_at") localDateTimeDisplayLabel(value) else value, style = MaterialTheme.typography.bodyMedium)
+private fun CashPendingCard(id: String, message: String, action: String, onAction: (() -> Unit)?, busy: Boolean) {
+    FinanceNoticeBanner(
+        message = message,
+        tone = cashPendingNoticeTone(),
+        modifier = Modifier.testTag("cash.current.pending-$id"),
+        action = onAction?.let { handler ->
+            {
+                TextButton(
+                    onClick = handler,
+                    enabled = !busy,
+                    modifier = Modifier.testTag("cash.current.process-$id"),
+                ) { Text(action) }
             }
-        }
-    }
+        },
+    )
 }
 
 internal fun cashRelationConstraintError(code: String): Boolean = code in setOf(

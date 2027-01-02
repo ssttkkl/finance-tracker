@@ -1,6 +1,8 @@
 # Compose 页面裸 `Text` 使用全量复用度评审
 
-本报告基于生产 Compose 源码全量语法扫描与人工逐项复核，对应[功能地图](../feature-map.md)的 12 项页面级功能与共享组件层，对照[UI 设计规范](../shared/ui-design-rules.md)、[设计系统规格](../../openspec/specs/shared/design-system/spec.md)与[组件注册表](../shared/design-system/registry.yaml)评估直接调用裸 `Text` 的问题并给出整改方案。本轮仅输出盘点与改法，不修改实现代码。
+本报告基于生产 Compose 源码全量语法扫描与人工逐项复核，对应[功能地图](../feature-map.md)的 12 项页面级功能与共享组件层，对照[UI 设计规范](../shared/ui-design-rules.md)、[设计系统规格](../../openspec/specs/shared/design-system/spec.md)与[组件注册表](../shared/design-system/registry.yaml)评估直接调用裸 `Text` 的问题并给出整改方案。
+
+> 当前处置进度：下表中“先改”的 **52 处核心项**与 **6 处死代码清理**已在归档变更 [2027-01-02-unify-cash-feedback-and-result-components](../../openspec/changes/archive/2027-01-02-unify-cash-feedback-and-result-components/tasks.md) 完成；“随后”的 **77 处次级项**与 **11 处投资观察项**仍待后续变更处理。
 
 ## 评审范围与统计口径
 

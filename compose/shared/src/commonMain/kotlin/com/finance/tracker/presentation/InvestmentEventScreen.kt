@@ -128,7 +128,7 @@ internal fun InvestmentEventsScreen(
         if (accountsError) StateMessage(localizedText("copy_13f8ed4623"), isError = true) {
             TextButton(onClick = { viewModel.reload() }) { Text(localizedText("copy_e2d53a6d3a")) }
         }
-        if (loading && events.isEmpty()) StateMessage(localizedText("copy_dd1212991d"))
+        if (loading && events.isEmpty()) StateMessage(localizedText("copy_dd1212991d"), kind = StateMessageKind.LOADING)
         if (error != null) StateMessage(error.orEmpty(), isError = true) { TextButton(onClick = { viewModel.reload() }) { Text(localizedText("copy_e2d53a6d3a")) } }
         if (!loading && error == null && events.isEmpty()) {
             StateMessage(localizedText(if (hasFilters) "investment_events_no_matches" else "investment_events_empty")) {

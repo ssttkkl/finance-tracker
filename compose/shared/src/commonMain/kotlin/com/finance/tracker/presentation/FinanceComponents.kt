@@ -20,12 +20,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.finance.tracker.core.LocalFinanceColorRoles
+import com.finance.tracker.core.design.FinanceColorRoles
 
 /**
  * 活动描边控件的边界色：使用 outline（对白底约 4.6:1），不用近乎不可见的 outlineVariant。
@@ -79,6 +81,9 @@ internal fun FinanceSurface(
         content = content,
     )
 }
+
+internal val FinanceColorRoles.ledgerStatusText: Color
+    get() = foreground.copy(alpha = 0.16f).compositeOver(warning)
 
 @Composable
 internal fun financeAmountColor(negative: Boolean): Color {

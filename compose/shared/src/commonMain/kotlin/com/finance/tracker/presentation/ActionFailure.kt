@@ -55,12 +55,16 @@ internal fun ActionFailureStatus(
     onRefresh: () -> Unit,
     refreshError: String? = null,
 ) {
-    StateMessage(if (failure.unknown) localizedText("action_result_check") else message, isError = true) {
-        InlineError(refreshError)
-        if (failure.code != "unknown_error" || failure.unknown) {
+    val showRefresh = failure.code != "unknown_error" || failure.unknown
+    FinanceNoticeBanner(
+        message = if (failure.unknown) localizedText("action_result_check") else message,
+        tone = if (failure.unknown && refreshError == null) NoticeTone.WARNING else NoticeTone.ERROR,
+        secondaryMessage = refreshError,
+        liveRegion = true,
+        action = if (showRefresh) ({
             TextButton(onClick = onRefresh, enabled = canRefresh) {
                 Text(localizedText("ledger_refresh"))
             }
-        }
-    }
+        }) else null,
+    )
 }

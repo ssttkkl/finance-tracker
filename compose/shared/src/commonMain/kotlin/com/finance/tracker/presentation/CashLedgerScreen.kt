@@ -1565,9 +1565,6 @@ internal fun cashAttentionTags(
     if (confirmationStatus == "pending" && isEmpty()) add(CashLedgerRowStatusTag.NEEDS_REVIEW)
 }
 
-internal val FinanceColorRoles.ledgerStatusText: Color
-    get() = foreground.copy(alpha = 0.16f).compositeOver(warning)
-
 private val CashLedgerRowContent.hasDraftReason: Boolean
     get() = attentionSummary != null && CashLedgerRowStatusTag.DRAFT in statusTags
 
@@ -1604,21 +1601,13 @@ private fun CashRowField(icon: DrawableResource, label: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CompactCashFields(item: CashLedgerRowContent, fieldLabels: Boolean) {
+private fun CompactCashFields(item: CashLedgerRowContent) {
     val confirmation = if (item.showConfirmationStatus) localizedText(
         if (item.confirmationStatus == "pending") "cash_confirmation_pending" else "cash_confirmation_confirmed",
     ) else null
     val type = listOfNotNull(item.economicLabel, item.businessLabel, item.sourceLabel, confirmation).joinToString(" · ")
     val style = MaterialTheme.typography.bodySmall
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    if (fieldLabels) {
-        CashLedgerRowStatusTags(item)
-        Text("${localizedText("ledger_column_occurred_at")}：${localDateTimeDisplayLabel(item.occurredAt)}", style = style, color = muted)
-        Text("${localizedText("copy_c3d92b20c8")}：${item.accountLabel}", style = style)
-        Text("${localizedText("copy_435c5259e4")}：${item.categoryLabel}", style = style)
-        if (type.isNotBlank()) Text("${localizedText("copy_e81089915c")}：$type", style = style, color = muted)
-        return
-    }
     val date = localDateTimeDisplayParts(item.occurredAt)
     val time = if (date == null) localizedText("display_not_provided")
         else localizedText("display_month_day", date.date.month, date.date.day) + " " + date.time
@@ -1649,7 +1638,7 @@ internal fun CashLedgerRow(
     showSelection: Boolean = true,
     singleSelection: Boolean = false,
     showOpenAction: Boolean = true,
-    fieldLabels: Boolean = false,
+    horizontalPadding: Dp = 12.dp,
 ) {
     val selectionLabel = listOfNotNull(
         localDateTimeDisplayLabel(item.occurredAt),
@@ -1684,7 +1673,7 @@ internal fun CashLedgerRow(
             }),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = if (selectionMode && showSelection) 0.dp else 12.dp, end = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = if (selectionMode && showSelection) 0.dp else horizontalPadding, end = horizontalPadding),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (selectionMode && showSelection) {
@@ -1718,7 +1707,7 @@ internal fun CashLedgerRow(
                         }
                     }
                     CashRowNote(item)
-                    CompactCashFields(item, fieldLabels)
+                    CompactCashFields(item)
                 }
             }
             if (!lastInMonth) HorizontalDivider(Modifier.padding(start = Space.Token4))

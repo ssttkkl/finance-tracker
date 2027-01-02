@@ -205,7 +205,7 @@ internal fun InvestmentHoldingsScreen(
                 }
                 if (currencyError) InlineError(localizedText("copy_9a648f5e4a"))
                 InlineError(refreshMessage)
-                if (loading && ready == null) StateMessage(localizedText("copy_ff4fcccbb6"))
+                if (loading && ready == null) StateMessage(localizedText("copy_ff4fcccbb6"), kind = StateMessageKind.LOADING)
                 if (error != null) StateMessage(error.orEmpty(), isError = true) { TextButton(onClick = { calculationRetry++; viewModel.reload() }) { Text(localizedText("copy_e2d53a6d3a")) } }
                 ready?.let {
                     if (sizeClass == WindowSizeClass.WIDE && (displayOptions.currency.isNotBlank() || display.currencies.size <= 1)) {

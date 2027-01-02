@@ -15,20 +15,32 @@ import androidx.compose.ui.unit.dp
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
 
+internal fun cashTransferIncomingAmountLinked(
+    outgoing: Map<String, String>,
+    incoming: Map<String, String>,
+): Boolean = outgoing["currency"] == incoming["currency"]
+
+internal fun cashTransferLinkedAmountText(outgoing: Map<String, String>): String =
+    outgoing["amount"].orEmpty()
+
 @Composable
 internal fun CashTransferEntryFields(outgoing: Map<String, String>, incoming: Map<String, String>, accounts: List<Account>,
     sizeClass: WindowSizeClass, busy: Boolean, transferError: String? = null,
     onOutgoing: (Map<String, String>) -> Unit, onIncoming: (Map<String, String>) -> Unit) {
     val requester = remember { BringIntoViewRequester() }
     LaunchedEffect(transferError) { if (transferError != null) requester.bringIntoView() }
+    val linked = cashTransferIncomingAmountLinked(outgoing, incoming)
     Column(Modifier.fillMaxWidth().testTag("cash.entry.transfer").bringIntoViewRequester(requester), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(localizedText("cash_transfer_out"), style = MaterialTheme.typography.titleSmall)
-        CashTransferMemberFields(outgoing, accounts, sizeClass, busy, "outgoing", true, onOutgoing)
+        CashTransferMemberFields(outgoing, accounts, sizeClass, busy, "outgoing", amountEditable = true, linkedAmount = null, onChange = onOutgoing)
         HorizontalDivider()
         Text(localizedText("cash_transfer_in"), style = MaterialTheme.typography.titleSmall)
-        CashTransferMemberFields(incoming, accounts, sizeClass, busy, "incoming", outgoing["currency"] != incoming["currency"], onIncoming)
-        if (outgoing["currency"] == incoming["currency"]) Text(listOfNotNull(outgoing["amount"], incoming["currency"]).joinToString(" "),
-            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("cash.entry.incoming-linked-amount"))
+        CashTransferMemberFields(
+            incoming, accounts, sizeClass, busy, "incoming",
+            amountEditable = !linked,
+            linkedAmount = if (linked) cashTransferLinkedAmountText(outgoing) else null,
+            onChange = onIncoming,
+        )
         transferError?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("cash.entry.transfer.error"))
@@ -39,7 +51,7 @@ internal fun CashTransferEntryFields(outgoing: Map<String, String>, incoming: Ma
 
 @Composable
 private fun CashTransferMemberFields(values: Map<String, String>, accounts: List<Account>, sizeClass: WindowSizeClass, busy: Boolean,
-    role: String, amountEditable: Boolean, onChange: (Map<String, String>) -> Unit) {
+    role: String, amountEditable: Boolean, linkedAmount: String?, onChange: (Map<String, String>) -> Unit) {
     val accountId = values["account_id"].orEmpty()
     val currency = values["currency"].orEmpty()
     val account = accounts.firstOrNull { it.id.toString() == accountId }
@@ -54,16 +66,28 @@ private fun CashTransferMemberFields(values: Map<String, String>, accounts: List
         ChoicePicker(localizedText("copy_a81ab5e100"), currency, (account?.currencies.orEmpty() + currency).distinct().map { it to it },
             { onChange(values + ("currency" to it)) }, modifier = modifier, enabled = !busy, semanticId = "cash.entry.$role-currency")
     }
-    if (amountEditable) CashMoneyFields(
+    CashMoneyFields(
         currencyWidth = if (sizeClass == WindowSizeClass.COMPACT) 128.dp else null,
         amount = { modifier ->
-            OutlinedTextField(values["amount"].orEmpty(), { onChange(values + ("amount" to it)) },
-                label = { Text(localizedText(if (role == "outgoing") "cash_from_amount" else "cash_to_amount")) }, enabled = !busy, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = modifier.testTag("cash.entry.$role-amount"))
+            if (amountEditable) {
+                OutlinedTextField(values["amount"].orEmpty(), { onChange(values + ("amount" to it)) },
+                    label = { Text(localizedText(if (role == "outgoing") "cash_from_amount" else "cash_to_amount")) }, enabled = !busy, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = modifier.testTag("cash.entry.$role-amount"))
+            } else {
+                OutlinedTextField(
+                    linkedAmount.orEmpty(), {},
+                    readOnly = true,
+                    enabled = !busy,
+                    singleLine = true,
+                    label = { Text(localizedText("cash_to_amount")) },
+                    supportingText = { Text(localizedText("cash_linked_same_amount")) },
+                    modifier = modifier.testTag("cash.entry.$role-linked-amount"),
+                )
+            }
         },
         currency = { Currency(it) },
-    ) else Currency(Modifier.fillMaxWidth())
+    )
     CashCreationDateTimeField(values["occurred_at"].orEmpty(), { onChange(values + ("occurred_at" to it)) },
         sizeClass, enabled = !busy, semanticId = "cash.entry.$role-time")
 }

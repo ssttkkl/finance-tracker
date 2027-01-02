@@ -86,7 +86,7 @@ internal fun AdminSystemConfigScreen(
         tailAlignment = false,
         status = {
             if (state.loading) {
-                StateMessage(localizedText("admin_loading"))
+                StateMessage(localizedText("admin_loading"), kind = StateMessageKind.LOADING)
             } else if (state.errorCode != null) {
                 StateMessage(adminErrorText(state.errorCode.orEmpty()), isError = true) {
                     TextButton(onClick = { viewModel.load() }, modifier = Modifier.testTag("admin-config.retry")) {

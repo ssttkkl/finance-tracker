@@ -4,12 +4,18 @@ import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
 import com.finance.tracker.resources.Res
 import com.finance.tracker.resources.ic_check
-import androidx.compose.ui.semantics.selected
 import com.finance.tracker.resources.ic_close
+import com.finance.tracker.resources.ic_error
+import com.finance.tracker.resources.ic_info
+import com.finance.tracker.resources.ic_notice
+import androidx.compose.ui.semantics.selected
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,6 +46,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,8 +69,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.finance.tracker.core.design.GeneratedTokens
@@ -495,20 +504,135 @@ internal fun ChoicePicker(
     }
 }
 
+internal enum class NoticeTone { INFO, WARNING, ERROR }
+
+internal enum class StateMessageKind { EMPTY, ERROR, LOADING }
+
+internal fun resolveStateMessageKind(
+    isError: Boolean,
+    kind: StateMessageKind? = null,
+): StateMessageKind = kind ?: if (isError) StateMessageKind.ERROR else StateMessageKind.EMPTY
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FinanceNoticeBanner(
+    message: String,
+    tone: NoticeTone,
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    secondaryMessage: String? = null,
+    compact: Boolean = false,
+    liveRegion: Boolean = false,
+    action: (@Composable () -> Unit)? = null,
+) {
+    val roles = LocalFinanceColorRoles.current
+    val scheme = MaterialTheme.colorScheme
+    val (container, content, icon) = when (tone) {
+        NoticeTone.INFO -> Triple(scheme.secondaryContainer, scheme.onSecondaryContainer, Res.drawable.ic_info)
+        NoticeTone.WARNING -> Triple(roles.warningSurface, roles.ledgerStatusText, Res.drawable.ic_notice)
+        NoticeTone.ERROR -> Triple(scheme.errorContainer, scheme.onErrorContainer, Res.drawable.ic_error)
+    }
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (liveRegion) Modifier.semantics { this.liveRegion = LiveRegionMode.Polite } else Modifier),
+        color = container,
+        contentColor = content,
+        shape = if (compact) MaterialTheme.shapes.small else MaterialTheme.shapes.medium,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = if (compact) 12.dp else 16.dp,
+                    vertical = if (compact) 8.dp else 12.dp,
+                ),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(if (compact) 18.dp else 20.dp),
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                title?.takeIf(String::isNotBlank)?.let {
+                    Text(it, style = MaterialTheme.typography.titleSmall)
+                }
+                Text(message, style = MaterialTheme.typography.bodyMedium)
+                secondaryMessage?.takeIf(String::isNotBlank)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall)
+                }
+                action?.let { slot ->
+                    MaterialTheme(
+                        colorScheme = scheme.copy(
+                            primary = content,
+                            onPrimary = container,
+                        ),
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            slot()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun StateMessage(
     text: String,
     isError: Boolean = false,
     modifier: Modifier = Modifier,
+    kind: StateMessageKind? = null,
     action: (@Composable () -> Unit)? = null,
 ) {
-    SectionCard(modifier) {
-        Text(
-            text,
-            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium,
+    val resolvedKind = resolveStateMessageKind(isError, kind)
+    if (resolvedKind == StateMessageKind.ERROR) {
+        FinanceNoticeBanner(
+            message = text,
+            tone = NoticeTone.ERROR,
+            modifier = modifier,
+            liveRegion = true,
+            action = action,
         )
-        action?.invoke()
+        return
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (resolvedKind == StateMessageKind.LOADING) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                }
+            } else {
+                Text(text, style = MaterialTheme.typography.bodyMedium)
+            }
+            action?.invoke()
+        }
     }
 }
 
@@ -518,7 +642,12 @@ internal fun invalidAmountSupportingText(invalid: Boolean): (@Composable () -> U
 @Composable
 internal fun InlineError(text: String?) {
     if (text != null) {
-        Text(text, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+        FinanceNoticeBanner(
+            message = text,
+            tone = NoticeTone.ERROR,
+            compact = true,
+            liveRegion = true,
+        )
     }
 }
 

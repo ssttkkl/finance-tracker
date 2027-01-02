@@ -28,3 +28,9 @@ sharedFinanceHelpers:
   Finance/Amount:
     compose: FinanceAmount
     variants: [income, expense, neutral]
+  Finance/NoticeBanner:
+    compose: FinanceNoticeBanner
+    states: [info, warning, error]
+  Finance/StateMessage:
+    compose: StateMessage
+    states: [loading, empty, error]

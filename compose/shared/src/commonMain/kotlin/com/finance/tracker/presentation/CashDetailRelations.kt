@@ -27,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.role
@@ -183,18 +184,22 @@ internal fun AssociationRow(
     id: String, fields: StructuredObject, accounts: List<Account>,
     categories: List<CashCategory>, options: LedgerOptions, checked: Boolean = false,
     onSelect: (() -> Unit)? = null, relationLabels: List<String> = emptyList(),
+    showDivider: Boolean = true,
+    horizontalPadding: Dp = 12.dp,
 ) {
     val f = fields.fields
     val amount = f["amount"].cashText()
+    val unknown = cashRecordAmountUnknown(amount)
     val item = CashLedgerRowContent(id, f["occurred_at"].cashText(), f["counterparty"].cashText().orEmpty(), f["note"].cashText().orEmpty(),
         f["account_name"].cashText() ?: cashImportMemberAccountLabel(f, accounts),
         cashCategoryDisplayPath(categories.firstOrNull { it.id == f["category_id"].cashText() }),
         cashRecordTypeAndSubtypeLabel(f["record_type"].cashText(), f["record_subtype"].cashText(), options),
         f["source_type"].cashText()?.takeIf(String::isNotBlank)?.let { cashEvidenceSourceTypeLabel(it) }, "confirmed",
-        cashAmountWithCurrencyLabel(amount, f["currency"].cashText()), amount?.startsWith("-") == true,
-        amountUnknown = amount == null, relationLabels = relationLabels)
-    CashLedgerRow(item, checked, onSelect != null, WindowSizeClass.COMPACT, onSelect != null, false,
-        { onSelect?.invoke() }, { onSelect?.invoke() }, showSelection = false, singleSelection = true, showOpenAction = onSelect != null)
+        cashAmountWithCurrencyLabel(amount, f["currency"].cashText()), !unknown && amount?.startsWith("-") == true,
+        amountUnknown = unknown, relationLabels = relationLabels)
+    CashLedgerRow(item, checked, onSelect != null, WindowSizeClass.COMPACT, onSelect != null, !showDivider,
+        { onSelect?.invoke() }, { onSelect?.invoke() }, showSelection = false, singleSelection = true,
+        showOpenAction = onSelect != null, horizontalPadding = horizontalPadding)
 }
 
 @Composable
@@ -296,7 +301,7 @@ internal fun CashDetailRelations(
                                             val checked = selected == option.candidateId
                                             val selectable = canAccept && members != null
                                             AssociationChoice(option.candidateId, checked, selectable, { selected = option.candidateId }) {
-                                                if (members == null) Text(ledgerErrorText("record_changed"), color = MaterialTheme.colorScheme.error)
+                                                if (members == null) FinanceNoticeBanner(ledgerErrorText("record_changed"), NoticeTone.ERROR, compact = true)
                                                 else AssociationTable(members.filterNot { it.transactionId == record.transactionId }, accounts, categories, options,
                                                     relationLabels = suggestionKinds(group).map { cashRelationTypeLabel(it, options) })
                                                 if (cashRelationIsJoint(group)) AssociationRelationSummary(option.relations.ifEmpty { group.relations }, options)
@@ -428,7 +433,7 @@ internal fun cashDetailAlternativeCount(group: ImportPairOption): Int =
 private fun SuggestionSummary(group: ImportPairOption, record: CashCurrentRecord, records: Map<String, CashCurrentRecord>,
     accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions, compact: Boolean, splitJoint: Boolean) {
     val count = cashDetailAlternativeCount(group)
-    if (cashJointRejectOnly(group)) Text(localizedText("cash_detail_stale_title"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (cashJointRejectOnly(group)) FinanceNoticeBanner(localizedText("cash_detail_stale_title"), NoticeTone.WARNING, compact = true)
     else if (count == 1) {
         val segments = if (splitJoint) suggestionSegments(group)
             else mapOf(group.kind.orEmpty() to (group.candidates.singleOrNull()?.members ?: group.members))
@@ -436,7 +441,7 @@ private fun SuggestionSummary(group: ImportPairOption, record: CashCurrentRecord
             val peers = cashRelationMemberRecords(refs, records)?.filterNot { it.transactionId == record.transactionId }
             if (splitJoint) CashAssociationHint(cashRelationTypeLabel(kind, options), peers?.size,
                 "cash.current.pending-relations-${group.suggestionId}-$kind", compact)
-            if (peers.isNullOrEmpty()) Text(ledgerErrorText("record_changed"), color = MaterialTheme.colorScheme.error)
+            if (peers.isNullOrEmpty()) FinanceNoticeBanner(ledgerErrorText("record_changed"), NoticeTone.ERROR, compact = true)
             else SelectedAssociationRows("accept" in group.allowedActions) {
                 AssociationTable(peers, accounts, categories, options, relationLabels = listOf(cashRelationTypeLabel(kind, options)))
             }
@@ -603,8 +608,15 @@ private fun CashAssociationDialog(
                     Text(localizedText("cash_detail_reject_effect"), style = MaterialTheme.typography.bodyMedium)
                     if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     state.errorCode?.let {
-                        Text(ledgerErrorText(it), color = MaterialTheme.colorScheme.error)
-                        if (!busy) TextButton(onClick = onRestart) { Text(localizedText("copy_e2d53a6d3a")) }
+                        FinanceNoticeBanner(
+                            message = ledgerErrorText(it),
+                            tone = NoticeTone.ERROR,
+                            compact = true,
+                            liveRegion = true,
+                            action = if (!busy) ({
+                                TextButton(onClick = onRestart) { Text(localizedText("copy_e2d53a6d3a")) }
+                            }) else null,
+                        )
                     }
                 }
             },
@@ -661,12 +673,29 @@ private fun CashAssociationDialog(
                             val label = localizedText("copy_1cac8ac7f5")
                             CircularProgressIndicator(Modifier.semantics { contentDescription = label })
                         }
-                        if (view != "stale" && !state.unresolved) state.errorCode?.let { Text(ledgerErrorText(it), color = MaterialTheme.colorScheme.error) }
+                        if (view != "stale" && !state.unresolved) state.errorCode?.let {
+                            FinanceNoticeBanner(
+                                message = ledgerErrorText(it),
+                                tone = NoticeTone.ERROR,
+                                liveRegion = true,
+                                action = if (view == "remove" && !busy) ({
+                                    TextButton(onClick = onRestart) { Text(localizedText("copy_e2d53a6d3a")) }
+                                }) else null,
+                            )
+                        }
                         when (view) {
                             "unknown" -> {
-                                if (!state.busy) Text(localizedText("cash_detail_unknown_hint"))
+                                if (!state.busy) FinanceNoticeBanner(
+                                    localizedText("cash_detail_unknown_hint"),
+                                    NoticeTone.WARNING,
+                                    liveRegion = true,
+                                )
                             }
-                            "stale" -> Text(localizedText(cashAssociationStaleHint(state.errorCode, additions.size)), color = MaterialTheme.colorScheme.error)
+                            "stale" -> FinanceNoticeBanner(
+                                localizedText(cashAssociationStaleHint(state.errorCode, additions.size)),
+                                NoticeTone.WARNING,
+                                liveRegion = true,
+                            )
                             "review" -> {
                                 if (ready) {
                                     Text(localizedText("ledger_detail_current_record"), style = MaterialTheme.typography.titleMedium)
@@ -747,7 +776,6 @@ private fun CashAssociationDialog(
                                 if (ready && state.input?.relationChoices == listOf(confirmationDecision)) {
                                     CashMaintenanceConfirmation(state, accounts, categories, options, onConfirm, onDismiss, showActions = false)
                                 }
-                                if (state.errorCode != null && !busy) TextButton(onClick = onRestart) { Text(localizedText("copy_e2d53a6d3a")) }
                             }
                             "plans" -> {
                                 if (group != null) {
@@ -764,7 +792,7 @@ private fun CashAssociationDialog(
                                                         color = MaterialTheme.colorScheme.primary, modifier = Modifier.testTag("cash.association.single-selected"))
 
                                                     if (joint) Text(localizedText("cash_detail_joint_whole"), style = MaterialTheme.typography.labelMedium)
-                                                    if (memberRecords == null) Text(ledgerErrorText("record_changed"), color = MaterialTheme.colorScheme.error)
+                                                    if (memberRecords == null) FinanceNoticeBanner(ledgerErrorText("record_changed"), NoticeTone.ERROR, compact = true)
                                                     else AssociationTable(memberRecords.filterNot { it.transactionId == record.transactionId }, accounts, categories, options)
                                                     AssociationRelationSummary(option.relations.ifEmpty { group.relations }, options)
                                                 }
@@ -806,7 +834,20 @@ private fun CashAssociationDialog(
                                 } else if (searchItems.isNotEmpty()) Text(localizedText("association_matches"), style = MaterialTheme.typography.titleMedium)
                                 val searchProgressLabel = localizedText("copy_fcabadb2a7")
                                 if (searching) CircularProgressIndicator(Modifier.semantics { contentDescription = searchProgressLabel })
-                                error?.let { code -> Text(ledgerErrorText(code), color = MaterialTheme.colorScheme.error); TextButton(onClick = { scope.launch { search() } }, enabled = !searching) { Text(localizedText("copy_e2d53a6d3a")) } }
+                                error?.let { code ->
+                                    FinanceNoticeBanner(
+                                        message = ledgerErrorText(code),
+                                        tone = NoticeTone.ERROR,
+                                        compact = true,
+                                        liveRegion = true,
+                                        action = {
+                                            TextButton(
+                                                onClick = { scope.launch { search() } },
+                                                enabled = !searching,
+                                            ) { Text(localizedText("copy_e2d53a6d3a")) }
+                                        },
+                                    )
+                                }
                                 AssociationTable(searchItems, accounts, categories, options, selected?.transactionId, { selected = it; anchorPart = null; targetPart = null })
                                 if (!searching && !invalidAmount && error == null && fetched == filters && searchItems.isEmpty() && cursor == null) {
                                     Text(localizedText(when (kind) {
@@ -1039,23 +1080,40 @@ private fun ComponentChoices(record: CashCurrentRecord, current: Boolean, accoun
 }
 
 @Composable
+private fun selectedAssociationColorRoles(selected: Boolean): com.finance.tracker.core.design.FinanceColorRoles {
+    val roles = LocalFinanceColorRoles.current
+    return if (selected && roles.surface.luminance() < 0.5f) {
+        roles.copy(
+            danger = MaterialTheme.colorScheme.onErrorContainer,
+            accent = MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+    } else roles
+}
+
+@Composable
 internal fun SelectedAssociationRows(selected: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    val roles = LocalFinanceColorRoles.current
     Surface(color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth().semantics { this.selected = selected }) {
-        Column(Modifier.fillMaxWidth().ledgerSelectionMark(selected, LocalFinanceColorRoles.current.accent), content = content)
+        CompositionLocalProvider(LocalFinanceColorRoles provides selectedAssociationColorRoles(selected)) {
+            Column(Modifier.fillMaxWidth().ledgerSelectionMark(selected, roles.accent), content = content)
+        }
     }
 }
 
 @Composable
-private fun AssociationChoice(
+internal fun AssociationChoice(
     id: String, selected: Boolean, enabled: Boolean, onSelect: () -> Unit,
-    modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit,
+    modifier: Modifier = Modifier,
+    semanticTag: String = "cash.association.option-$id",
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     val interactions = remember(id) { MutableInteractionSource() }
     val hovered by interactions.collectIsHoveredAsState()
     val focused by interactions.collectIsFocusedAsState()
     val colors = MaterialTheme.colorScheme
+    val roles = LocalFinanceColorRoles.current
     val background = when {
         selected -> colors.primaryContainer
         enabled && (hovered || focused) -> colors.primary.copy(alpha = 0.08f)
@@ -1064,10 +1122,12 @@ private fun AssociationChoice(
     Surface(
         selected = selected, enabled = enabled, onClick = onSelect, interactionSource = interactions,
         color = background, contentColor = colors.onSurface,
-        modifier = modifier.fillMaxWidth().testTag("cash.association.option-$id").then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+        modifier = modifier.fillMaxWidth().testTag(semanticTag).then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             .semantics { role = Role.RadioButton },
     ) {
-        Column(Modifier.fillMaxWidth().ledgerSelectionMark(selected, LocalFinanceColorRoles.current.accent), content = content)
+        CompositionLocalProvider(LocalFinanceColorRoles provides selectedAssociationColorRoles(selected)) {
+            Column(Modifier.fillMaxWidth().ledgerSelectionMark(selected, roles.accent), content = content)
+        }
     }
 }
 

@@ -44,7 +44,8 @@ private fun CashStatementSummary(
     val account = if (projection != null) cashProjectionAccountLabel(projection) else cashBusinessFieldValue("account_id", fields["account_id"], accounts, categories, options)
     val time = localDateTimeDisplayLabel(cashCurrentRecordOccurredAt(record, projection))
     CashRecordSummary(cashAmountWithCurrencyLabel(amount, fields["currency"].cashText()),
-        amount?.startsWith("-") == true, counterparty, "$account  ·  $time", emptyList())
+        amount?.startsWith("-") == true, counterparty, "$account  ·  $time", emptyList(),
+        amountUnknown = cashRecordAmountUnknown(amount))
 }
 
 @Composable

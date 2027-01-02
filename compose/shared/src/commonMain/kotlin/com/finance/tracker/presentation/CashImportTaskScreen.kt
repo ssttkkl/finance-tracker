@@ -1,6 +1,7 @@
 package com.finance.tracker.presentation
 
 import androidx.compose.ui.input.key.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -18,6 +19,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.dp
@@ -32,6 +34,7 @@ import com.finance.tracker.resources.Res
 import com.finance.tracker.resources.ic_arrow_back
 import com.finance.tracker.resources.ic_arrow_forward
 import com.finance.tracker.resources.ic_check
+import com.finance.tracker.resources.ic_info
 import org.jetbrains.compose.resources.painterResource
 import io.github.vinceglb.filekit.PlatformFile
 import io.github.vinceglb.filekit.dialogs.FileKitMode
@@ -353,7 +356,7 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
             val label = localizedText("copy_1cac8ac7f5")
             LinearProgressIndicator(Modifier.fillMaxWidth().semantics { contentDescription = label })
         }
-        if (!canWrite) Text(localizedText("copy_dd9a4bdee0"), color = MaterialTheme.colorScheme.error)
+        if (!canWrite) FinanceNoticeBanner(localizedText("copy_dd9a4bdee0"), NoticeTone.ERROR, compact = true)
         if (state.activelyImporting) CashImportWaiting(state)
         else if (result) key(state.receipt?.receiptId, state.submission) { CashImportTaskResult(state, sizeClass, canWrite,
             onContinue = {
@@ -377,10 +380,14 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                     else localizedText("cash_import_system_error"),
                 isError = true,
                 modifier = Modifier.testTag("cash.import.blocked"),
-            ) {
-                if (retryable) TextButton(onClick = { if (auxiliaryFailed) auxiliaryAttempt++ else account.restore() }, enabled = !busy,
-                    modifier = Modifier.testTag("cash.import.load-retry")) { Text(localizedText("copy_e2d53a6d3a")) }
-            }
+                action = if (retryable) ({
+                    TextButton(
+                        onClick = { if (auxiliaryFailed) auxiliaryAttempt++ else account.restore() },
+                        enabled = !busy,
+                        modifier = Modifier.testTag("cash.import.load-retry"),
+                    ) { Text(localizedText("copy_e2d53a6d3a")) }
+                }) else null,
+            )
         }
         else {
             val step = if (state.phase == ImportTaskPhase.REVIEW) 2 else if (mappingStep) 1 else 0
@@ -390,10 +397,14 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                     if (step < 2) Modifier.widthIn(max = 720.dp) else Modifier
                 ).fillMaxWidth())
             }
+            val stepWidthModifier = Modifier.align(Alignment.CenterHorizontally)
+                .then(if (step < 2) Modifier.widthIn(max = 720.dp) else Modifier)
             state.errorCode?.takeUnless { it == "import_session_draft_too_large" && state.previewContentRejected }
-                ?.let { Text(cashImportTaskErrorText(it), color = MaterialTheme.colorScheme.error) }
+                ?.let { FinanceNoticeBanner(cashImportTaskErrorText(it), NoticeTone.ERROR, stepWidthModifier, compact = true, liveRegion = true) }
             state.errorDiagnostic?.let { CashImportDiagnostic(it) }
-            if (state.plan?.invalidatedChoices?.isNotEmpty() == true) Text(localizedText("cash_import_preview_invalid"), color = MaterialTheme.colorScheme.error)
+            if (state.plan?.invalidatedChoices?.isNotEmpty() == true) {
+                FinanceNoticeBanner(localizedText("cash_import_preview_invalid"), NoticeTone.WARNING, stepWidthModifier, compact = true)
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (state.phase == ImportTaskPhase.REVIEW) CashImportReviewList(state, reviewRows, categories, options, sizeClass, listState,
                     onFilter = task::selectReviewFilter,
@@ -607,6 +618,137 @@ private fun CashImportWaiting(state: ImportTaskUiState) {
     }
 }
 
+internal data class CashImportResultMetric(val field: String, val labelKey: String, val count: Long)
+
+internal fun importResultMetricRows(receipt: ImportReceipt): List<CashImportResultMetric> {
+    val specs = listOf(
+        "created_posted" to "cash_import_result_created",
+        "updated_posted" to "cash_import_result_updated",
+        "saved_draft" to "cash_import_result_drafts",
+        "finalized_draft" to "cash_import_result_finalized",
+        "deferred_update" to "cash_import_defer",
+        "duplicate" to "cash_import_result_duplicate",
+        "skipped" to "cash_import_result_skipped",
+    )
+    return specs.mapNotNull { (field, labelKey) ->
+        val count = receipt.summary[field] ?: 0L
+        if (count > 0L || field == "created_posted") CashImportResultMetric(field, labelKey, count) else null
+    }
+}
+
+internal data class CashImportRecoveryNoticeSpec(
+    val tone: NoticeTone,
+    val messageKey: String?,
+    val showRetry: Boolean,
+)
+
+internal data class CashImportUnknownBannerSpec(
+    val tone: NoticeTone,
+    val errorCode: String?,
+    val fallbackMessageKey: String?,
+    val attachRecoveryRetry: Boolean,
+)
+
+internal fun cashImportRecoveryNotice(state: ImportTaskUiState, failed: Boolean): CashImportRecoveryNoticeSpec? {
+    val receipt = state.receipt
+    if (receipt != null && state.errorCode == "import_recovery_unavailable") {
+        return CashImportRecoveryNoticeSpec(NoticeTone.ERROR, "cash_import_exit_failed", showRetry = false)
+    }
+    if (state.busy || failed) return null
+    if (!(state.receiptToFetch != null || state.receiptSaveFailed || (receipt != null && receipt.pendingItemCount == null))) {
+        return null
+    }
+    val isSystemFailure = state.internalFailure != null || state.errorCode == "unknown_error"
+    val showRetry = state.internalFailure == null
+    return when {
+        state.receiptSaveFailed -> CashImportRecoveryNoticeSpec(NoticeTone.ERROR, "cash_import_receipt_save_failed", showRetry)
+        state.errorCode == "read_snapshot_changed" -> CashImportRecoveryNoticeSpec(NoticeTone.INFO, "cash_import_pending_read_wait", showRetry)
+        receipt != null -> CashImportRecoveryNoticeSpec(NoticeTone.ERROR, "cash_import_pending_read_failed", showRetry)
+        else -> CashImportRecoveryNoticeSpec(if (isSystemFailure) NoticeTone.ERROR else NoticeTone.WARNING, null, showRetry)
+    }
+}
+
+internal fun cashImportUnknownResultBanner(
+    state: ImportTaskUiState,
+    recovery: CashImportRecoveryNoticeSpec?,
+): CashImportUnknownBannerSpec? {
+    if (state.receipt != null) return null
+    val isSystemFailure = state.internalFailure != null || state.errorCode == "unknown_error"
+    val mergeRecoveryRetry = recovery != null && recovery.messageKey == null
+    val showErrorCode = state.errorCode?.takeUnless { recovery?.messageKey != null && it == "read_snapshot_changed" }
+    val fallbackKey = if (showErrorCode == null && (mergeRecoveryRetry || (!state.busy && recovery?.messageKey == null))) {
+        "cash_import_unknown"
+    } else null
+    if (showErrorCode == null && fallbackKey == null) return null
+    val tone = when {
+        isSystemFailure -> NoticeTone.ERROR
+        state.receiptToFetch != null || showErrorCode == null -> NoticeTone.WARNING
+        else -> NoticeTone.ERROR
+    }
+    return CashImportUnknownBannerSpec(
+        tone = tone,
+        errorCode = showErrorCode,
+        fallbackMessageKey = fallbackKey,
+        attachRecoveryRetry = mergeRecoveryRetry,
+    )
+}
+
+@Composable
+private fun CashImportResultSummaryCard(receipt: ImportReceipt, modifier: Modifier = Modifier) {
+    val noChanges = receipt.status == "no_changes"
+    val metrics = importResultMetricRows(receipt)
+    Surface(
+        modifier = modifier.fillMaxWidth().testTag("cash.import.result.summary"),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(if (noChanges) Res.drawable.ic_info else Res.drawable.ic_check),
+                    contentDescription = null,
+                    tint = if (noChanges) MaterialTheme.colorScheme.onSurfaceVariant else LocalFinanceColorRoles.current.accent,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    localizedText("cash_import_processing", importTaskProcessedRows(receipt).toString()),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+            }
+            HorizontalDivider()
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                metrics.forEach { metric ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            localizedText(metric.labelKey),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            metric.count.toString(),
+                            style = MaterialTheme.typography.titleMedium.withTabularNumbers(),
+                            color = if (metric.count > 0L) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.End,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSizeClass, canWrite: Boolean,
     onContinue: () -> Unit, onRefresh: () -> Unit, onReturn: () -> Unit,
@@ -615,10 +757,18 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
     val receipt = state.receipt
     val failed = receipt?.let(::importTaskHasUnexpectedFailure) == true ||
         state.submission == ImportSubmissionState.RETRY_ORIGINAL && state.errorCode != null
+    val recovery = cashImportRecoveryNotice(state, failed)
+    val retryAction: (@Composable () -> Unit)? = if (recovery?.showRetry == true) ({
+        TextButton(
+            onClick = onRefresh,
+            enabled = enabled,
+            modifier = Modifier.testTag("cash.import.result.retry"),
+        ) { Text(localizedText("copy_e2d53a6d3a")) }
+    }) else null
     Column(Modifier.fillMaxSize().testTag("cash.import.result"), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-            Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 val heading = when {
                     failed -> "cash_import_error"
                     state.receiptToFetch != null || receipt != null -> "cash_import_complete"
@@ -627,32 +777,26 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
                 Text(localizedText(heading), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.headlineMedium)
                 if (failed) {
-                    if (receipt?.commitOutcome?.hasBusinessWrites == true) Text(localizedText("cash_import_partial_saved"))
-                    val reasons = receipt?.commitOutcome?.reasonCodes.orEmpty()
-                    if (reasons.isEmpty()) Text(state.errorCode?.let { cashImportTaskErrorText(it) } ?: localizedText("cash_import_system_error"))
-                    else reasons.distinct().forEach { Text(cashImportTaskErrorText(it)) }
-                } else if (receipt != null) {
-                    Text(localizedText(if (receipt.status == "no_changes") "cash_import_no_changes" else "cash_import_processing",
-                        importTaskProcessedRows(receipt).toString()), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    val metrics = listOf(
-                        "created_posted" to "cash_import_result_created", "updated_posted" to "cash_import_result_updated",
-                        "saved_draft" to "cash_import_result_drafts", "finalized_draft" to "cash_import_result_finalized",
-                        "deferred_update" to "cash_import_defer", "duplicate" to "cash_import_result_duplicate",
-                        "skipped" to "cash_import_result_skipped",
-                    )
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        metrics.forEach { (field, label) ->
-                            val count = receipt.summary[field] ?: 0L
-                            if (count > 0 || field == "created_posted") {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text(localizedText(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                                    Text(count.toString(), style = MaterialTheme.typography.titleMedium,
-                                        color = if (count > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
+                    val reasons = receipt?.commitOutcome?.reasonCodes.orEmpty().distinct()
+                    val detailMessage = if (reasons.isEmpty()) {
+                        state.errorCode?.let { cashImportTaskErrorText(it) } ?: localizedText("cash_import_system_error")
+                    } else {
+                        reasons.map { cashImportTaskErrorText(it) }.joinToString("\n")
                     }
+                    FinanceNoticeBanner(
+                        message = detailMessage,
+                        tone = NoticeTone.ERROR,
+                        title = if (receipt?.commitOutcome?.hasBusinessWrites == true) localizedText("cash_import_partial_saved") else null,
+                        liveRegion = true,
+                    )
+                } else if (receipt != null) {
+                    if (receipt.status == "no_changes") {
+                        FinanceNoticeBanner(
+                            message = localizedText("cash_import_no_changes"),
+                            tone = NoticeTone.INFO,
+                        )
+                    }
+                    CashImportResultSummaryCard(receipt)
                     receipt.pendingItemCount?.takeIf { it > 0 }?.let { total ->
                         val related = receipt.pendingRelationCount
                         val pending = when (related) {
@@ -660,26 +804,32 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
                             total -> localizedText("cash_import_pending_relations", related.toString())
                             else -> localizedText("cash_import_pending_mixed", total.toString(), related.toString())
                         }
-                        CashReviewHint(localizedText("cash_import_pending_guide", pending),
-                            "cash.import.pending-guide", sizeClass == WindowSizeClass.COMPACT)
+                        FinanceNoticeBanner(
+                            message = localizedText("cash_import_pending_guide", pending),
+                            tone = NoticeTone.WARNING,
+                            modifier = Modifier.testTag("cash.import.pending-guide"),
+                            compact = sizeClass == WindowSizeClass.COMPACT,
+                        )
                     }
                 } else {
-                    state.errorCode?.let { Text(cashImportTaskErrorText(it), color = MaterialTheme.colorScheme.error) }
+                    cashImportUnknownResultBanner(state, recovery)?.let { banner ->
+                        val message = banner.errorCode?.let { cashImportTaskErrorText(it) }
+                            ?: localizedText(requireNotNull(banner.fallbackMessageKey))
+                        FinanceNoticeBanner(
+                            message = message,
+                            tone = banner.tone,
+                            liveRegion = true,
+                            action = if (banner.attachRecoveryRetry) retryAction else null,
+                        )
+                    }
                 }
-                if (receipt != null && state.errorCode == "import_recovery_unavailable") {
-                    Text(localizedText("cash_import_exit_failed"), color = MaterialTheme.colorScheme.error)
-                } else if (!state.busy && !failed && (state.receiptToFetch != null || state.receiptSaveFailed ||
-                        receipt != null && receipt.pendingItemCount == null)) {
-                    when {
-                        state.receiptSaveFailed -> Text(localizedText("cash_import_receipt_save_failed"), color = MaterialTheme.colorScheme.error)
-                        state.errorCode == "read_snapshot_changed" -> Text(localizedText("cash_import_pending_read_wait"))
-                        receipt != null -> Text(localizedText("cash_import_pending_read_failed"), color = MaterialTheme.colorScheme.error)
-                    }
-                    if (state.internalFailure == null) {
-                        TextButton(onClick = onRefresh, enabled = enabled, modifier = Modifier.testTag("cash.import.result.retry")) {
-                            Text(localizedText("copy_e2d53a6d3a"))
-                        }
-                    }
+                recovery?.messageKey?.let { key ->
+                    FinanceNoticeBanner(
+                        message = localizedText(key),
+                        tone = recovery.tone,
+                        liveRegion = true,
+                        action = retryAction,
+                    )
                 }
                 state.errorDiagnostic?.let { CashImportDiagnostic(it) }
             }

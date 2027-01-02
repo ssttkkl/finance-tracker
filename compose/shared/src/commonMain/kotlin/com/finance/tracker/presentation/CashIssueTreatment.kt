@@ -1,6 +1,7 @@
 package com.finance.tracker.presentation
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -9,6 +10,37 @@ import androidx.compose.ui.unit.dp
 import com.finance.tracker.domain.*
 import com.finance.tracker.core.ControlAccessibilityState
 import com.finance.tracker.core.PlatformControlAccessibility
+import com.finance.tracker.core.WindowSizeClass
+
+internal fun importDisplayLedgerRowContent(
+    id: String,
+    display: ImportDisplay,
+    categoryLabel: String,
+    typeLabel: String?,
+    unknownAmountLabel: String,
+    fallbackCounterparty: String,
+    fallbackAccount: String,
+    amountOverride: String? = display.amount,
+    accountLabelOverride: String? = null,
+    confirmationStatus: String = "confirmed",
+): CashLedgerRowContent {
+    val amount = amountOverride
+    val unknown = cashRecordAmountUnknown(amount)
+    return CashLedgerRowContent(
+        id = id,
+        occurredAt = display.occurredAt,
+        counterparty = display.counterparty?.takeIf(String::isNotBlank) ?: fallbackCounterparty,
+        note = display.note.orEmpty(),
+        accountLabel = accountLabelOverride ?: display.accounts.joinToString("、").ifEmpty { fallbackAccount },
+        categoryLabel = categoryLabel,
+        economicLabel = typeLabel,
+        sourceLabel = null,
+        confirmationStatus = confirmationStatus,
+        amountLabel = if (unknown) unknownAmountLabel else cashAmountWithCurrencyLabel(amount, display.currency),
+        negative = !unknown && amount?.startsWith("-") == true,
+        amountUnknown = unknown,
+    )
+}
 
 @Composable
 internal fun CashIssueTreatment(record: CashCurrentRecord, issue: CashRecordIssue, busy: Boolean, canSubmit: Boolean,
@@ -36,15 +68,36 @@ internal fun CashIssueTreatment(record: CashCurrentRecord, issue: CashRecordIssu
         }
         if ("merge_into" in issue.allowedResolutions) {
             Text(localizedText("cash_choose_existing_record"), style = MaterialTheme.typography.titleSmall)
-            issue.candidates.forEach { candidate ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    RadioButton(selected = target == candidate.transactionId, onClick = { target = candidate.transactionId }, enabled = !busy,
-                        modifier = Modifier.testTag("cash.issue.target-${candidate.transactionId}"))
-                    Column(Modifier.weight(1f)) {
-                        Text(listOfNotNull(candidate.display.amount ?: "—", candidate.display.currency).joinToString(" "))
-                        candidate.display.counterparty?.takeIf { it.isNotBlank() }?.let { Text(it) }
-                        Text(localDateTimeDisplayLabel(candidate.display.occurredAt), style = MaterialTheme.typography.bodySmall)
-                        if (candidate.display.accounts.isNotEmpty()) Text(candidate.display.accounts.joinToString(" / "), style = MaterialTheme.typography.bodySmall)
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                issue.candidates.forEachIndexed { index, candidate ->
+                    val row = importDisplayLedgerRowContent(
+                        id = "candidate-${candidate.transactionId}",
+                        display = candidate.display,
+                        categoryLabel = cashCategoryDisplayPath(categories.firstOrNull { it.id == candidate.display.categoryId }),
+                        typeLabel = cashRecordTypeAndSubtypeLabel(candidate.display.recordType, candidate.display.recordSubtype, options),
+                        unknownAmountLabel = localizedText("cash_import_amount_unknown"),
+                        fallbackCounterparty = localizedText("display_not_provided"),
+                        fallbackAccount = localizedText("display_not_provided"),
+                    )
+                    AssociationChoice(
+                        id = candidate.transactionId,
+                        selected = target == candidate.transactionId,
+                        enabled = !busy,
+                        onSelect = { target = candidate.transactionId },
+                        semanticTag = "cash.issue.target-${candidate.transactionId}",
+                    ) {
+                        CashLedgerRow(
+                            item = row,
+                            checked = false,
+                            canWrite = false,
+                            sizeClass = WindowSizeClass.COMPACT,
+                            selectionMode = false,
+                            lastInMonth = index == issue.candidates.lastIndex,
+                            onChecked = {},
+                            onOpen = {},
+                            showSelection = false,
+                            showOpenAction = false,
+                        )
                     }
                 }
             }
@@ -95,11 +148,23 @@ internal fun CashSourcePatchValue(field: String, value: StructuredValue?, accoun
                 localizedText("cash_import_account_needed")).joinToString(" · ")
             else accounts.firstOrNull { it.id.toString() == id }?.name ?: localizedText("display_not_provided")
             val amount = fields["amount"].cashText()
-            val label = if (amount == null) localizedText("cash_import_amount_needed")
-                else cashAmountWithCurrencyLabel(amount, fields["currency"].cashText())
+            val unknown = cashRecordAmountUnknown(amount)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Text(label, style = MaterialTheme.typography.bodyMedium.withTabularNumbers())
+                if (unknown) {
+                    Text(
+                        localizedText("cash_import_amount_needed"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                        FinanceAmount(
+                            cashAmountWithCurrencyLabel(amount, fields["currency"].cashText()),
+                            negative = amount?.startsWith("-") == true,
+                        )
+                    }
+                }
             }
         }
     } else {
@@ -180,7 +245,7 @@ internal fun CashMaintenanceConfirmation(state: CashRecordTaskState, accounts: L
         targets.forEachIndexed { index, id ->
             if (index > 0) HorizontalDivider()
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                state.affectedRecords[id]?.let { CashAffectedRecordSummary(it.currentFields()) }
+                state.affectedRecords[id]?.let { CashAffectedRecordSummary(id, it.currentFields(), accounts, categories, options) }
                 val targetDiffs = differences.filter { it.transactionId == id }
                 effects.filter { id in it.second }.forEach { (effect, _) ->
                     if (!cashEffectHasVisibleDiff(effect, targetDiffs)) {
@@ -200,15 +265,28 @@ internal fun CashMaintenanceConfirmation(state: CashRecordTaskState, accounts: L
             }
         }.flatMap { it.second }.toSet()
         val results = plan.items.filter { item -> relationReview || item.members.any { it.transactionId in previewTargets } }
-        if (resultRows != null) resultRows(results) else results.forEach { item ->
+        if (resultRows != null) resultRows(results) else if (results.isNotEmpty()) {
             Text(localizedText("cash_after_save"), style = MaterialTheme.typography.labelSmall)
-            FinanceAmount(cashAmountWithCurrencyLabel(item.display.amount, item.display.currency))
-            item.display.counterparty?.takeIf { it.isNotBlank() }?.let { Text(it) }
-            Text(localDateTimeDisplayLabel(item.display.occurredAt), style = MaterialTheme.typography.bodySmall)
-            if (item.display.accounts.isNotEmpty()) Text(item.display.accounts.joinToString(" / "), style = MaterialTheme.typography.bodySmall)
+            results.forEachIndexed { index, item ->
+                CashLedgerRow(
+                    item = item.projectedLedgerRow("after-${item.itemId}", categories, options),
+                    checked = false,
+                    canWrite = false,
+                    sizeClass = WindowSizeClass.COMPACT,
+                    selectionMode = false,
+                    lastInMonth = index == results.lastIndex,
+                    onChecked = {},
+                    onOpen = {},
+                    showSelection = false,
+                    showOpenAction = false,
+                    horizontalPadding = 0.dp,
+                )
+            }
         }
-        if (unresolvedEffect) Text(localizedText("cash_effect_unavailable"), color = MaterialTheme.colorScheme.error)
-        if (state.previewDirty || plan.invalidatedChoices.isNotEmpty()) Text(localizedText("cash_preview_needs_refresh"), color = MaterialTheme.colorScheme.error)
+        if (unresolvedEffect) FinanceNoticeBanner(localizedText("cash_effect_unavailable"), NoticeTone.ERROR, compact = true)
+        if (state.previewDirty || plan.invalidatedChoices.isNotEmpty()) {
+            FinanceNoticeBanner(localizedText("cash_preview_needs_refresh"), NoticeTone.WARNING, compact = true)
+        }
         if (showActions) CashMaintenanceConfirmationActions(state, onConfirm, onCancel)
     }
 }
@@ -263,10 +341,13 @@ internal fun CashMaintenanceConfirmationActions(state: CashRecordTaskState, onCo
 }
 
 @Composable
-internal fun CashAffectedRecordSummary(fields: StructuredObject) {
+internal fun CashAffectedRecordSummary(
+    id: String,
+    fields: StructuredObject,
+    accounts: List<Account>,
+    categories: List<CashCategory>,
+    options: LedgerOptions,
+) {
     Text(localizedText("cash_current_value"), style = MaterialTheme.typography.labelSmall)
-    Text(listOfNotNull(fields.fields["amount"].cashText() ?: "—", fields.fields["currency"].cashText()).joinToString(" "), style = MaterialTheme.typography.titleMedium)
-    fields.fields["counterparty"].cashText()?.takeIf { it.isNotBlank() }?.let { Text(it) }
-    Text(localDateTimeDisplayLabel(fields.fields["occurred_at"].cashText()), style = MaterialTheme.typography.bodySmall)
-    fields.fields["account_name"].cashText()?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    AssociationRow(id, fields, accounts, categories, options, showDivider = false, horizontalPadding = 0.dp)
 }

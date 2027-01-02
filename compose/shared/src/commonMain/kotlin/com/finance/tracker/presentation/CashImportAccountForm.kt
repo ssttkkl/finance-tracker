@@ -94,10 +94,15 @@ internal fun CashImportAccountForm(loading: Boolean, busy: Boolean, sizeClass: W
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     SessionConnectionNotice()
                     if (!busy && retrySave) {
-                        if (errorCode != null && errorCode !in setOf("network_unavailable", "account_result_unknown")) {
-                            InlineError(cashImportTaskErrorText(errorCode))
-                        }
-                        InlineError(localizedText("cash_continue_pending_save"))
+                        val extraError = errorCode?.takeUnless { it in setOf("network_unavailable", "account_result_unknown") }
+                            ?.let { cashImportTaskErrorText(it) }
+                        FinanceNoticeBanner(
+                            message = localizedText("cash_continue_pending_save"),
+                            tone = NoticeTone.ERROR,
+                            secondaryMessage = extraError,
+                            compact = true,
+                            liveRegion = true,
+                        )
                     } else errorCode?.takeUnless { it == "account_name_unavailable" }?.let { InlineError(cashImportTaskErrorText(it)) }
                     if (readOriginalResult == null) {
                         val nameLabel = localizedText("cash_import_account_name")
@@ -111,9 +116,13 @@ internal fun CashImportAccountForm(loading: Boolean, busy: Boolean, sizeClass: W
                             listOf("cash", "loan", "lend").map { it to localizedText(when (it) { "cash" -> "copy_ca5bd21330"; "loan" -> "copy_099f8b5c68"; else -> "copy_4a2637c23f" }) }, { type = it },
                             enabled = editEnabled, semanticId = "cash.import.account-form.type")
                         if (sourceCurrencies) {
-                            Text(if (codes.isEmpty()) localizedText("import_no_currency")
-                                else localizedText("import_required_currency", codes.joinToString(" / ")),
-                                Modifier.testTag("cash.import.account-form.required-currencies"))
+                            FinanceNoticeBanner(
+                                message = if (codes.isEmpty()) localizedText("import_no_currency")
+                                    else localizedText("import_required_currency", codes.joinToString(" / ")),
+                                tone = NoticeTone.INFO,
+                                modifier = Modifier.testTag("cash.import.account-form.required-currencies"),
+                                compact = true,
+                            )
                         } else {
                         val currencyLabel = localizedText("cash_import_currencies")
                         val currencyMessage = if ((submitted || currencies.isNotEmpty()) && !currenciesValid)

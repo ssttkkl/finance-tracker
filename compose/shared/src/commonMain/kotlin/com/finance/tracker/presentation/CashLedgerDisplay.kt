@@ -99,7 +99,7 @@ internal fun cashProjectionAmountLabel(item: CashProjection): String {
 }
 
 internal fun cashAmountWithCurrencyLabel(value: String?, currency: String?): String {
-    if (value == null) return listOfNotNull("—", currency).joinToString(" ")
+    if (cashRecordAmountUnknown(value)) return listOfNotNull("—", currency).joinToString(" ")
     // 明细行与月度汇总统一去尾零，避免同一金额出现 35.00 与 35 两种写法。
     val absolute = displayDecimalAbs(value)
     val sign = displayDecimalSign(value)

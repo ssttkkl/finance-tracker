@@ -46,17 +46,30 @@ internal fun CashDraftFieldHint(message: String, tag: String) {
     }
 }
 
+internal fun cashRecordAmountUnknown(amount: String?): Boolean = amount.isNullOrBlank()
+
 @Composable
 internal fun CashRecordSummary(amountLabel: String?, negative: Boolean, counterparty: String?, secondary: String?,
-    facts: List<Pair<String, String>>, modifier: Modifier = Modifier, amountTag: String? = null) {
+    facts: List<Pair<String, String>>, modifier: Modifier = Modifier, amountTag: String? = null,
+    amountUnknown: Boolean = false) {
     if (amountLabel == null && counterparty.isNullOrBlank() && secondary.isNullOrBlank() && facts.isEmpty()) return
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (amountLabel != null || !counterparty.isNullOrBlank() || !secondary.isNullOrBlank()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 amountLabel?.let {
-                    Text(it, style = MaterialTheme.typography.headlineMedium.withTabularNumbers(),
-                        color = if (negative) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                        modifier = if (amountTag == null) Modifier else Modifier.testTag(amountTag))
+                    val tagModifier = if (amountTag == null) Modifier else Modifier.testTag(amountTag)
+                    if (amountUnknown) {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = tagModifier,
+                        )
+                    } else {
+                        ProvideTextStyle(MaterialTheme.typography.headlineMedium) {
+                            FinanceAmount(it, modifier = tagModifier, negative = negative)
+                        }
+                    }
                 }
                 counterparty?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.titleLarge) }
                 secondary?.takeIf(String::isNotBlank)?.let {
@@ -84,17 +97,12 @@ internal fun CashRecordStatusBanner(
     message: String,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        color = LocalFinanceColorRoles.current.warningSurface,
-        contentColor = LocalFinanceColorRoles.current.warning,
-        shape = MaterialTheme.shapes.medium,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(message, style = MaterialTheme.typography.bodyMedium)
-        }
-    }
+    FinanceNoticeBanner(
+        message = message,
+        tone = NoticeTone.WARNING,
+        modifier = modifier,
+        title = title,
+    )
 }
 
 private fun draftFieldLabel(field: String): String? = when (field) {
@@ -146,7 +154,7 @@ internal fun cashDraftIncompleteMessage(issues: List<ImportIssue>, missingFields
 internal fun CashCurrentRecordSummary(record: CashCurrentRecord, projection: CashProjection?, editingFields: Set<String>,
     accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions) {
     val fields = record.currentFields().fields
-    val amount = projection?.amount ?: fields["amount"].cashText()
+    val amount = if (projection != null) projection.amount else fields["amount"].cashText()
     val transfer = projection?.transfer?.takeIf { projection.economicType == "internal_transfer" }
     val facts = buildList {
         if (transfer != null && "account_id" !in editingFields) {
@@ -184,5 +192,6 @@ internal fun CashCurrentRecordSummary(record: CashCurrentRecord, projection: Cas
         amount?.startsWith("-") == true,
         if ("counterparty" in editingFields) null else fields["counterparty"].cashText(), secondary, facts,
         amountTag = "cash.current.amount",
+        amountUnknown = cashRecordAmountUnknown(amount),
     )
 }

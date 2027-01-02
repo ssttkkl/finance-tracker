@@ -271,7 +271,7 @@ internal fun WorkspaceManagementScreen(
         snackbar = snackbar,
         status = {
             if (details == null) {
-                if (loading) StateMessage(localizedText("copy_bac3e13248"))
+                if (loading) StateMessage(localizedText("copy_bac3e13248"), kind = StateMessageKind.LOADING)
                 else StateMessage(error.orEmpty(), isError = true) {
                     TextButton(onClick = viewModel::load) { Text(localizedText("copy_e2d53a6d3a")) }
                 }
@@ -317,6 +317,8 @@ internal fun WorkspaceManagementScreen(
                                 modifier = fieldModifier.testTag(SemanticIds.workspaceManagementName)
                                     .accessibleTextFieldLabel(localizedText("copy_3a0522a8a9")),
                                 singleLine = true,
+                                isError = nameError != null,
+                                supportingText = nameError?.let { { Text(it) } },
                             )
                         }
                         val saveName: @Composable (Modifier) -> Unit = { buttonModifier ->
@@ -338,7 +340,6 @@ internal fun WorkspaceManagementScreen(
                         }
                     }
 
-                    InlineError(nameError)
                     ManagementSettingRow(localizedText("copy_b387059362"), sizeClass) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             SelectionContainer(Modifier.weight(1f)) {

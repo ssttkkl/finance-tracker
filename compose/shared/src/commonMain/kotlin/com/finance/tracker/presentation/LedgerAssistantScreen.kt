@@ -646,9 +646,11 @@ internal fun LedgerAssistantScreen(
                 }
             }
             if (ui?.busy == true && !awaitingReply && !hasPreview) CircularProgressIndicator(Modifier.padding(8.dp).testTag("assistant.loading"))
-            if (ui == null || ui.failureMessage != null) StateMessage(localizedText(ui?.failureMessage ?: "assistant_unavailable"), isError = true) {
-                if (ui != null && !ui.ready) TextButton(onClick = ui::load) { Text(localizedText("assistant_retry")) }
-            }
+            if (ui == null || ui.failureMessage != null) StateMessage(
+                localizedText(ui?.failureMessage ?: "assistant_unavailable"),
+                isError = true,
+                action = if (ui != null && !ui.ready) ({ TextButton(onClick = ui::load) { Text(localizedText("assistant_retry")) } }) else null,
+            )
         }
     }
     toolSheet?.let { selection ->

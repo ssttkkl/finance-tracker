@@ -18,7 +18,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.finance.tracker.domain.*
-import com.finance.tracker.core.LocalFinanceColorRoles
 import com.finance.tracker.resources.Res
 import com.finance.tracker.resources.ic_add
 import com.finance.tracker.resources.ic_arrow_forward
@@ -289,10 +288,20 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
         }
         val showPendingAccounts = showAccountFeedback && !accountState.busy && accountState.pendingKeys.isNotEmpty()
         if (showPendingAccounts) {
-            Text(localizedText("cash_import_account_save_incomplete"), color = LocalFinanceColorRoles.current.warning)
+            FinanceNoticeBanner(
+                message = localizedText("cash_import_account_save_incomplete"),
+                tone = NoticeTone.WARNING,
+                modifier = Modifier.widthIn(max = 720.dp),
+                liveRegion = true,
+            )
         }
         if (showAccountFeedback) accountState.errorCode?.takeUnless { showPendingAccounts && it == "account_result_unknown" }?.let {
-            Text(cashImportTaskErrorText(it), Modifier.widthIn(max = 720.dp).fillMaxWidth(), color = MaterialTheme.colorScheme.error)
+            FinanceNoticeBanner(
+                message = cashImportTaskErrorText(it),
+                tone = NoticeTone.ERROR,
+                modifier = Modifier.widthIn(max = 720.dp),
+                liveRegion = true,
+            )
         }
     }
 }
@@ -352,9 +361,13 @@ private fun CashImportSourceAccountEntry(
                 currencies.filterNot { it in owned }
             }
         }.orEmpty()
-        if (missingCurrencies.isNotEmpty()) Text(
-            localizedText("cash_import_currency_will_add", missingCurrencies.joinToString(" / ")),
-            style = MaterialTheme.typography.bodySmall, color = LocalFinanceColorRoles.current.warning)
+        if (missingCurrencies.isNotEmpty()) {
+            FinanceNoticeBanner(
+                message = localizedText("cash_import_currency_will_add", missingCurrencies.joinToString(" / ")),
+                tone = NoticeTone.WARNING,
+                compact = true,
+            )
+        }
         val eligibleAccounts = accountState.accounts.filter {
             (it.active && it.type in setOf("cash", "loan", "lend")) || it.id == targetAccountId
         }

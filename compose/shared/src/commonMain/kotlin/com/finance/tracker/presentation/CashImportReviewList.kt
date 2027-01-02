@@ -142,7 +142,6 @@ internal fun CashImportReviewList(
                                     onChecked = {},
                                     onOpen = { onOpen(item) },
                                     showSelection = false,
-                                    fieldLabels = false,
                                 )
                             }
                         }
@@ -160,9 +159,11 @@ internal fun CashImportReviewList(
                 val appendError = rows.loadState.append as? LoadState.Error
                 if (appendError != null) {
                     item(key = "cash-import-items-append-error") {
-                        StateMessage(cashImportTaskErrorText((appendError.error as? DomainFailure)?.code ?: "request_failed"), isError = true) {
-                            if (!state.needsContextRefresh) TextButton(onClick = rows::retry) { Text(localizedText("copy_e2d53a6d3a")) }
-                        }
+                        StateMessage(
+                            cashImportTaskErrorText((appendError.error as? DomainFailure)?.code ?: "request_failed"),
+                            isError = true,
+                            action = if (!state.needsContextRefresh) ({ TextButton(onClick = rows::retry) { Text(localizedText("copy_e2d53a6d3a")) } }) else null,
+                        )
                     }
                 }
             }
@@ -173,9 +174,8 @@ internal fun CashImportReviewList(
                     cashImportTaskErrorText((refreshError.error as? DomainFailure)?.code ?: "request_failed"),
                     isError = true,
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                ) {
-                    if (!state.needsContextRefresh) TextButton(onClick = rows::retry) { Text(localizedText("copy_e2d53a6d3a")) }
-                }
+                    action = if (!state.needsContextRefresh) ({ TextButton(onClick = rows::retry) { Text(localizedText("copy_e2d53a6d3a")) } }) else null,
+                )
                 rows.itemCount == 0 && rows.loadState.refresh is LoadState.Loading ->
                     CircularProgressIndicator(Modifier.align(Alignment.Center).semantics { contentDescription = reviewProgressLabel })
                 rows.itemCount == 0 -> {
@@ -183,9 +183,8 @@ internal fun CashImportReviewList(
                     StateMessage(
                         localizedText(if (noItems) "cash_import_empty_no_items" else "cash_import_empty_filter"),
                         modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                    ) {
-                        if (!noItems) TextButton(onClick = { onFilter("all") }) { Text(localizedText("ledger_clear_filters")) }
-                    }
+                        action = if (!noItems) ({ TextButton(onClick = { onFilter("all") }) { Text(localizedText("ledger_clear_filters")) } }) else null,
+                    )
                 }
             }
 
@@ -204,21 +203,15 @@ internal fun CashImportReviewList(
 @Composable
 internal fun ImportProjectedItem.projectedLedgerRow(
     id: String, categories: List<CashCategory>, options: LedgerOptions,
-): CashLedgerRowContent {
-    val amount = reviewAmount
-    return CashLedgerRowContent(
-        id = id,
-        occurredAt = display.occurredAt,
-        counterparty = display.counterparty ?: localizedText("display_not_provided"),
-        note = display.note.orEmpty(),
-        accountLabel = reviewAccounts(),
-        categoryLabel = cashCategoryDisplayPath(categories.firstOrNull { it.id == display.categoryId }),
-        economicLabel = excluded?.location() ?: cashRecordTypeAndSubtypeLabel(display.recordType, display.recordSubtype, options),
-        sourceLabel = null,
-        confirmationStatus = confirmationStatus,
-        amountLabel = if (amount == null) localizedText("cash_import_amount_unknown")
-            else cashAmountWithCurrencyLabel(amount, display.currency),
-        negative = amount?.startsWith("-") == true,
-        amountUnknown = amount == null,
-    )
-}
+): CashLedgerRowContent = importDisplayLedgerRowContent(
+    id = id,
+    display = display,
+    categoryLabel = cashCategoryDisplayPath(categories.firstOrNull { it.id == display.categoryId }),
+    typeLabel = excluded?.location() ?: cashRecordTypeAndSubtypeLabel(display.recordType, display.recordSubtype, options),
+    unknownAmountLabel = localizedText("cash_import_amount_unknown"),
+    fallbackCounterparty = localizedText("display_not_provided"),
+    fallbackAccount = localizedText("display_not_provided"),
+    amountOverride = reviewAmount,
+    accountLabelOverride = reviewAccounts(),
+    confirmationStatus = confirmationStatus,
+)
