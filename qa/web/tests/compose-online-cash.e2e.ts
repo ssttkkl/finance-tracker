@@ -10,7 +10,7 @@ async function expectAccountTypeEditor(page: Page, panel: Locator) {
   const bounds = await stableComposeBounds(page, panel);
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await page.mouse.wheel(0, 900);
-  await expect(panel.getByRole("textbox", { name: "账号记录类型", exact: true })).toBeVisible();
+  await expect(panel.getByRole("textbox", { name: "对方账号完整程度", exact: true })).toBeVisible();
 }
 
 test("cash detail shows the record type next to the counterparty account", async ({ page }, info) => {
@@ -29,7 +29,7 @@ test("cash detail shows the record type next to the counterparty account", async
   expect((await composeTargetBounds(page, panel)).y).toBeCloseTo(0, 0);
   await expect(detail.getByText("wzh***@qq.com（已隐藏部分信息）", { exact: true })).toBeVisible();
   await expect(detail.getByText("账号信息", { exact: true })).toHaveCount(0);
-  await expect(detail.getByText("账号记录类型", { exact: true })).toHaveCount(0);
+  await expect(detail.getByText("对方账号完整程度", { exact: true })).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("counterparty-account.png") });
   await clickStableComposeTarget(page, page.locator('[id="cash.current.edit"]:visible').last());
   await expectAccountTypeEditor(page, panel);
@@ -51,6 +51,11 @@ test("cash creation uses one group and keeps both forms when switching", async (
   await openCashLedger(page, [coffee]);
   const click = (id: string) => clickStableComposeTarget(page, page.locator(`[id="${id}"]:visible`).last());
   await expect(page.locator('[id="ledger.add"]:visible').last()).toBeVisible();
+  await click("ledger.add");
+  await click("cash.create.direction-income");
+  await click("cash.create.mode-transfer");
+  await click("cash.create.cancel");
+  await expect(page.locator('[id="cash.create.form"]:visible')).toHaveCount(0);
   await click("ledger.add");
   const panel = page.locator('[id="ledger.record-panel"]:visible').last();
   await expect(panel).toBeVisible();
@@ -90,7 +95,7 @@ test("cash creation uses one group and keeps both forms when switching", async (
   for (const label of ["交易对方", "对方账户"]) {
     await expect(form.getByRole("textbox", { name: `${label}（可选）`, exact: true })).toBeVisible();
   }
-  await expect(form.getByRole("textbox", { name: "账号记录类型", exact: true })).toBeVisible();
+  await expect(form.getByRole("textbox", { name: "对方账号完整程度", exact: true })).toBeVisible();
   await page.mouse.wheel(0, -620);
   const ordinaryAmount = form.locator('[id="cash.create.amount"]');
   const transferAmount = form.locator('[id="cash.create.from-amount"]');

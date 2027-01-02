@@ -102,7 +102,7 @@ internal fun InvitationScreen(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             showTitle = false,
         ) {
-            SectionCard(Modifier.fillMaxWidth().widthIn(max = 560.dp)) {
+            SectionCard(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 560.dp).fillMaxWidth()) {
                 InvitationContent(
                     state = invitationState,
                     error = error,
@@ -400,20 +400,24 @@ internal fun WorkspaceManagementScreen(
                             OutlinedTextField(
                                 value = invitation.link,
                                 onValueChange = {},
-                                modifier = Modifier.testTag(SemanticIds.workspaceManagementInviteLink)
+                                modifier = Modifier.fillMaxWidth().testTag(SemanticIds.workspaceManagementInviteLink)
                                     .accessibleTextFieldLabel(localizedText("copy_8a8f47d4d5")),
                                 label = { Text(localizedText("copy_8a8f47d4d5")) },
+                                trailingIcon = {
+                                    TextButton(onClick = { copy(invitation.link) }, modifier = Modifier.testTag("workspace-management.copy-link")) {
+                                        Text(localizedText("copy_abb22bd95c"))
+                                    }
+                                },
                                 readOnly = true,
                                 singleLine = true,
                             )
-                            TextButton(onClick = { copy(invitation.link) }, modifier = Modifier.testTag("workspace-management.copy-link")) {
-                                Text(localizedText("copy_abb22bd95c"))
-                            }
+
                         }
                     }
                 }
                 ManagementSection.DANGER -> ManagementSectionContent {
-                    Text(localizedText("management_danger"), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                    HorizontalDivider(Modifier.padding(bottom = 8.dp))
+                    Text(localizedText("management_danger"), Modifier.semantics { heading() }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium)
                     if (deleting && !deleteDialog) TaskProgressIndicator()
                     if (!deleteDialog && !deleting && deleteFailure != null && (!deleteFailure.short || !connection.ready)) {
                         ActionFailureStatus(

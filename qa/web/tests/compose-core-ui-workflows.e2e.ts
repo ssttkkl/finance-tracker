@@ -851,7 +851,7 @@ test("再次导入预览已入账订单的变化并切换处理方式", async ({
   expect(await confirm()).toMatchObject({ posted_count: 0, updated_count: 1, deferred_count: 0 });
 });
 
-test("在线导入从选择文件到本次待处理收支", async ({ page, baseURL }, info) => {
+test("在线导入从选择文件返回默认账本后可反复查看待确认", async ({ page, baseURL }, info) => {
   await page.setViewportSize({ width: 1440, height: 1050 });
   const auth = await page.request.post(`${baseURL}/api/v1/auth/register`, {
     data: { email: `import-${crypto.randomUUID()}@example.invalid`, password: "Synthetic test password" },
@@ -1038,7 +1038,8 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   expect(recovered.status).toBe("committed");
   const receipt = committedReceipt!;
   expect(recovered.receipt.receipt_id).toBe(receipt.receipt_id);
-  await expect(byId(page, "cash.import.review-pending")).toBeVisible();
+  await expect(byId(page, "cash.import.review-pending")).toHaveCount(0);
+  await expect(byId(page, "cash.import.pending-guide")).toBeVisible();
   expect(receipt.posted_count).toBe(1);
   expect(receipt.draft_count).toBe(1);
   await page.waitForTimeout(650);
@@ -1067,15 +1068,16 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   await expect(byId(page, "cash.import.resolve")).toHaveCount(0);
   await page.screenshot({path:info.outputPath("receipt-retry.png")});
   await click(page, "cash.import.result.retry");
-  await expect(byId(page,"cash.import.review-pending")).toBeVisible();
+  await expect(byId(page,"cash.import.pending-guide")).toBeVisible();
   expect(fetches).toEqual(["receipt", "page", "page"]);
   await page.unroute("**/api/v1/cash-ledger/page");
   await page.screenshot({path:info.outputPath("receipt.png")});
   const pending = page.waitForResponse(r => r.url().endsWith("/cash-ledger/page") &&
-      r.request().postDataJSON().filters.import_receipt_id === receipt.receipt_id);
-  await click(page,"cash.import.review-pending");
+      !r.request().postDataJSON().filters.import_receipt_id && !r.request().postDataJSON().filters.confirmation_status);
+  await click(page,"cash.import.return");
   expect((await pending).ok()).toBe(true);
-  await expect(byId(page,"ledger.filter.pending")).toBeVisible();
+  await expect(page.getByRole("button", { name: /2025年1月2日 12:00 日常余额.*-28 CNY/ })).toBeVisible();
+  await click(page,"ledger.filter.pending");
   await page.waitForTimeout(450);
   await expect(page.getByRole("button", { name: /2025年1月1日 00:01 日常余额、花呗.*草稿\s+.*-100 CNY/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /2025年1月2日 12:00 日常余额.*-28 CNY/ })).toHaveCount(0);
@@ -1324,7 +1326,12 @@ test("关闭 Web 详情、导入和分类弹窗后主画布保持可交互", asy
 
   await expect(byId(page, "ledger.import")).toBeVisible();
   await click(page, "ledger.import");
+  const dialog = byId(page, "cash.import.dialog");
+  await expect(dialog).toBeVisible();
+  await expect.poll(() => dialog.boundingBox()).toEqual({ x: 0, y: 0, ...page.viewportSize() });
+  await expect(byId(page, "navigation.rail.toggle")).toHaveCount(0);
   await click(page, "cash.import.close");
+  await expect(byId(page, "navigation.rail.toggle")).toBeVisible();
   await expect(byId(page, "ledger.screen")).toBeVisible();
 
   await click(page, `ledger.record-checkbox-${id}`);

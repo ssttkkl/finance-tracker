@@ -783,7 +783,7 @@ private fun FirstUseWorkspaceCard(
                     .semantics { contentDescription = workspaceNameLabel },
                 enabled = !busy,
                 singleLine = true,
-                placeholder = { Text(workspaceNameLabel) },
+                label = { Text(workspaceNameLabel) },
                 isError = nameError,
                 shape = RoundedCornerShape(8.dp),
                 colors = OutlinedTextFieldDefaults.colors(

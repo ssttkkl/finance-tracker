@@ -48,21 +48,9 @@ internal fun DemoFinanceRepository.seedAuditScenarios() {
             "components" to StructuredArray(listOf(StructuredObject(mapOf("component_id" to value("part-$id"), "amount" to value(amount),
                 "currency" to value(currency), "account_id" to value(account), "label" to value(""))))))
         // 来源原文按账单行呈现：中文列名、可读取值，不把内部字段和枚举摊给用户。
-        val statement = buildMap<String, StructuredValue> {
-            day?.let { put("交易时间", StructuredText(formatLocalDateTime("2026-$it"))) }
-            amount?.let { put("交易金额", StructuredText(it)) }
-            put("交易对方", value(name))
-            demoAccounts().firstOrNull { it.id.toString() == account }?.name?.let { put("账户", StructuredText(it)) }
-            currency?.let { put("币种", StructuredText(it)) }
-            put("收支类型", StructuredText(when (type) {
-                "income" -> "收入"
-                "refund" -> "退款"
-                "transfer_reversal" -> "转账退回"
-                else -> "消费"
-            }))
-            note.takeIf { it.isNotEmpty() }?.let { put("摘要", StructuredText(it)) }
-        }
-        seedAuditRecord(id, StructuredObject(fields + ("source_payload" to StructuredObject(statement))), state, label)
+        val statement = demoStatementPayload(day?.let { "2026-$it" }, amount, name,
+            demoAccounts().firstOrNull { it.id.toString() == account }?.name, currency, type, note)
+        seedAuditRecord(id, StructuredObject(fields + ("source_payload" to statement)), state, label)
     }
     add("audit-single", "10-29T04:30:00Z", "-28.00", "山海咖啡", "4", note = "午后咖啡，待核对另一份账单") // i18n-allow: demo-fixture
     add("audit-single-card", "10-29T04:31:00Z", "-28.00", "山海咖啡", "4", source = "icbc") // i18n-allow: demo-fixture
@@ -141,3 +129,27 @@ private fun demoUnsignedSum(values: List<String>): String {
     val padded = sum.padStart(scale + 1, '0')
     return if (scale == 0) padded else padded.dropLast(scale) + "." + padded.takeLast(scale)
 }
+
+internal fun DemoImportRow.statementPayload() = demoStatementPayload(
+    values["occurred_at"], values["amount"], values["counterparty"], accountName,
+    currency, values["record_type"], values["note"],
+)
+
+private fun demoStatementPayload(
+    time: String?, amount: String?, name: String?, account: String?, currency: String?, type: String?, note: String?,
+) = StructuredObject(buildMap {
+    time?.let { put("交易时间", StructuredText(formatLocalDateTime(it))) }
+    amount?.let { put("交易金额", StructuredText(it)) }
+    name?.let { put("交易对方", StructuredText(it)) }
+    account?.let { put("账户", StructuredText(it)) }
+    currency?.let { put("币种", StructuredText(it)) }
+    val direction = when (type) {
+        "income" -> "收入"
+        "refund" -> "退款"
+        "transfer_reversal" -> "转账退回"
+        "consumption" -> "消费"
+        else -> null
+    }
+    direction?.let { put("收支类型", StructuredText(it)) }
+    note?.takeIf { it.isNotEmpty() }?.let { put("摘要", StructuredText(it)) }
+})

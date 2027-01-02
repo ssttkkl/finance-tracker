@@ -161,7 +161,7 @@ internal fun CompactAppShell(
                     CompactAccountTrigger(
                         session = state.session,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                        onClick = { accountSheetOpen = true },
+                        onClick = { scope.launch { drawerState.close(); accountSheetOpen = true } },
                     )
                 }
             }
@@ -418,7 +418,14 @@ private fun LedgerAssistantNavigation(
     onNavigate: () -> Unit = {},
 ) {
     val assistant = state.ledgerAssistant ?: return
-    if (!expanded) return
+    if (!expanded) {
+        TextButton(
+            onClick = { state.onOpenAssistantConversation(null) },
+            modifier = Modifier.fillMaxWidth().testTag("assistant.navigation.compact"),
+            contentPadding = PaddingValues(0.dp),
+        ) { Text(localizedText("assistant_short")) }
+        return
+    }
 
     val active = state.route.page == AppPage.LEDGER_ASSISTANT
     val colors = LocalFinanceColorRoles.current
@@ -1050,9 +1057,10 @@ internal fun DestinationScaffold(
     })
     val importTaskState by importTask.state.collectAsStateWithLifecycle()
     LaunchedEffect(importTask, importTaskState.receipt?.receiptId, importTaskState.busy, state.route.page) {
-        if (state.route.page != AppPage.CASH_IMPORT && importTaskState.receipt != null &&
+        val receipt = importTaskState.receipt
+        if (state.route.page != AppPage.CASH_IMPORT && receipt != null &&
             !importTaskState.busy) {
-            state.onImportRecovered()
+            if (!importTaskHasUnexpectedFailure(receipt)) state.onImportDone()
             importTask.startNew()
         }
     }
@@ -1086,14 +1094,13 @@ internal fun DestinationScaffold(
                     state.sizeClass,
                     state.onNavigate,
                     state.diagnosticLogger,
-                    state.cashLedgerReloadRevision,
                     maintenanceRepository = state.cashMaintenanceRepository,
                     creationRepository = state.cashCreationRepository,
                     maintenanceRecovery = state.cashMaintenanceRecovery,
                     accountRepository = state.cashImportRepository,
                     accountRecovery = state.bookingAccountRecovery,
-                    importPendingFilters = state.importPendingFilters,
-                    onImportPendingFiltersApplied = state.onImportPendingFiltersApplied,
+                    resetAfterImport = state.resetLedgerAfterImport,
+                    onImportResetConsumed = state.onImportResetConsumed,
                     scaffold = { selectionTitle, actions, content ->
                         DestinationFrame(state, page, modifier, selectionTitle, actions, content)
                     },
@@ -1178,10 +1185,12 @@ internal fun DestinationScaffold(
         val accounts: ImportAccountViewModel = viewModel(viewModelStoreOwner = importAccountOwner, factory = viewModelFactory {
             initializer { ImportAccountViewModel(state.cashImportRepository, state.importAccountRecovery) }
         })
-        CashImportTaskScreen(state.cashImportRepository, state.financeRepository,
-            importTask, accounts, state.session.activeWorkspaceId.orEmpty(),
-            state.sizeClass, canWrite, state.registerImportExit, state.onCloseSecondaryPage, state.onImportDone,
-            state.onReviewImportPending, importFileSource, state.demoStatement)
+        CashLedgerTaskOverlay(modal = true) {
+            CashImportTaskScreen(state.cashImportRepository, state.financeRepository,
+                importTask, accounts, state.session.activeWorkspaceId.orEmpty(),
+                state.sizeClass, canWrite, state.registerImportExit, state.onCloseSecondaryPage, state.onImportDone,
+                importFileSource, state.demoStatement)
+        }
     }
 }
 
@@ -1261,7 +1270,7 @@ private fun LedgerAssistantDestination(state: DestinationState, modifier: Modifi
                 SessionLoadingScreen()
             } else {
                 LedgerAssistantScreen(
-                    state.ledgerAssistant, state.sizeClass,
+                    state.ledgerAssistant, state.sizeClass, demo = state.demoStatement != null,
                 )
             }
         }

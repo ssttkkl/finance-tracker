@@ -13,6 +13,8 @@
 
 ## F-02 工作区选择与创建
 
+首次创建时，预填或修改名称后仍显示工作区名称标签。手机打开账号面板时先收起导航抽屉。
+
 Compose 和 CLI 按同一份 [Rust 合同](../../rust/crates/ft-contracts/identity.json)创建和切换工作区。创建后，返回的新工作区与会话中的活动工作区一致时，客户端才进入新账本。
 
 **入口：** 认证后的工作区入口，不是独立路由。
@@ -35,6 +37,8 @@ Compose 和 CLI 按同一份 [Rust 合同](../../rust/crates/ft-contracts/identi
 
 ## F-06 邀请预览与接受
 
+邀请信息和接受操作在同一居中栏内显示。
+
 **入口：** 邀请链接 `?invite=<token>`；Native 也可从 `finance-tracker://invite/<token>` 进入。
 
 **主路径：** 打开链接 → 查看工作区、权限和当前登录邮箱 → 接受邀请 → 加入并进入工作区。未登录时先登录或注册。更换登录账号后也会回到同一邀请。
@@ -49,6 +53,8 @@ Compose 和 CLI 按同一份 [Rust 合同](../../rust/crates/ft-contracts/identi
 - [`AppRouting.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/core/AppRouting.kt)
 
 ## F-10 管理
+
+创建邀请后，可在链接旁复制完整地址。删除工作区与改名分区显示。
 
 改名成功后，管理页显示新名称和一次“已保存。”提示。刷新页面不会重复提示。改名、删除、调整角色、移除成员和创建邀请携带打开管理页时的工作区 ID。角色变更和移除结果须与选中的成员一致。创建邀请后，返回的角色与选择一致且链接信息完整时才能复制。切换工作区后，旧请求不能修改新的当前工作区。删除确认名称必须完全一致，包括前后空格。
 

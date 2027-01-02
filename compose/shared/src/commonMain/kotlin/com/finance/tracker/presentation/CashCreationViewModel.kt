@@ -17,7 +17,12 @@ data class CashCreationState(val draft: CashCreationDraft? = null, val baseline:
     val busy: Boolean = false, val errorCode: String? = null, val unknown: Boolean = false, val savedRevision: Int = 0,
     val canResumeSave: Boolean = false, val visible: Boolean = false,
     val fieldErrors: List<CashFormError> = emptyList()) {
-    val dirty: Boolean get() = draft?.copy(mode = CashCreationMode.ORDINARY) != baseline?.copy(mode = CashCreationMode.ORDINARY)
+    val dirty: Boolean get() {
+        val current = draft ?: return baseline != null
+        val original = baseline ?: return true
+        return current.transfer != original.transfer ||
+            current.ordinary.values - "record_type" != original.ordinary.values - "record_type"
+    }
 }
 class CashCreationViewModel(private val repository: CashCreationRepository, private val workspaceId: String?,
     private val principalEmail: String,

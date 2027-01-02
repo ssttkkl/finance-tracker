@@ -256,7 +256,7 @@
     <string name="copy_8e38717a57">Your session expired. Sign in again.</string>
     <string name="copy_8eb3d2788b">No matching transactions.</string>
     <string name="ledger_empty_no_records">No transactions yet.</string>
-    <string name="ledger_clear_filters">Clear filters</string>
+    <string name="ledger_clear_filters">Clear all filters</string>
     <string name="copy_8efd23d759">Currency conversion out</string>
     <string name="copy_8f19827d18">Delete “%1$s”?</string>
     <string name="copy_9058a1c2c5">Record</string>
@@ -593,7 +593,6 @@
     <string name="ledger_category_dialog_title">Set category</string>
     <string name="ledger_category_dialog_summary">This will change %1$s entries to “%2$s”.</string>
     <string name="ledger_category_dialog_summary_clear">This will clear the category on %1$s entries.</string>
-    <string name="ledger_category_dialog_note">The ledger version is checked on submit; if it changed, you will be asked to reload.</string>
     <string name="ledger_category_dialog_summary_select">%1$s entries selected. Choose a target category.</string>
     <string name="ledger_category_label">Category</string>
     <string name="ledger_category_cancel">Cancel</string>
@@ -647,7 +646,7 @@
     <string name="cash_keep_existing">Keep current details</string>
     <string name="cash_create_independent">Save as a separate record</string>
     <string name="cash_merge_existing">Merge into selected record</string>
-    <string name="cash_account_attributes">Account record type</string>
+    <string name="cash_account_attributes">Counterparty account number format</string>
     <string name="cash_confirm_changes">Confirm changes</string>
     <string name="cash_effect_fields">Some details will change with this update.</string>
     <string name="cash_effect_relations">Links and combined records will change.</string>
@@ -1007,11 +1006,6 @@
     <string name="cash_category_order_before">Before %1$s</string>
     <string name="cash_category_order_last">At the end of this level</string>
     <string name="cash_category_order_apply">Move</string>
-    <string name="cash_import_view_ledger">View ledger</string>
-    <string name="cash_import_view_all_pending">View all pending transactions</string>
-    <string name="cash_import_review_pending">Review this import</string>
-    <string name="ledger_import_pending">Pending from this import</string>
-    <string name="ledger_import_pending_empty">No pending transactions from this import match the filters.</string>
     <string name="workspace_first_name">%1$s’s workspace</string>
     <string name="workspace_first_name_fallback">My workspace</string>
     <string name="workspace_create_same_name_title">Workspace name already exists</string>
@@ -1036,7 +1030,7 @@
     <string name="assistant_date">Date and time</string>
     <string name="assistant_type">Transaction type</string>
     <string name="assistant_note">Note</string>
-    <string name="assistant_account_record_type">Account number format</string>
+    <string name="assistant_account_record_type">Counterparty account number format</string>
     <string name="assistant_record_submitting">Submitting</string>
     <string name="assistant_record_written">Recorded</string>
     <string name="assistant_record_expired">Expired</string>
@@ -1177,4 +1171,13 @@
     <string name="association_matches">Matching entries</string>
     <string name="association_lookup">Find related entries</string>
     <string name="association_preview_action">Preview match</string>
+    <string name="assistant_short">Chat</string>
+    <string name="assistant_demo_notice">The assistant is offline in demo mode.</string>
+    <string name="assistant_demo_attempt">Messages cannot be sent in demo mode. Your text is still here.</string>
+    <string name="cash_clear_keyword">Clear keyword</string>
+    <string name="cash_import_pending_guide">This import — %1$s. Open Pending in the ledger to review.</string>
+    <string name="cash_category_description_optional">Description (optional)</string>
+    <string name="cash_editable_fields">Imported from a statement. You can edit %1$s.</string>
+    <string name="cash_field_separator">, </string>
+    <string name="cash_import_pending_summary">Pending: %1$s</string>
 </resources>

@@ -198,7 +198,9 @@ internal fun DatePickerInput(
         }
         if (inlineOpen) {
             Column(Modifier.fillMaxWidth().testTag(semanticId?.let { "$it-picker" } ?: "date-picker-inline")) {
-                DatePicker(state = pickerState)
+                DatePicker(state = pickerState, title = {
+                    Text(label, Modifier.padding(start = 24.dp, top = 16.dp), style = MaterialTheme.typography.labelLarge)
+                })
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(
                         onClick = { setOpen(false) },

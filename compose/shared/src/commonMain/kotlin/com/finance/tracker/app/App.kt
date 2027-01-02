@@ -46,10 +46,8 @@ internal data class DestinationState(
     val bookingAccountRecovery: ImportAccountRecovery = importAccountRecovery,
     val registerImportExit: (((() -> Unit) -> Unit)?) -> Unit,
     val onImportDone: () -> Unit,
-    val onImportRecovered: () -> Unit = {},
-    val onReviewImportPending: (CashFilters) -> Unit = {},
-    val importPendingFilters: CashFilters? = null,
-    val onImportPendingFiltersApplied: () -> Unit = {},
+    val resetLedgerAfterImport: Boolean = false,
+    val onImportResetConsumed: () -> Unit = {},
     val cashMaintenanceRecovery: CashMaintenanceRecoveryStore,
     val sessionRepository: SessionRepository,
     val systemConfigRepository: com.finance.tracker.domain.SystemConfigRepository,
@@ -58,7 +56,6 @@ internal data class DestinationState(
     val accessBusy: Boolean,
     val accessError: String?,
     val sizeClass: WindowSizeClass,
-    val cashLedgerReloadRevision: Int,
     val onNavigate: (AppPage) -> Unit,
     val onNavigateBackOr: (AppPage) -> Unit,
     val onCloseSecondaryPage: () -> Unit,
@@ -164,14 +161,6 @@ private fun FinanceTrackerAppContent(
     val currentRoute = navigationState.currentRoute
     val routeHistory = navigationState.backStack
     var importCompletedAwaitingReturn by remember(session?.user?.email, session?.activeWorkspaceId) { mutableStateOf(false) }
-    var importPendingFilters by remember(session?.user?.email, session?.activeWorkspaceId) { mutableStateOf<CashFilters?>(null) }
-    var cashLedgerReloadRevision by remember { mutableStateOf(0) }
-    LaunchedEffect(currentRoute.page) {
-        if (currentRoute.page == AppPage.CASH_LEDGER && importCompletedAwaitingReturn) {
-            cashLedgerReloadRevision += 1
-            importCompletedAwaitingReturn = false
-        }
-    }
 
     DisposableEffect(accessViewModel) {
         val removeListener = observeBrowserHistory {
@@ -525,16 +514,8 @@ private fun FinanceTrackerAppContent(
                         bookingAccountRecovery = recovery.bookingAccounts,
                         registerImportExit = registerImportExit,
                         onImportDone = { importCompletedAwaitingReturn = true },
-                        onImportRecovered = {
-                            if (currentRoute.page == AppPage.CASH_LEDGER) cashLedgerReloadRevision += 1
-                            else importCompletedAwaitingReturn = true
-                        },
-                        onReviewImportPending = { filters ->
-                            importPendingFilters = filters
-                            closeSecondaryPage()
-                        },
-                        importPendingFilters = importPendingFilters,
-                        onImportPendingFiltersApplied = { importPendingFilters = null },
+                        resetLedgerAfterImport = currentRoute.page == AppPage.CASH_LEDGER && importCompletedAwaitingReturn,
+                        onImportResetConsumed = { importCompletedAwaitingReturn = false },
                         cashMaintenanceRecovery = recovery.maintenance,
                         sessionRepository = graph.sessionRepository,
                         systemConfigRepository = graph.systemConfigRepository,
@@ -544,7 +525,6 @@ private fun FinanceTrackerAppContent(
                         accessBusy = accessBusy,
                         accessError = accessError,
                         sizeClass = windowSizeClass,
-                        cashLedgerReloadRevision = cashLedgerReloadRevision,
                         onNavigate = selectPage,
                         onNavigateBackOr = navigateBackOr,
                         onCloseSecondaryPage = closeSecondaryPage,

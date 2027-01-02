@@ -354,20 +354,23 @@ internal fun CashDetailRelations(
             }
         }
     }
-    HorizontalDivider()
-    Text(localizedText("cash_statement_content"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("cash.current.sources-title"))
-    if (evidence == null && record.projectionRef != null) CashSourceReadStatus(sourceError, state.canReloadRecord, onLoadSources)
-    else if (members.isEmpty()) {
-        val payload = record.fields.fields["source_payload"] as? StructuredObject
-        Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) { Column(Modifier.padding(16.dp)) { StatementValues(payload) } }
-    } else members.forEach { member ->
-        CashSourceMemberCard(
-            member = member,
-            modifier = Modifier.testTag("cash.current.source-body-${member.transactionId}"),
-            showHeading = members.size > 1,
-            tags = { MemberTags(member, record.transactionId, options, Modifier.widthIn(max = 160.dp)) },
-            details = { StatementValues(member.sourcePayload) },
-        )
+    if (record.recordOrigin != "manual" || cashStatementLines(record.fields.fields["source_payload"]).isNotEmpty() ||
+        members.any { cashStatementLines(it.sourcePayload).isNotEmpty() }) {
+        HorizontalDivider()
+        Text(localizedText("cash_statement_content"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("cash.current.sources-title"))
+        if (evidence == null && record.projectionRef != null) CashSourceReadStatus(sourceError, state.canReloadRecord, onLoadSources)
+        else if (members.isEmpty()) {
+            val payload = record.fields.fields["source_payload"] as? StructuredObject
+            Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) { Column(Modifier.padding(16.dp)) { StatementValues(payload) } }
+        } else members.forEach { member ->
+            CashSourceMemberCard(
+                member = member,
+                modifier = Modifier.testTag("cash.current.source-body-${member.transactionId}"),
+                showHeading = members.size > 1,
+                tags = { MemberTags(member, record.transactionId, options, Modifier.widthIn(max = 160.dp)) },
+                details = { StatementValues(member.sourcePayload) },
+            )
+        }
     }
     dialog?.let { mode ->
         DisposableEffect(Unit) {

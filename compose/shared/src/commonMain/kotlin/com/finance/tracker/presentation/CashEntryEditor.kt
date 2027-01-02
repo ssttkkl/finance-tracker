@@ -101,6 +101,11 @@ internal fun CashEntryEditor(record: CashCurrentRecord, savedRevision: Int, acco
                 Column(Modifier.fillMaxWidth().testTag("cash.entry.review")) { confirmation() }
             } else {
                 summary()
+                if (record.recordOrigin != "manual" && editable.isNotEmpty()) {
+                    val labels = editable.mapNotNull(::cashFieldLabel).distinct().map { localizedText(it) }
+                    Text(localizedText("cash_editable_fields", labels.joinToString(localizedText("cash_field_separator"))),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (pair != null) CashTransferEntryFields(outgoing, incoming, accounts, sizeClass, busy,
                     transferError = transferError,
                     onOutgoing = { outgoing = it; clearFieldError("transfer") },

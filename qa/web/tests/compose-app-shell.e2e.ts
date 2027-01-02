@@ -457,6 +457,7 @@ test("assistant conversations sit below the existing business navigation", async
       await clickStableComposeTarget(page, page.locator('[id="navigation-open"]'));
     } else {
       await expect(heading).toHaveCount(0);
+      await expect(page.locator('[id="assistant.navigation.compact"]')).toHaveText("助手");
       await page.mouse.move(32, 500);
     }
     await expect(heading).toHaveAttribute("role", "heading");

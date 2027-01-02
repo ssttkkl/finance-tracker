@@ -402,6 +402,7 @@ internal fun assistantMessageRows(
 internal fun LedgerAssistantScreen(
     ui: LedgerAssistantUi?,
     sizeClass: WindowSizeClass,
+    demo: Boolean = false,
 ) {
     val connection = LocalSessionConnection.current
     val current = ui?.current
@@ -472,12 +473,24 @@ internal fun LedgerAssistantScreen(
         followNextUpdate = false
     }
     val canQueue = current != null && ui.confirmingId == current.id && current.hasUnresolvedWrite
-    val canSend = ui?.ready == true && (!ui.busy || canQueue) && connection.canSubmit &&
+    val canSend = demo || ui?.ready == true && (!ui.busy || canQueue) && connection.canSubmit &&
         current?.messages?.none {
             it.delivery?.status in setOf(LedgerAssistantDeliveryStatus.NOT_DELIVERED, LedgerAssistantDeliveryStatus.WAITING_FOR_RECORD)
         } != false
     val colors = MaterialTheme.colorScheme
+    var attempted by remember(current?.id) { mutableStateOf(false) }
+    fun edit(text: String) {
+        attempted = false
+        input = text
+    }
+    fun example(text: String) {
+        if (demo) edit(text) else ui?.send(text)
+    }
     fun send() {
+        if (demo) {
+            attempted = true
+            return
+        }
         followNextUpdate = true
         val submitted = input
         ui?.send(submitted) { if (input == submitted) input = "" }
@@ -488,6 +501,7 @@ internal fun LedgerAssistantScreen(
     ) {
         Column(
             Modifier.widthIn(max = 768.dp).fillMaxWidth().fillMaxHeight()
+                .then(if (current == null) Modifier.assistantComposerKeyboardPadding().verticalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = if (sizeClass == WindowSizeClass.COMPACT) 16.dp else 24.dp),
             verticalArrangement = if (current == null) Arrangement.Center else Arrangement.Top,
         ) {
@@ -500,12 +514,12 @@ internal fun LedgerAssistantScreen(
                     style = if (sizeClass == WindowSizeClass.COMPACT) MaterialTheme.typography.headlineMedium
                         else MaterialTheme.typography.displaySmall,
                 )
-                AssistantComposer(input, { input = it }, canSend && input.isNotBlank(), true, sizeClass, ::send)
+                AssistantComposer(input, ::edit, canSend && input.isNotBlank(), true, sizeClass, ::send, if (demo) attempted else null)
                 Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     val query = localizedText("assistant_example_query_prompt")
                     val write = localizedText("assistant_example_write_prompt")
-                    TextButton(onClick = { ui?.send(query) }, enabled = canSend) { Text(localizedText("assistant_example_query")) }
-                    TextButton(onClick = { ui?.send(write) }, enabled = canSend) { Text(localizedText("assistant_example_write")) }
+                    TextButton(onClick = { example(query) }, enabled = canSend) { Text(localizedText("assistant_example_query")) }
+                    TextButton(onClick = { example(write) }, enabled = canSend) { Text(localizedText("assistant_example_write")) }
                 }
             } else if (current != null) {
                 LazyColumn(
@@ -628,7 +642,7 @@ internal fun LedgerAssistantScreen(
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
                     }
-                    AssistantComposer(input, { input = it }, canSend && input.isNotBlank(), false, sizeClass, ::send)
+                    AssistantComposer(input, ::edit, canSend && input.isNotBlank(), false, sizeClass, ::send, if (demo) attempted else null)
                 }
             }
             if (ui?.busy == true && !awaitingReply && !hasPreview) CircularProgressIndicator(Modifier.padding(8.dp).testTag("assistant.loading"))
@@ -656,29 +670,36 @@ private fun AssistantComposer(
     empty: Boolean,
     sizeClass: WindowSizeClass,
     onSend: () -> Unit,
+    demoAttempted: Boolean?,
 ) {
     val hint = localizedText("assistant_prompt")
-    Box(Modifier.fillMaxWidth().testTag("assistant.composer")) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        modifier = Modifier.fillMaxWidth()
-            .padding(bottom = if (empty) 0.dp else if (sizeClass == WindowSizeClass.COMPACT) 8.dp else 16.dp)
-            .testTag("assistant.input").semantics { contentDescription = hint },
-        shape = MaterialTheme.shapes.extraLarge,
-        placeholder = { Text(hint) },
-        minLines = 1,
-        maxLines = 6,
-        trailingIcon = {
-            FilledIconButton(
-                onClick = onSend,
-                enabled = canSend,
-                modifier = Modifier.padding(end = 4.dp).testTag("assistant.send"),
-            ) {
-                Icon(painterResource(Res.drawable.ic_arrow_upward), localizedText("assistant_send"))
-            }
-        },
-    )
+    Column(Modifier.fillMaxWidth().testTag("assistant.composer")) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            modifier = Modifier.fillMaxWidth()
+                .padding(bottom = if (empty) 0.dp else if (sizeClass == WindowSizeClass.COMPACT) 8.dp else 16.dp)
+                .testTag("assistant.input").semantics { contentDescription = hint },
+            shape = MaterialTheme.shapes.extraLarge,
+            placeholder = { Text(hint) },
+            minLines = 1,
+            maxLines = 6,
+            trailingIcon = {
+                FilledIconButton(
+                    onClick = onSend,
+                    enabled = canSend,
+                    modifier = Modifier.padding(end = 4.dp).testTag("assistant.send"),
+                ) {
+                    Icon(painterResource(Res.drawable.ic_arrow_upward), localizedText("assistant_send"))
+                }
+            },
+        )
+        if (demoAttempted != null) {
+            Text(localizedText(if (demoAttempted) "assistant_demo_attempt" else "assistant_demo_notice"),
+                Modifier.padding(start = 16.dp, top = 4.dp).testTag("assistant.demo-notice")
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

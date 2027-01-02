@@ -26,6 +26,25 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CashLedgerViewModelTest {
+    @Test fun successfulImportReturnsToDefaultFiltersOnce() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val base = FakeCashLedgerRepository()
+            val vm = CashLedgerViewModel(base, base)
+            vm.initialize()
+            vm.updateFilters(CashFilters(counterparty = "Cafe", confirmationStatus = "pending", hideZeroAmount = false))
+            val before = vm.state.value.listRevision
+            vm.reloadAfterImport()
+            advanceUntilIdle()
+            assertEquals(CashFilters(), vm.state.value.filters)
+            assertEquals(before + 1, vm.state.value.listRevision)
+            vm.reloadAfterImport()
+            assertEquals(before + 2, vm.state.value.listRevision)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun failedNetworkRefreshDisablesActionsOnPreviousRows() = runTest {
         val page = FakeCashLedgerRepository().fetchCashPage(CashFilters(), startIndex = 0)
         val state = CashLedgerUiState(page = page, listLoadErrorCode = "network_unavailable")

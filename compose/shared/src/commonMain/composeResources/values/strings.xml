@@ -256,7 +256,7 @@
     <string name="copy_8e38717a57">登录状态已失效，请重新登录。</string>
     <string name="copy_8eb3d2788b">没有匹配的收支记录。</string>
     <string name="ledger_empty_no_records">还没有流水。</string>
-    <string name="ledger_clear_filters">清除筛选</string>
+    <string name="ledger_clear_filters">清除全部筛选</string>
     <string name="copy_8efd23d759">换汇转出</string>
     <string name="copy_8f19827d18">确认删除「%1$s」。</string>
     <string name="copy_9058a1c2c5">记录</string>
@@ -593,7 +593,6 @@
     <string name="ledger_category_dialog_title">设置分类</string>
     <string name="ledger_category_dialog_summary">将把 %1$s 笔记录改为「%2$s」。</string>
     <string name="ledger_category_dialog_summary_clear">将清除 %1$s 笔记录的分类。</string>
-    <string name="ledger_category_dialog_note">提交时会校验账本版本；版本已变化会提示重新加载。</string>
     <string name="ledger_category_dialog_summary_select">已选择 %1$s 笔记录，请选择目标分类。</string>
     <string name="ledger_category_label">分类</string>
     <string name="ledger_category_cancel">取消</string>
@@ -626,7 +625,7 @@
     <string name="ledger_relation_dissolving">正在解散关联…</string>
     <string name="cash_pending_count">待确认 %1$s</string>
     <string name="cash_import_pending_relations">%1$s 笔收支待确认关联</string>
-    <string name="cash_import_pending_mixed">待确认 %1$s 笔，其中 %2$s 笔收支待确认关联</string>
+    <string name="cash_import_pending_mixed">%1$s 笔待确认，其中 %2$s 笔需核对关联</string>
     <string name="ledger_status_confirmed">正常</string>
     <string name="ledger_status_draft">草稿</string>
     <string name="ledger_status">流水状态</string>
@@ -647,7 +646,7 @@
     <string name="cash_keep_existing">保留当前信息</string>
     <string name="cash_create_independent">另存为一笔收支</string>
     <string name="cash_merge_existing">并入所选收支</string>
-    <string name="cash_account_attributes">账号记录类型</string>
+    <string name="cash_account_attributes">对方账号完整程度</string>
     <string name="cash_confirm_changes">确认本次修改</string>
     <string name="cash_effect_fields">部分信息将随本次修改调整。</string>
     <string name="cash_effect_relations">关联及合并结果将改变。</string>
@@ -1007,11 +1006,6 @@
     <string name="cash_category_order_before">移到「%1$s」前</string>
     <string name="cash_category_order_last">移到同级末尾</string>
     <string name="cash_category_order_apply">移动</string>
-    <string name="cash_import_view_ledger">查看账本</string>
-    <string name="cash_import_view_all_pending">查看全部待确认</string>
-    <string name="cash_import_review_pending">处理本次待确认</string>
-    <string name="ledger_import_pending">本次待确认</string>
-    <string name="ledger_import_pending_empty">没有符合条件的本次待确认收支。</string>
     <string name="workspace_first_name">%1$s 的工作区</string>
     <string name="workspace_first_name_fallback">我的工作区</string>
     <string name="workspace_create_same_name_title">已有同名工作区</string>
@@ -1036,7 +1030,7 @@
     <string name="assistant_date">日期和时间</string>
     <string name="assistant_type">收支类型</string>
     <string name="assistant_note">备注</string>
-    <string name="assistant_account_record_type">账号记录类型</string>
+    <string name="assistant_account_record_type">对方账号完整程度</string>
     <string name="assistant_record_submitting">正在提交</string>
     <string name="assistant_record_written">已写入</string>
     <string name="assistant_record_expired">已过期</string>
@@ -1177,4 +1171,13 @@
     <string name="association_matches">可关联流水</string>
     <string name="association_lookup">查找关联流水</string>
     <string name="association_preview_action">预览关联</string>
+    <string name="assistant_short">助手</string>
+    <string name="assistant_demo_notice">演示模式下，账本助手无法联网回复。</string>
+    <string name="assistant_demo_attempt">演示模式无法发送消息，输入内容已保留。</string>
+    <string name="cash_clear_keyword">清除关键词</string>
+    <string name="cash_import_pending_guide">本次有 %1$s，可在账本的「待确认」中处理。</string>
+    <string name="cash_category_description_optional">描述（选填）</string>
+    <string name="cash_editable_fields">这笔流水来自账单，可修改%1$s。</string>
+    <string name="cash_field_separator">、</string>
+    <string name="cash_import_pending_summary">%1$s 笔待确认</string>
 </resources>

@@ -226,12 +226,8 @@ class CashLedgerViewModel(
     }
 
     fun reloadAfterImport() {
-        if (!initialized) {
-            initialize()
-            return
-        }
-        loadReferences()
-        reload()
+        if (initialized) loadReferences() else initialize()
+        if (state.value.filters == CashFilters()) reload() else clearFilters()
     }
 
     fun toggleSelection(id: String, selected: Boolean) {

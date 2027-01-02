@@ -92,8 +92,7 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
                 "record_subtype" to value(source.values["record_subtype"] ?: "not_applicable"),
                 "account_id" to value(selectedAccount?.accountId), "account_name" to value(selectedAccount?.name),
                 "counterparty_account" to StructuredText(""), "counterparty_account_attrs" to StructuredArray(emptyList()))
-            row to StructuredObject(values + ("source_payload" to StructuredObject(values + mapOf("source_type" to value(source.sourceType),
-                "source_account" to value(source.accountName)))) + oldPatch)
+            row to StructuredObject(values + ("source_payload" to source.statementPayload()) + oldPatch)
         }
         val items = details.map { (row, values) ->
             val entryPatch = choices.entries.firstOrNull { it.editRef == "demo-edit-$row" }?.patch?.fields.orEmpty()

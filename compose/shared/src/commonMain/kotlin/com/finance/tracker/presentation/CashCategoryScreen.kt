@@ -294,6 +294,8 @@ private fun CategoryDirectory(
                         modifier = Modifier.testTag("cash-category.more.${item.id}"),
                     ) { Icon(painterResource(Res.drawable.ic_more_vert), localizedText("management_category_more")) }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        Text(item.name, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.titleSmall)
+                        HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text(localizedText("copy_3a5fb928ac")) },
                             onClick = { menuOpen = false; onCreateChild(item.id) }, enabled = item.depth < 5,
@@ -365,7 +367,7 @@ private fun CategoryEditorDialog(
                     if (compact) HorizontalDivider()
                     if (busy) TaskProgressIndicator()
                     Column(
-                        Modifier.weight(1f, fill = compact).verticalScroll(rememberScrollState())
+                        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
                             .padding(horizontal = 24.dp).padding(top = if (compact) 24.dp else 16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -386,8 +388,8 @@ private fun CategoryEditorDialog(
                         )
                         OutlinedTextField(
                             value = draft.description, onValueChange = { onChange(draft.copy(description = it.take(500))) },
-                            modifier = Modifier.fillMaxWidth().accessibleTextFieldLabel(localizedText("copy_7d11fd745d")),
-                            label = { Text(localizedText("copy_7d11fd745d")) }, enabled = !busy,
+                            modifier = Modifier.fillMaxWidth().accessibleTextFieldLabel(localizedText("cash_category_description_optional")),
+                            label = { Text(localizedText("cash_category_description_optional")) }, enabled = !busy,
                         )
                         if (!nameInvalid) InlineError(error)
                     }

@@ -7,6 +7,8 @@ import com.finance.tracker.resources.ic_account_balance_wallet
 import com.finance.tracker.resources.ic_description
 import com.finance.tracker.resources.ic_keyboard_arrow_down
 import com.finance.tracker.resources.ic_label
+import androidx.compose.material3.IconButton
+import com.finance.tracker.resources.ic_close
 import com.finance.tracker.resources.ic_search
 
 import androidx.compose.foundation.background
@@ -145,14 +147,13 @@ internal fun CashLedgerScreen(
     sizeClass: WindowSizeClass,
     onNavigate: (AppPage) -> Unit,
     diagnostics: DiagnosticLogger = NoOpDiagnosticLogger,
-    cashLedgerReloadRevision: Int = 0,
     maintenanceRepository: CashMaintenanceRepository,
     creationRepository: CashCreationRepository,
     maintenanceRecovery: CashMaintenanceRecoveryStore,
     accountRepository: CashImportLifecycleRepository,
     accountRecovery: ImportAccountRecovery,
-    importPendingFilters: CashFilters?,
-    onImportPendingFiltersApplied: () -> Unit,
+    resetAfterImport: Boolean,
+    onImportResetConsumed: () -> Unit,
     scaffold: @Composable (
         selectionTitle: (@Composable () -> Unit)?,
         actions: @Composable () -> Unit,
@@ -237,17 +238,13 @@ internal fun CashLedgerScreen(
             }
         }
     }
-    LaunchedEffect(viewModel, cashLedgerReloadRevision) {
-        if (cashLedgerReloadRevision == 0) viewModel.initialize()
-        else viewModel.reloadAfterImport()
+    LaunchedEffect(viewModel, resetAfterImport) {
+        if (resetAfterImport) {
+            viewModel.reloadAfterImport()
+            onImportResetConsumed()
+        } else viewModel.initialize()
     }
-    LaunchedEffect(viewModel, importPendingFilters) {
-        importPendingFilters?.let {
-            viewModel.updateFilters(it)
-            onImportPendingFiltersApplied()
-        }
-    }
-    LaunchedEffect(state.filters, state.listRevision, cashLedgerReloadRevision) {
+    LaunchedEffect(state.filters, state.listRevision) {
         filterScroll?.state?.heightOffset = 0f
         listState.scrollToItem(0)
     }
@@ -503,7 +500,6 @@ internal fun CashLedgerScreen(
                                             val filtersActive = state.filters.hasActiveFilters
                                             StateMessage(
                                                 localizedText(when {
-                                                    state.filters.hasImportScope -> "ledger_import_pending_empty"
                                                     filtersActive -> "copy_8eb3d2788b"
                                                     else -> "ledger_empty_no_records"
                                                 }),
@@ -713,11 +709,6 @@ internal fun CashLedgerScreen(
                         onSelected = { batchCategoryDraft = it },
                         enabled = canWrite && selectionMode && !state.classifyBusy,
                         semanticId = SemanticIds.ledgerCategoryPicker,
-                    )
-                    Text(
-                        localizedText("ledger_category_dialog_note"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             },
@@ -1138,7 +1129,6 @@ private fun CashFilterPanel(
                     if (pendingItemCount > 0 || value.confirmationStatus == "pending") {
                         CashQuickFilter(
                             label = when {
-                                value.hasImportScope -> localizedText("ledger_import_pending")
                                 pendingItemCount > 0 -> localizedText("cash_pending_count", pendingItemCount.toString())
                                 else -> localizedText("cash_confirmation_pending")
                             },
@@ -1888,6 +1878,13 @@ internal fun LedgerSearchField(query: String, onQuery: (String) -> Unit, label: 
         onValueChange = onQuery,
         modifier = modifier.accessibleTextFieldLabel(label).testTag(tag),
         placeholder = { Text(hint, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        trailingIcon = if (query.isEmpty()) null else {
+            {
+                IconButton(onClick = { onQuery("") }, modifier = Modifier.testTag("$tag.clear")) {
+                    Icon(painterResource(Res.drawable.ic_close), localizedText("cash_clear_keyword"))
+                }
+            }
+        },
         leadingIcon = if (availableWidth < 116.dp) null else {
             { Icon(painterResource(Res.drawable.ic_search), null, Modifier.size(20.dp)) }
         },

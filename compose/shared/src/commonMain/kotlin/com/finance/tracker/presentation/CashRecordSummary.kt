@@ -171,6 +171,7 @@ internal fun CashCurrentRecordSummary(record: CashCurrentRecord, projection: Cas
         }
     }
     val secondary = buildList {
+        if (record.recordOrigin == "manual") add(localizedText("cash_source_manual"))
         if ("record_type" !in editingFields) {
             val business = projection?.businessLabel
             if (business != null) add(cashBusinessLabel(business)) else fields["record_type"].cashText()?.let { add(cashRecordTypeLabel(it, options)) }

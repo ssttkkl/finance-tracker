@@ -9,6 +9,20 @@ import kotlin.test.*
 @OptIn(ExperimentalCoroutinesApi::class)
 class CashCreationViewModelTest {
     private val accounts = listOf(Account(1, "Daily", "cash", currencies = listOf("CNY")), Account(2, "Bank", "cash", currencies = listOf("CNY")))
+    @Test fun onlySwitchingDirectionDoesNotDiscardInput() = runTest { task { vm, _ ->
+        vm.open(accounts, "2026-10-24T12:30")
+        val initial = assertNotNull(vm.state.value.draft)
+        val income = initial.copy(ordinary = CashOrdinaryInput(initial.ordinary.values + ("record_type" to "income")))
+        vm.update(income)
+        assertFalse(vm.state.value.dirty)
+        vm.update(income.copy(mode = CashCreationMode.TRANSFER))
+        assertFalse(vm.state.value.dirty)
+        vm.update(income.copy(transfer = income.transfer.copy(note = "keep")))
+        assertTrue(vm.state.value.dirty)
+        vm.update(income.copy(ordinary = CashOrdinaryInput(income.ordinary.values + ("amount" to "1"))))
+        assertTrue(vm.state.value.dirty)
+    } }
+
     @Test fun switchingKeepsBothInputsAndOnlySendsCurrentMode() = runTest { task { vm, repo ->
         vm.open(accounts, "2026-10-24T12:30")
         val initial = assertNotNull(vm.state.value.draft)

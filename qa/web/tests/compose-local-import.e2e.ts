@@ -182,8 +182,9 @@ test("导入核对提现到账尾号的更正与稍后处理", async ({ page }, 
   await confirm();
   expect(await (await receipt).json()).toMatchObject({ posted_count: 0, updated_count: 0, deferred_count: 1 });
   const pending = page.waitForResponse(r => r.url().endsWith("/cash-ledger/page") &&
-    !!r.request().postDataJSON().filters.import_receipt_id);
-  await click("cash.import.review-pending");
+    !r.request().postDataJSON().filters.import_receipt_id && r.request().postDataJSON().filters.confirmation_status === "pending");
+  await click("cash.import.return");
+  await click("ledger.filter.pending");
   expect((await pending).ok()).toBe(true);
   const saved = page.getByRole("button", { name: /微信零钱.*-200 CNY/ });
   await expect(saved).toHaveCount(1);
@@ -703,7 +704,8 @@ test.describe("窄屏触控", () => {
     expect(plan.draft_count).toBe(1);
     const tagged = (id: string) => page.locator(`[id="${id}"]:visible`).last();
     await clickStableComposeTarget(page, tagged("cash.import.confirm"));
-    await clickStableComposeTarget(page, tagged("cash.import.review-pending"));
+    await clickStableComposeTarget(page, tagged("cash.import.return"));
+    await clickStableComposeTarget(page, tagged("ledger.filter.pending"));
     await clickStableComposeTarget(page, page.getByRole("button", { name: /草稿(?:\s|$)/ }).first());
     await expect(tagged("cash.draft.editor")).toBeVisible();
     await waitForCanvasToSettle(page);
@@ -760,7 +762,8 @@ test.describe("窄屏触控", () => {
     await click("ledger.record-panel.close");
     await click("cash.import.filter-all");
     await click("cash.import.confirm");
-    await click("cash.import.review-pending");
+    await click("cash.import.return");
+    await click("ledger.filter.pending");
     const draft = page.getByRole("button", { name: /草稿(?:\s|$)/ }).first();
     await expect(draft).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
@@ -861,7 +864,7 @@ test("本机保存恢复信息失败时保留导入结果，重试不重新提�
   await waitForCanvasToSettle(page);
   await page.screenshot({ path: info.outputPath("receipt-storage.png") });
   await clickStableComposeTarget(page, tagged("cash.import.result.retry"));
-  await expect(tagged("cash.import.review-pending")).toBeVisible();
+  await expect(tagged("cash.import.pending-guide")).toBeVisible();
   await expect(error).toHaveCount(0);
   expect(await kind()).toBe("receipt");
   expect(writes).toBe(1);
